@@ -51,8 +51,10 @@ Release/
 *.VC.opendb
 *.aps
 
-# Ignore all binaries in bin/data/Config/ except champion_gen_87.bin and higher
+# Ignore all binaries in bin/data/Config/ except the active champion, training data, and gen 87+ checkpoints
 bin/data/Config/*.bin
+!bin/data/Config/ai_value_net.bin
+!bin/data/Config/selfplay_spatial*.bin
 !bin/data/Config/champion_gen_8[7-9].bin
 !bin/data/Config/champion_gen_9[0-9].bin
 !bin/data/Config/champion_gen_[1-9][0-9][0-9]*.bin
