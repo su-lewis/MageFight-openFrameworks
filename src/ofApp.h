@@ -1891,8 +1891,6 @@ private:
 
 	ofRectangle mainMenuHostButton;
 	ofRectangle mainMenuInviteButton;
-	ofRectangle saveGameButtonRect;
-	ofRectangle loadGameButtonRect;
 	ofRectangle gameOverReturnBtn;
 	ofRectangle gameOverReplayBtn;
 
@@ -1944,10 +1942,6 @@ private:
 
 	void loadSettings();
 	void saveSettings();
-
-	bool saveGameStateToFile(const std::string & path);
-	bool loadGameStateFromFile(const std::string & path);
-	void pruneOldSaves(int keepCount);
 
 	bool isInLobby = false;
 
@@ -2548,8 +2542,6 @@ private:
 	ofRectangle mainMenuQuitButton;
 
 	ofRectangle singleplayerNewGameButton;
-	ofRectangle singleplayerContinueButton;
-	ofRectangle singleplayerLoadButton;
 	ofRectangle singleplayerReplayButton;
 	ofRectangle singleplayerBackButton;
 	ofRectangle mainMenuLocalPvPButton;
@@ -2615,9 +2607,6 @@ private:
 	ofRectangle pauseMenuSettingsButton;
 	ofRectangle pauseMenuQuitButton;
 	int pauseMenuHoveredIndex = -1;
-
-	ofRectangle pauseMenuSaveButton;
-	ofRectangle pauseMenuLoadButton;
 
 	void drawSaveBrowser();
 	ofRectangle saveBrowserBackButton;

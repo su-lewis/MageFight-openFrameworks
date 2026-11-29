@@ -775,10 +775,7 @@ bool S_CALLTYPE SteamAPI_ISteamApps_BIsSubscribed(intptr_t instancePtr);
 // --- BROWSER FLAGS ---
 static bool g_saveBrowserIsReplayMode = false;
 // --- ALPHA TESTER SYSTEM ---
-// --- NEW CODE ---
-static bool g_hasAvailableSaves = false;
 static bool g_hasAvailableReplays = false;
-static float g_gameSavedNotificationTimer = -999.0f;
 static int s_draftNextPlayerIndex = -1;
 static int s_draftNextStage = -1;
 static bool g_isSimulatedMultiplayer = false;
@@ -2330,21 +2327,6 @@ static void robust_deterministic_shuffle(std::vector<T> & vec, std::mt19937 & rn
 static void seedVisualRng(std::mt19937 & rng, uint32_t mapSeed) {
 	rng.seed(mapSeed ^ 0xDEADBEEFu);
 }
-static int64_t readSaveTimestampFromFile(const std::filesystem::path & path) {
-	try {
-		std::ifstream ifs(path, std::ios::binary);
-		if (!ifs) return -1;
-
-		std::string line;
-		while (std::getline(ifs, line)) {
-			if (line.rfind("SAVE_TIME\t", 0) == 0) {
-				return (int64_t)std::stoll(line.substr(10));
-			}
-		}
-	} catch (...) {
-	}
-	return -1;
-}
 
 constexpr float kCardAspectRatio = kCardPixelHeight / kCardPixelWidth;
 const float pileCardScale = 0.45f;
@@ -3131,7 +3113,7 @@ static void drawArcCenteredTextScaledOutlined(const ofTrueTypeFont & font, const
 	}
 
 	if (totalWidthUnscaled <= 0.0f) {
-		if (!g_renderGeometryMask) glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+		TEXT_PASS_END()
 		return;
 	}
 
@@ -4461,53 +4443,7 @@ void applyChatPenalty() {
 	ofLogNotice("Ban") << "Player issued strike " << strikes << ". Banned from Online for " << penaltyText;
 }
 
-// Unused currently but may be used for save file cleanup
-[[maybe_unused]] static void pruneOldStampedSaves(int keep = 5) {
-	try {
-		namespace fs = std::filesystem;
-		fs::path dir = getSavesDirPath();
-		if (!fs::exists(dir)) return;
-
-		std::vector<std::pair<std::filesystem::file_time_type, fs::path>> files;
-		std::vector<fs::directory_entry> entries;
-		for (const auto & entry : fs::directory_iterator(dir)) {
-			entries.push_back(entry);
-		}
-		std::sort(entries.begin(), entries.end(), [](const fs::directory_entry & a, const fs::directory_entry & b) {
-			return a.path().string() < b.path().string();
-		});
-		for (const auto & entry : entries) {
-			if (!entry.is_regular_file()) continue;
-			std::string name = entry.path().filename().string();
-			if (name.rfind("autosave_turn_", 0) == 0 && name.size() > 12 && name.substr(name.size() - 5) == ".json") {
-				files.emplace_back(fs::last_write_time(entry.path()), entry.path());
-			}
-		}
-
-		std::sort(files.begin(), files.end(), [](auto & a, auto & b) { return a.first > b.first; });
-		for (size_t i = keep; i < files.size(); ++i) {
-			try {
-				fs::remove(files[i].second);
-			} catch (...) { }
-		}
-	} catch (...) {
-		// ignore
-	}
-}
-
-bool ofApp::saveGameStateToFile(const std::string & path) {
-	(void)path;
-	return false;
-}
-
-bool ofApp::loadGameStateFromFile(const std::string & path) {
-	(void)path;
-	return false;
-}
-
-void ofApp::pruneOldSaves(int keepCount) {
-	pruneOldStampedSaves(keepCount);
-}
+// Game state saving/loading removed.
 static glm::vec3 getInitiativeDieWorldPos(int playerID, int totalPlayers, float diceY = 7.0f) {
 	// Radius of the invisible square in the center of the arena
 	const float d = 4.6f;
@@ -4812,7 +4748,13 @@ void ofApp::completeCardPlayAnimation(const Card & playedCard, int playerIndex) 
 	if ((playedCard.type == CARD_MIND_THEFT || ((playedCard.type == CARD_MASTER_FIST || playedCard.type == CARD_ETHEREAL_JOLT) && playedCard.discardDeckCount > 0)) && currentCardOutcome.targetPlayerIndex >= 0) {
 		int tidx = currentCardOutcome.targetPlayerIndex;
 		if (tidx < (int)players.size() && !players[tidx].deck.empty()) {
-			he.destroyedCardNames.push_back(players[tidx].deck.back().name);
+			int mult = (playedCard.type == CARD_MASTER_FIST && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
+				? (1 + players[currentPlayerIndex].flurryOfFistsStacks)
+				: 1;
+			int count = std::min((int)players[tidx].deck.size(), std::max(1, playedCard.discardDeckCount) * mult);
+			for (int d = 0; d < count; ++d) {
+				he.destroyedCardNames.push_back(players[tidx].deck[players[tidx].deck.size() - 1 - d].name);
+			}
 		}
 	}
 	// FOG OF WAR: If an enemy acted out of line of sight, hide their action in history!
@@ -4917,8 +4859,17 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 	wallEffectCount = (targetNearWall ? 1 : 0) + (attackerNearWall ? 1 : 0);
 
 	if (type == DAMAGE_MAGIC && wallEffectCount > 0) {
-		dmg *= 2;
-		queueFloatingTextVisual(gridToWorld(target.x, target.y), "Magic Wall: x2 Magic", ofColor::purple);
+		if (wallEffectCount == 1) {
+			dmg *= 2;
+		} else {
+			dmg *= 4;
+		}
+		if (targetNearWall) {
+			queueFloatingTextVisual(gridToWorld(target.x, target.y), "Magic Wall: x2 Magic", ofColor::purple);
+		}
+		if (attackerNearWall && attackerPtr) {
+			queueFloatingTextVisual(gridToWorld(attackerPtr->x, attackerPtr->y), "Magic Wall: x2 Magic", ofColor::purple);
+		}
 	} else if (type == DAMAGE_PHYSICAL && wallEffectCount > 0) {
 		if (wallEffectCount == 1) {
 			// 3 / 2 = 1.5 -> rounds down to 1
@@ -5231,8 +5182,17 @@ void ofApp::applyDamageWithMitigationsQueued(Player & target, int baseDamage, Da
 	wallEffectCount = (targetNearWall ? 1 : 0) + (attackerNearWall ? 1 : 0);
 
 	if (type == DAMAGE_MAGIC && wallEffectCount > 0) {
-		dmg *= 2;
-		queueFloatingTextVisual(gridToWorld(target.x, target.y), "Magic Wall: x2 Magic", ofColor::purple);
+		if (wallEffectCount == 1) {
+			dmg *= 2;
+		} else {
+			dmg *= 4;
+		}
+		if (targetNearWall) {
+			queueFloatingTextVisual(gridToWorld(target.x, target.y), "Magic Wall: x2 Magic", ofColor::purple);
+		}
+		if (attackerNearWall && attackerPtr) {
+			queueFloatingTextVisual(gridToWorld(attackerPtr->x, attackerPtr->y), "Magic Wall: x2 Magic", ofColor::purple);
+		}
 	} else if (type == DAMAGE_PHYSICAL && wallEffectCount > 0) {
 		if (wallEffectCount == 1) {
 			// 3 / 2 = 1.5 -> rounds down to 1
@@ -11584,10 +11544,6 @@ void ofApp::draw() {
 			worldPostShader.setUniform1f("uMaxBlur", 2.0f);
 			g_uiPostFbo.getTexture().draw(0, 0, ofGetWidth(), ofGetHeight());
 			worldPostShader.end();
-
-			// Composite the crisp Text & Health UI on top of the blurred screen
-			safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-			g_textFbo.draw(0, 0, ofGetWidth(), ofGetHeight());
 		}
 	}
 
@@ -11808,11 +11764,9 @@ void ofApp::updateMenuRects() {
 	mainMenuLocalPvPButton.set(sX + 8 * menuTileSize, menuStartY + 1 * menuTileSize, btnW, btnH);
 
 	// Middle Row
-	singleplayerContinueButton.set(sX + 2 * menuTileSize, menuStartY + 4 * menuTileSize, btnW, btnH);
 	singleplayerReplayButton.set(sX + 8 * menuTileSize, menuStartY + 4 * menuTileSize, btnW, btnH);
 
 	// Bottom Row
-	singleplayerLoadButton.set(sX + 2 * menuTileSize, menuStartY + 7 * menuTileSize, btnW, btnH);
 	singleplayerBackButton.set(sX + 8 * menuTileSize, menuStartY + 7 * menuTileSize, btnW, btnH);
 
 	// --- Screen 2: Encyclopedia (Overlay) ---
@@ -12542,38 +12496,22 @@ void ofApp::drawCustomisationState() {
 
 void ofApp::drawSaveBrowser() {
 	ofSetColor(ofColor::white);
-	string title = g_saveBrowserIsReplayMode ? "Watch Replay" : "Load Saved Game";
+	string title = "Watch Replay";
 	ofRectangle titleBox = titleFont.getStringBoundingBox(title, 0, 0);
 	SafeDrawText(titleFont, title, ofGetWidth() / 2 - titleBox.getWidth() / 2, ofGetHeight() * 0.12);
 
-	// Gather save files from the saves folder (game root relative Saves/ directory)
+	// Gather replay files from the game root directory
 	saveFilePaths.clear();
 	try {
 		namespace fs = std::filesystem;
 		fs::path dir = getSavesDirPath();
-		std::vector<std::pair<int64_t, fs::path>> files;
+		std::vector<std::pair<std::filesystem::file_time_type, fs::path>> files;
 		if (fs::exists(dir)) {
-			std::vector<fs::directory_entry> entries;
 			for (const auto & entry : fs::directory_iterator(dir)) {
-				entries.push_back(entry);
-			}
-			std::sort(entries.begin(), entries.end(), [](const fs::directory_entry & a, const fs::directory_entry & b) {
-				return a.path().string() < b.path().string();
-			});
-			std::vector<std::pair<int64_t, fs::path>> files;
-			for (const auto & entry : entries) {
 				if (!entry.is_regular_file()) continue;
 				std::string name = entry.path().filename().string();
-				if (name.size() > 5 && name.substr(name.size() - 5) == ".json") {
-					if (g_saveBrowserIsReplayMode) {
-						if (name.find("replay") != std::string::npos) {
-							files.emplace_back(readSaveTimestampFromFile(entry.path()), entry.path());
-						}
-					} else {
-						if (name.rfind("autosave", 0) == 0 || name.rfind("save", 0) == 0 || name.rfind("manual", 0) == 0) {
-							files.emplace_back(readSaveTimestampFromFile(entry.path()), entry.path());
-						}
-					}
+				if (name.size() > 5 && name.substr(name.size() - 5) == ".json" && name.find("replay") != std::string::npos) {
+					files.emplace_back(fs::last_write_time(entry.path()), entry.path());
 				}
 			}
 		}
@@ -12678,7 +12616,7 @@ void ofApp::drawSaveBrowser() {
 
 		// Confirmation box
 		namespace fs = std::filesystem;
-		string msg = "Load save: " + fs::path(saveFilePaths[networkPending.saveBrowserPendingIndex]).filename().string() + "?";
+		string msg = "Load replay: " + fs::path(saveFilePaths[networkPending.saveBrowserPendingIndex]).filename().string() + "?";
 		ofRectangle mBox = uiFont.getStringBoundingBox(msg, 0, 0);
 		ofRectangle confirmBox(ofGetWidth() / 2 - 360, ofGetHeight() / 2 - 80, 720, 160);
 		ofSetColor(ofColor::white);
@@ -12695,8 +12633,8 @@ void ofApp::drawSaveBrowser() {
 		ofSetColor(ofColor::lightGray);
 		ofDrawRectRounded(saveBrowserConfirmLoadButton, 8);
 		ofSetColor(ofColor::black);
-		ofRectangle lb = uiFont.getStringBoundingBox("Load", 0, 0);
-		SafeDrawText(uiFont, "Load", saveBrowserConfirmLoadButton.getCenter().x - lb.getWidth() / 2, saveBrowserConfirmLoadButton.getCenter().y + lb.getHeight() / 2);
+		ofRectangle lb = uiFont.getStringBoundingBox("Watch", 0, 0);
+		SafeDrawText(uiFont, "Watch", saveBrowserConfirmLoadButton.getCenter().x - lb.getWidth() / 2, saveBrowserConfirmLoadButton.getCenter().y + lb.getHeight() / 2);
 
 		ofSetColor(ofColor::white);
 		ofDrawRectRounded(saveBrowserConfirmCancelButton, 8);
@@ -13402,24 +13340,18 @@ void ofApp::recalculateUI(int w, int h) {
 
 	// Singleplayer Menu
 	singleplayerNewGameButton.set(centerX - btnWidth / 2, startY, btnWidth, btnHeight);
-	singleplayerContinueButton.set(centerX - btnWidth / 2, startY + btnHeight + btnGap, btnWidth, btnHeight);
-	singleplayerLoadButton.set(centerX - btnWidth / 2, startY + (btnHeight + btnGap) * 2, btnWidth, btnHeight);
-	singleplayerReplayButton.set(centerX - btnWidth / 2, startY + (btnHeight + btnGap) * 3, btnWidth, btnHeight);
-	singleplayerBackButton.set(centerX - btnWidth / 2, startY + (btnHeight + btnGap) * 4, btnWidth, btnHeight);
+	singleplayerReplayButton.set(centerX - btnWidth / 2, startY + btnHeight + btnGap, btnWidth, btnHeight);
+	singleplayerBackButton.set(centerX - btnWidth / 2, startY + (btnHeight + btnGap) * 2, btnWidth, btnHeight);
 
 	// 3. Pause Menu Buttons (centered stack) - match main menu sizing
 	float pBtnWidth = btnWidth;
 	float pBtnHeight = btnHeight;
 	float pGap = btnGap; // same vertical gap as main menu
-	// When not multiplayer we show Resume, Save, Load, Settings, Quit (5 buttons)
-	// When multiplayer we show Resume, Settings, Quit (3 buttons)
 	if (!isMultiplayer) {
-		float spStartY = h / 2.0f - (pBtnHeight * 5 + pGap * 4) / 2.0f;
+		float spStartY = h / 2.0f - (pBtnHeight * 3 + pGap * 2) / 2.0f;
 		pauseMenuResumeButton.set(centerX - pBtnWidth / 2, spStartY + (pBtnHeight + pGap) * 0, pBtnWidth, pBtnHeight);
-		pauseMenuSaveButton.set(centerX - pBtnWidth / 2, spStartY + (pBtnHeight + pGap) * 1, pBtnWidth, pBtnHeight);
-		pauseMenuLoadButton.set(centerX - pBtnWidth / 2, spStartY + (pBtnHeight + pGap) * 2, pBtnWidth, pBtnHeight);
-		pauseMenuSettingsButton.set(centerX - pBtnWidth / 2, spStartY + (pBtnHeight + pGap) * 3, pBtnWidth, pBtnHeight);
-		pauseMenuQuitButton.set(centerX - pBtnWidth / 2, spStartY + (pBtnHeight + pGap) * 4, pBtnWidth, pBtnHeight);
+		pauseMenuSettingsButton.set(centerX - pBtnWidth / 2, spStartY + (pBtnHeight + pGap) * 1, pBtnWidth, pBtnHeight);
+		pauseMenuQuitButton.set(centerX - pBtnWidth / 2, spStartY + (pBtnHeight + pGap) * 2, pBtnWidth, pBtnHeight);
 	} else {
 		float mpStartY = h / 2.0f - (pBtnHeight * 4 + pGap * 3) / 2.0f;
 		pauseMenuResumeButton.set(centerX - pBtnWidth / 2, mpStartY + (pBtnHeight + pGap) * 0, pBtnWidth, pBtnHeight);
@@ -13429,9 +13361,6 @@ void ofApp::recalculateUI(int w, int h) {
 
 		g_pauseMenuDrawYesButton.set(g_pauseMenuDrawButton.x, g_pauseMenuDrawButton.y, pBtnWidth * 0.48f, pBtnHeight);
 		g_pauseMenuDrawNoButton.set(g_pauseMenuDrawButton.x + pBtnWidth * 0.52f, g_pauseMenuDrawButton.y, pBtnWidth * 0.48f, pBtnHeight);
-
-		pauseMenuSaveButton.set(0, 0, 0, 0);
-		pauseMenuLoadButton.set(0, 0, 0, 0);
 	}
 }
 static void sanitizeLobbyPlayersForMatchStart() {
@@ -15703,9 +15632,13 @@ void ofApp::updateGameLogic() {
 				std::vector<bool> attemptedEnter(n, false);
 				std::vector<glm::ivec2> attemptedTarget(n, glm::ivec2(-999, -999));
 				std::vector<bool> isStopped(n, false);
+				std::vector<bool> isGhostUnit(n, false);
 
 				for (int i = 0; i < n; ++i) {
 					currentPos[i] = earthquakeUnits[i].startGrid;
+					if (earthquakeUnits[i].playerIndex >= 0 && earthquakeUnits[i].playerIndex < (int)players.size()) {
+						isGhostUnit[i] = players[earthquakeUnits[i].playerIndex].inGhostForm;
+					}
 					if (earthquakeUnits[i].isMoving && earthquakeUnits[i].tilesToMove > 0) {
 						intendedPos[i] = currentPos[i] + earthquakeUnits[i].direction;
 						isStopped[i] = false;
@@ -15715,6 +15648,40 @@ void ofApp::updateGameLogic() {
 					}
 				}
 
+				// Pass A: Simultaneous wall/edge, same-tile contention, and head-on swaps
+				std::vector<bool> stopPassA(n, false);
+				for (int i = 0; i < n; ++i) {
+					if (isStopped[i]) continue;
+					glm::ivec2 target = intendedPos[i];
+
+					bool outOfBounds = (target.x < 0 || target.x >= BOARD_WIDTH || target.y < 0 || target.y >= BOARD_HEIGHT);
+					bool hitWall = (!outOfBounds && board[target.x][target.y].hasWall);
+
+					if (outOfBounds || (hitWall && !isGhostUnit[i])) {
+						damageDiceCount[i]++;
+						stopPassA[i] = true;
+						continue;
+					}
+
+					for (int j = 0; j < n; ++j) {
+						if (i == j || isStopped[j]) continue;
+						if (intendedPos[i] == intendedPos[j] || (intendedPos[i] == currentPos[j] && intendedPos[j] == currentPos[i])) {
+							damageDiceCount[i]++;
+							stopPassA[i] = true;
+							break;
+						}
+					}
+				}
+				for (int i = 0; i < n; ++i) {
+					if (stopPassA[i]) {
+						attemptedEnter[i] = true;
+						attemptedTarget[i] = intendedPos[i];
+						isStopped[i] = true;
+						intendedPos[i] = currentPos[i];
+					}
+				}
+
+				// Pass B: Propagate collisions into already-stopped units
 				bool newCrashFound = true;
 				int iterations = 0;
 				while (newCrashFound && iterations < 20) {
@@ -15723,51 +15690,20 @@ void ofApp::updateGameLogic() {
 
 					for (int i = 0; i < n; ++i) {
 						if (isStopped[i]) continue;
-						bool crashThisLoop = false;
 						glm::ivec2 target = intendedPos[i];
 
-						bool hitWall = false;
-						bool outOfBounds = (target.x < 0 || target.x >= BOARD_WIDTH || target.y < 0 || target.y >= BOARD_HEIGHT);
-						if (!outOfBounds) hitWall = board[target.x][target.y].hasWall;
-
-						bool isGhost = false;
-						if (earthquakeUnits[i].playerIndex >= 0 && earthquakeUnits[i].playerIndex < (int)players.size()) {
-							isGhost = players[earthquakeUnits[i].playerIndex].inGhostForm;
-						}
-
-						if (outOfBounds || (hitWall && !isGhost)) {
-							if (!isGhost) damageDiceCount[i]++;
-							crashThisLoop = true;
-						}
-
-						if (!crashThisLoop) {
-							for (int j = 0; j < n; ++j) {
-								if (i == j) continue;
-								if (currentPos[j] == target && isStopped[j]) {
-									damageDiceCount[i]++;
-									damageDiceCount[j]++;
-									crashThisLoop = true;
-									break;
-								}
-								if (intendedPos[i] == currentPos[j] && intendedPos[j] == currentPos[i]) {
-									damageDiceCount[i]++;
-									crashThisLoop = true;
-									break;
-								}
-								if (intendedPos[i] == intendedPos[j]) {
-									damageDiceCount[i]++;
-									crashThisLoop = true;
-									break;
-								}
+						for (int j = 0; j < n; ++j) {
+							if (i == j) continue;
+							if (currentPos[j] == target && isStopped[j]) {
+								damageDiceCount[i]++;
+								damageDiceCount[j]++;
+								attemptedEnter[i] = true;
+								attemptedTarget[i] = target;
+								isStopped[i] = true;
+								intendedPos[i] = currentPos[i];
+								newCrashFound = true;
+								break;
 							}
-						}
-
-						if (crashThisLoop) {
-							attemptedEnter[i] = true;
-							attemptedTarget[i] = target;
-							isStopped[i] = true;
-							intendedPos[i] = currentPos[i];
-							newCrashFound = true;
 						}
 					}
 				}
@@ -21401,16 +21337,11 @@ void ofApp::mouseMoved(int x, int y) {
 	bool overPauseMenuButton = false;
 	bool overMainMenuButton = false;
 	bool overSettingsButton = false;
-	bool overSingleplayerButton = false;
-	(void)overSingleplayerButton;
 	if (currentState == STATE_PAUSED) {
-		overPauseMenuButton = pauseMenuResumeButton.inside(x, y) || pauseMenuSaveButton.inside(x, y) || pauseMenuLoadButton.inside(x, y) || pauseMenuSettingsButton.inside(x, y) || pauseMenuQuitButton.inside(x, y) || g_pauseMenuDrawButton.inside(x, y) || g_pauseMenuDrawYesButton.inside(x, y) || g_pauseMenuDrawNoButton.inside(x, y);
+		overPauseMenuButton = pauseMenuResumeButton.inside(x, y) || pauseMenuSettingsButton.inside(x, y) || pauseMenuQuitButton.inside(x, y) || g_pauseMenuDrawButton.inside(x, y) || g_pauseMenuDrawYesButton.inside(x, y) || g_pauseMenuDrawNoButton.inside(x, y);
 	}
 	if (currentState == STATE_MAIN_MENU) {
 		overMainMenuButton = mainMenuOnlineButton.inside(x, y) || mainMenuSingleplayerButton.inside(x, y) || mainMenuCustomisationButton.inside(x, y) || mainMenuEncyclopediaButton.inside(x, y) || mainMenuSettingsButton.inside(x, y) || mainMenuQuitButton.inside(x, y);
-	}
-	if (currentState == STATE_SINGLEPLAYER_MENU) {
-		overSingleplayerButton = singleplayerContinueButton.inside(x, y) || singleplayerLoadButton.inside(x, y) || singleplayerNewGameButton.inside(x, y) || singleplayerBackButton.inside(x, y) || mainMenuLocalPvPButton.inside(x, y) || mainMenuVsAIButton.inside(x, y);
 	}
 	if (currentState == STATE_SETTINGS) {
 		overSettingsButton = settingsBackButton.inside(x, y) || settingsResLeftButton.inside(x, y) || settingsResRightButton.inside(x, y) || settingsFullscreenButton.inside(x, y) || settingsTabVideoRect.inside(x, y) || settingsTabAudioRect.inside(x, y) || settingsTabGameRect.inside(x, y) || settingsTabControlsRect.inside(x, y) || settingsAudioVolumeSlider.inside(x, y) || settingsAudioMasterSlider.inside(x, y) || settingsAudioSfxSlider.inside(x, y);
@@ -21596,12 +21527,8 @@ cursor_check_done:;
 	// --- LOGIC UPDATES ---
 	switch (currentState) {
 	case STATE_DESYNC:
-		break;
 	case STATE_SINGLEPLAYER_MENU:
-		drawSingleplayerMenu();
-		break;
 	case STATE_MULTIPLAYER_MENU:
-		drawMultiplayerMenu();
 		break;
 	case STATE_SAVE_BROWSER:
 		break;
@@ -22155,10 +22082,6 @@ cursor_check_done:;
 		if (!isMultiplayer) {
 			if (pauseMenuResumeButton.inside(x, y))
 				pauseMenuHoveredIndex = 0;
-			else if (pauseMenuSaveButton.inside(x, y))
-				pauseMenuHoveredIndex = 1;
-			else if (pauseMenuLoadButton.inside(x, y))
-				pauseMenuHoveredIndex = 2;
 			else if (pauseMenuSettingsButton.inside(x, y))
 				pauseMenuHoveredIndex = 3;
 			else if (pauseMenuQuitButton.inside(x, y))
@@ -24153,52 +24076,40 @@ void ofApp::mousePressed(int x, int y, int button) {
 		return;
 	}
 
-	// Save Browser: list of saves to load
+	// Replay Browser: list of replays to watch
 	if (currentState == STATE_SAVE_BROWSER) {
 		if (button == OF_MOUSE_BUTTON_LEFT) {
 			// Back
 			if (saveBrowserBackButton.inside(x, y)) {
+				networkPending.saveBrowserConfirmVisible = false;
+				networkPending.saveBrowserPendingIndex = -1;
 				currentState = saveBrowserReturnState;
 				return;
 			}
 
 			// If confirmation visible, handle confirm/cancel
 			if (networkPending.saveBrowserConfirmVisible) {
+				if (saveBrowserConfirmCancelButton.inside(x, y)) {
+					networkPending.saveBrowserConfirmVisible = false;
+					networkPending.saveBrowserPendingIndex = -1;
+					return;
+				}
 				if (saveBrowserConfirmLoadButton.inside(x, y)) {
 					int i = networkPending.saveBrowserPendingIndex;
 					if (i >= 0 && i < (int)saveFilePaths.size()) {
-						std::string path = saveFilePaths[i];
-						if (isMultiplayer && !isHost()) {
-							addGameLog("Load is host-only in multiplayer.");
-							networkPending.saveBrowserConfirmVisible = false;
-							networkPending.saveBrowserPendingIndex = -1;
-							return;
-						}
-
-						if (g_saveBrowserIsReplayMode) {
-							// Extract just the filename since loadReplay handles the directory appending
-							namespace fs = std::filesystem;
-							loadReplay(fs::path(path).filename().string());
-							currentState = STATE_GAMEPLAY;
-						} else {
-							bool ok = loadGameStateFromFile(path);
-							if (ok) {
-								addGameLog("Loaded " + path);
-								currentState = STATE_GAMEPLAY;
-							} else {
-								addGameLog("Failed to load " + path);
-							}
-						}
+						namespace fs = std::filesystem;
+						loadReplay(fs::path(saveFilePaths[i]).filename().string());
+						currentState = STATE_GAMEPLAY;
 					}
 					networkPending.saveBrowserConfirmVisible = false;
 					networkPending.saveBrowserPendingIndex = -1;
 					return;
 				}
+				return;
 			}
 			// Files
 			for (int i = 0; i < (int)saveFileRects.size(); ++i) {
 				if (saveFileRects[i].inside(x, y)) {
-					// Start confirmation flow instead of immediate load
 					networkPending.saveBrowserPendingIndex = i;
 					networkPending.saveBrowserConfirmVisible = true;
 					return;
@@ -26491,7 +26402,7 @@ void ofApp::startNewTurn() {
 	resetCardState();
 	activeCardDisplays.clear();
 
-	for (int i = 0; i < 2; i++) {
+	for (int i = 0; i < 4; i++) {
 		if (matchStats[i].currentTurnDamage > matchStats[i].maxDamageInOneTurn) {
 			matchStats[i].maxDamageInOneTurn = matchStats[i].currentTurnDamage;
 		}
@@ -28297,9 +28208,33 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 				int dmgRoll = resolveDiceRollDetailed(gmhN, gmhS, rawDmg);
 				int luckBonus = players[currentPlayerIndex].luck + computePassiveLuck(currentPlayerIndex);
 				dmgRoll = applyLuckToDiceRoll(dmgRoll, gmhN, gmhS, luckBonus);
+				int handMult = 1 + players[currentPlayerIndex].flurryOfFistsStacks;
+				dmgRoll *= handMult;
 				currentEffectSequence.blackboard[0] = dmgRoll;
 
 				queueVisualDiceRoll(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y) + glm::vec3(0, 1.0f, 0), gmhN, gmhS, rawDmg, dmgRoll, PURPOSE_DAMAGE, currentPlayerIndex, 1.0f);
+
+				if (players[currentPlayerIndex].nextAttackAddPoison) {
+					Player & gmhCaster = players[currentPlayerIndex];
+					int psnTotal = gmhCaster.addPoisonFlatDmg;
+					if (gmhCaster.addPoisonDiceNum > 0 && gmhCaster.addPoisonDiceSides > 0) {
+						std::vector<int> rawPsn;
+						psnTotal += resolveDiceRollDetailed(gmhCaster.addPoisonDiceNum, gmhCaster.addPoisonDiceSides, rawPsn);
+						queueVisualDiceRoll(gridToWorld(gmhCaster.x, gmhCaster.y) + glm::vec3(0, 1.5f, 0), gmhCaster.addPoisonDiceNum, gmhCaster.addPoisonDiceSides, rawPsn, psnTotal, PURPOSE_DAMAGE, currentPlayerIndex, 1.0f);
+					}
+					currentEffectSequence.blackboard[2] = psnTotal;
+					currentEffectSequence.blackboard[3] = 1;
+
+					EffectOp rmPsn = {};
+					rmPsn.type = EffectOpType::REMOVE_STATUS;
+					rmPsn.data.status.targetIndex = currentPlayerIndex;
+					rmPsn.data.status.statusType = STATUS_ADD_POISON;
+					rmPsn.data.status.duration = 0;
+					queueEffect(rmPsn);
+				} else {
+					currentEffectSequence.blackboard[2] = 0;
+					currentEffectSequence.blackboard[3] = 0;
+				}
 
 				EffectOp wait = {};
 				wait.type = EffectOpType::WAIT_VISUAL;
@@ -28307,6 +28242,8 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 				queueEffect(wait);
 			} else {
 				currentEffectSequence.blackboard[0] = 0; // No damage to apply
+				currentEffectSequence.blackboard[2] = 0;
+				currentEffectSequence.blackboard[3] = 0;
 			}
 
 			EffectOp pushOp = {};
@@ -29740,13 +29677,9 @@ void ofApp::simulationTick() {
 	if (g_isGameOver) return; // FIX: Freeze simulation logic completely when match ends
 	if (headless && isAIvsAI) {
 		static int s_lastStalemateTurn = -1;
-		static long long s_lastProgressSig = -1;
-		static int s_noProgressRounds = 0;
 
 		if (globalTurnCounter < s_lastStalemateTurn || globalTurnCounter == 0) {
 			s_lastStalemateTurn = globalTurnCounter;
-			s_lastProgressSig = -1;
-			s_noProgressRounds = 0;
 		} else if (globalTurnCounter > s_lastStalemateTurn) {
 			s_lastStalemateTurn = globalTurnCounter;
 			long long hpSum = 0;
@@ -31141,8 +31074,23 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			Player & gCaster = players[currentPlayerIndex];
 			const Card * gCard = findCardByName("Summon Golem");
 			int hpDiceNum = (gCard && gCard->summonDiceNum > 0) ? gCard->summonDiceNum : 1;
-			int hpDiceSides = (gCard && gCard->summonDiceSides > 0) ? gCard->summonDiceSides : 6;
-			int hpFlat = gCard ? gCard->summonFlatHPBonus : 3;
+			int hpDiceSides = (gCard && gCard->summonDiceSides > 0) ? gCard->summonDiceSides : 10;
+			int hpFlat = gCard ? gCard->summonFlatHPBonus : 0;
+			if (!gCard || !gCard->golemChecksLastTurn) {
+				if (variant == 3) {
+					hpDiceNum = 1;
+					hpDiceSides = 6;
+					hpFlat = 0;
+				} else if (variant == 2) {
+					hpDiceNum = 1;
+					hpDiceSides = 10;
+					hpFlat = 0;
+				} else if (variant == 1) {
+					hpDiceNum = 1;
+					hpDiceSides = 20;
+					hpFlat = 0;
+				}
+			}
 			int luckBonus = gCaster.luck + computePassiveLuck(currentPlayerIndex);
 
 			beginEffectSequence();
@@ -33032,10 +32980,19 @@ bool ofApp::processEffectOp(EffectOp & op) {
 
 	case EffectOpType::APPLY_FIRE_HIT_RESOLVE: {
 		int slot = op.data.damage.damageFromSlot;
-		int preHP = 0;
-		if (slot >= 0 && slot < 16) preHP = currentEffectSequence.blackboard[slot];
 		int playerID = op.data.damage.fixedDamage;
 		int pidx = findPlayerIndexByID(playerID);
+
+		if ((int)op.data.damage.damageType == 999) {
+			if (pidx >= 0 && pidx < (int)players.size() && slot >= 0 && slot < 16) {
+				currentEffectSequence.blackboard[slot] = players[pidx].health;
+			}
+			opComplete = true;
+			break;
+		}
+
+		int preHP = 0;
+		if (slot >= 0 && slot < 16) preHP = currentEffectSequence.blackboard[slot];
 
 		if (pidx >= 0 && pidx < (int)players.size() && players[pidx].health > 0) {
 			Player & target = players[pidx];
@@ -33109,6 +33066,27 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					queueFloatingTextVisual(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y), "-" + ofToString(applied) + " Phys", ofColor::red);
 				} else {
 					queueFloatingTextVisual(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y), "Absorbed", ofColor::gray);
+				}
+
+				if (currentEffectSequence.blackboard[3] == 1 && players[magicHandPushedUnitIndex].health > 0) {
+					int psnAmt = currentEffectSequence.blackboard[2];
+					int prePsnHP = players[magicHandPushedUnitIndex].health;
+					if (psnAmt > 0) {
+						int psnApplied = applyDamageWithMitigations(players[magicHandPushedUnitIndex], psnAmt, DAMAGE_POISON, currentPlayerIndex);
+						if (psnApplied > 0) {
+							queueFloatingTextVisual(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y), "-" + ofToString(psnApplied) + " Poison", ofColor::green);
+						} else {
+							queueFloatingTextVisual(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y), "Absorbed", ofColor::gray);
+						}
+					}
+					if (players[magicHandPushedUnitIndex].health < prePsnHP && players[magicHandPushedUnitIndex].health > 0) {
+						EffectOp apPsn = {};
+						apPsn.type = EffectOpType::APPLY_STATUS;
+						apPsn.data.status.targetIndex = magicHandPushedUnitIndex;
+						apPsn.data.status.statusType = STATUS_POISONED;
+						apPsn.data.status.duration = 0;
+						queueEffect(apPsn);
+					}
 				}
 
 				// If unit survived damage, always push straight back 1 tile unless blocked by a wall/unit/edge
@@ -34939,7 +34917,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			for (size_t pi = 0; pi < poisonTargets.size(); ++pi) {
 				int pIdx = findPlayerIndexByID(poisonTargets[pi].first);
 				if (pIdx < 0 || pIdx >= (int)players.size()) continue;
-				bool physDamagedHealth = poisonTargets[pi].second;
 				int preSlot = 2 + (int)(pi % 6);
 				currentEffectSequence.blackboard[preSlot] = players[pIdx].health;
 
@@ -34951,16 +34928,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					psnDmg.data.damage.fixedDamage = poisonAmt;
 					psnDmg.data.damage.damageFromSlot = -1;
 					queueEffect(psnDmg);
-				}
 
-				if (physDamagedHealth) {
-					EffectOp apPsn = {};
-					apPsn.type = EffectOpType::APPLY_STATUS;
-					apPsn.data.status.targetIndex = pIdx;
-					apPsn.data.status.statusType = STATUS_POISONED;
-					apPsn.data.status.duration = 0;
-					queueEffect(apPsn);
-				} else if (poisonAmt > 0) {
 					EffectOp psnCheck = {};
 					psnCheck.type = EffectOpType::APPLY_FIRE_HIT_RESOLVE;
 					psnCheck.data.damage.targetIndex = pIdx;
@@ -35224,7 +35192,8 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				}
 			}
 
-			if (existingUnitIdx == -1) {
+		bool canCoexistWithGhost = (sk == 10 || sk == 11) && (existingUnitIdx >= 0) && players[existingUnitIdx].inGhostForm;
+			if (existingUnitIdx == -1 || canCoexistWithGhost) {
 				int maxHP = (op.data.spawnUnit.maxHealthFromSlot >= 0) ? currentEffectSequence.blackboard[op.data.spawnUnit.maxHealthFromSlot] : op.data.spawnUnit.maxHealth;
 				int ap = op.data.spawnUnit.ap;
 				int summonerID = op.data.spawnUnit.summonerPlayerID;
@@ -35417,7 +35386,8 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			}
 
 			// Only remove the buff if we actually used it (i.e. we drew on the NEXT turn)
-			if (lp.nextTurnExtraDraw && globalTurnCounter > lp.nextTurnExtraDrawSetOnCycle) {
+			int extraCycle = lp.nextTurnExtraDrawSetOnCycle & 0xFFFF;
+			if (lp.nextTurnExtraDraw && globalTurnCounter > extraCycle) {
 				EffectOp rm = {};
 				rm.type = EffectOpType::REMOVE_STATUS;
 				rm.data.status.targetIndex = playerIndex;
@@ -37238,12 +37208,13 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		}
 	};
 
-	queueStatGain(1, playedCard.maxHealthGain);
-	queueStatGain(1, playedCard.hpDerivedAdd);
+	int handMult = (playedCard.isHandRelated && currentPlayer.flurryOfFistsStacks > 0) ? (1 + currentPlayer.flurryOfFistsStacks) : 1;
+	queueStatGain(1, playedCard.maxHealthGain * handMult);
+	queueStatGain(1, playedCard.hpDerivedAdd * handMult);
 	queueStatGain(3, playedCard.apGain);
 	queueStatGain(11, playedCard.apGainNextTurn);
 	queueStatGain(15, playedCard.freeKickTurns);
-	queueStatGain(10, playedCard.luckGain);
+	queueStatGain(10, playedCard.luckGain * handMult);
 
 	int finalBlock = playedCard.blockAmount;
 	if (playedCard.isHandRelated && currentPlayer.flurryOfFistsStacks > 0) finalBlock *= (1 + currentPlayer.flurryOfFistsStacks);
@@ -37924,8 +37895,17 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 
 		if (mh >= baseHP + step * 3 + 1) {
 			queueFloatingTextVisual(gridToWorld(currentPlayer.x, currentPlayer.y), "You Win!", ofColor::gold);
+			int winOwner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
+			for (const auto & p : players) {
+				if (!p.isMinion && p.playerID != winOwner && std::find(matchPlacementOrder.begin(), matchPlacementOrder.end(), p.playerID) == matchPlacementOrder.end()) {
+					matchPlacementOrder.push_back(p.playerID);
+				}
+			}
+			if (std::find(matchPlacementOrder.begin(), matchPlacementOrder.end(), winOwner) == matchPlacementOrder.end()) {
+				matchPlacementOrder.push_back(winOwner);
+			}
 			g_isGameOver = true;
-			g_winnerID = currentPlayer.playerID;
+			g_winnerID = winOwner;
 			playedSuccessfully = true;
 			advanceCardState(CARD_PLAY_STATE_EFFECT_SEQUENCE);
 			return true;
@@ -38008,7 +37988,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 				dmgOp.type = EffectOpType::APPLY_ATTACK;
 				queueEffect(dmgOp);
 			}
-			for (int d = 0; d < playedCard.discardDeckCount; ++d) {
+			int mult = 1 + currentPlayer.flurryOfFistsStacks;
+			int destroyCount = playedCard.discardDeckCount * mult;
+			for (int d = 0; d < destroyCount; ++d) {
 				EffectOp rmDeck = {};
 				rmDeck.type = EffectOpType::REMOVE_TOP_CARD_FROM_DECK;
 				rmDeck.data.removeTopCard.targetIndex = resolvedTargetIndex;
@@ -38535,7 +38517,14 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 				int tIdx = targets[ti];
 				if (tIdx < 0 || tIdx >= (int)players.size()) continue;
 				int preSlot = 8 + (int)(ti % 5);
-				currentEffectSequence.blackboard[preSlot] = players[tIdx].health;
+
+				EffectOp snapHP = {};
+				snapHP.type = EffectOpType::APPLY_FIRE_HIT_RESOLVE;
+				snapHP.data.damage.targetIndex = tIdx;
+				snapHP.data.damage.damageFromSlot = preSlot;
+				snapHP.data.damage.fixedDamage = players[tIdx].playerID;
+				snapHP.data.damage.damageType = (DamageType)999;
+				queueEffect(snapHP);
 
 				EffectOp applyPsnDmg = {};
 				applyPsnDmg.type = EffectOpType::APPLY_GENERIC_DAMAGE;
@@ -39746,7 +39735,18 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 					// 3. Default behaviors based on Targeting type
 					else {
 						if (card.targeting == TARGET_ADJACENT_UNIT) {
-							if (board[x][y].hasPlayer && !board[x][y].hasWall) isValidTarget = true;
+							if (board[x][y].hasPlayer && !board[x][y].hasWall) {
+								if (card.stealsTopCard) {
+									for (const auto & p : players) {
+										if (p.x == x && p.y == y && p.health > 0 && !p.deck.empty()) {
+											isValidTarget = true;
+											break;
+										}
+									}
+								} else {
+									isValidTarget = true;
+								}
+							}
 						} else if (card.targeting == TARGET_ADJACENT_UNIT_OR_WALL) {
 							if (board[x][y].hasPlayer || board[x][y].hasWall) isValidTarget = true;
 						} else if (card.targeting == TARGET_EMPTY_ADJACENT) {
@@ -45455,29 +45455,61 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 			}
 
 			std::string sub = eff.substr(gainSearch, (endClause == std::string::npos) ? std::string::npos : (endClause - gainSearch));
-			int val = 0;
-			if (parseIntAfter(sub, "gain +", val)) {
-				if (sub.find("holy block") != std::string::npos)
+			size_t scanPos = 0;
+			while (scanPos < sub.size()) {
+				size_t plusPos = sub.find('+', scanPos);
+				if (plusPos == std::string::npos) break;
+				if (plusPos + 1 >= sub.size() || !std::isdigit((unsigned char)sub[plusPos + 1])) {
+					scanPos = plusPos + 1;
+					continue;
+				}
+				if (plusPos > 0 && std::isdigit((unsigned char)sub[plusPos - 1])) {
+					scanPos = plusPos + 1;
+					continue;
+				}
+
+				size_t numEnd = plusPos + 1;
+				while (numEnd < sub.size() && std::isdigit((unsigned char)sub[numEnd]))
+					++numEnd;
+				int val = std::stoi(sub.substr(plusPos + 1, numEnd - (plusPos + 1)));
+
+				size_t nextGain = sub.size();
+				size_t nextSearch = numEnd;
+				while ((nextSearch = sub.find('+', nextSearch)) != std::string::npos) {
+					if (nextSearch + 1 < sub.size() && std::isdigit((unsigned char)sub[nextSearch + 1])) {
+						nextGain = nextSearch;
+						break;
+					}
+					nextSearch++;
+				}
+
+				std::string seg = sub.substr(plusPos, nextGain - plusPos);
+				if (seg.find("holy block") != std::string::npos)
 					c.holyBlockAmount = val;
-				else if (sub.find("block") != std::string::npos)
+				else if (seg.find("block") != std::string::npos)
 					c.blockAmount = val;
-				else if (sub.find("ward") != std::string::npos)
+				if (seg.find("ward") != std::string::npos)
 					c.wardAmount = val;
-				else if (sub.find("barrier") != std::string::npos)
+				if (seg.find("barrier") != std::string::npos)
 					c.barrierAmount = val;
-				else if (sub.find("luck") != std::string::npos) {
-					if (sub.find("for each friendly skeleton") != std::string::npos)
+				if (seg.find("luck") != std::string::npos) {
+					if (seg.find("for each friendly skeleton") != std::string::npos || clause.find("for each friendly skeleton") != std::string::npos)
 						c.luckPerSkeleton = val;
 					else if (clause.find("if you have a friendly skeleton") != std::string::npos)
 						c.necroFlatLuckIfSkeleton = val;
 					else
 						c.luckGain = val;
 				}
-				if (sub.find("max health") != std::string::npos) c.maxHealthGain = val;
-				if (sub.find("ap this turn") != std::string::npos) c.apGain = val;
-				if (sub.find("next turn") != std::string::npos && sub.find("ap") != std::string::npos) c.apGainNextTurn = val;
+				if (seg.find("max health") != std::string::npos)
+					c.maxHealthGain = val;
+				if (seg.find("ap") != std::string::npos) {
+					if (seg.find("this turn") != std::string::npos) c.apGain = val;
+					if (seg.find("next turn") != std::string::npos) c.apGainNextTurn = val;
+				}
+
+				scanPos = nextGain;
 			}
-			gainSearch += 6;
+			gainSearch = (endClause == std::string::npos) ? eff.size() : endClause;
 		}
 
 		if (!c.isChooseOne) {
@@ -45559,6 +45591,13 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 		if (eff.find("hand-related card in your deck") != std::string::npos) {
 			c.masterFistCountsAllZones = true;
 			c.masterFistBasePerCard = 1;
+			c.baseDamage = 0;
+		} else if (c.type == CARD_MASTER_FIST || (eff.find("hand-related card") != std::string::npos && eff.find("discard pile") != std::string::npos)) {
+			c.masterFistCountsAllZones = false;
+			int perCard = 2;
+			parseIntAfter(eff, "x = ", perCard);
+			c.masterFistBasePerCard = perCard;
+			c.baseDamage = 0;
 		}
 		c.shootArrowPlaysTopCard = (eff.find("apply that card's effect") != std::string::npos || eff.find("play that card's effect") != std::string::npos);
 		if (eff.find("otherwise, roll ") != std::string::npos) {
@@ -48543,10 +48582,6 @@ void ofApp::drawPauseMenu() {
 		drawBtn(pauseMenuSettingsButton, curY, _L("UI_BTN_SETTINGS", "Settings"), 3);
 		curY += btnH + btnGap;
 		drawBtn(pauseMenuQuitButton, curY, _L("UI_PAUSE_QUIT", "Quit to Menu"), 4);
-
-		// Hide unused legacy buttons off-screen
-		pauseMenuSaveButton.set(-1000, -1000, 0, 0);
-		pauseMenuLoadButton.set(-1000, -1000, 0, 0);
 	} else {
 		// Multiplayer Draw System
 		if (g_isGameOver) {
@@ -49554,11 +49589,7 @@ long long ofApp::calculateChecksum() {
 
 // Public harness wrapper
 bool ofApp::harnessLoadAndPrintChecksum(const std::string & path) {
-	if (loadGameStateFromFile(path)) {
-		long long chk = calculateChecksum();
-		std::cout << "Loaded " << path << " checksum=" << chk << std::endl;
-		return true;
-	}
+	(void)path;
 	return false;
 }
 // Auto-advance a small number of turns by sending deterministic CMD_END_TURN
@@ -51264,8 +51295,21 @@ ofApp::AITurnPlan ofApp::findBestTurnPlan(int actorIdx) {
 	int activeOwner = rootActor.isMinion ? rootActor.ownerID : rootActor.playerID;
 	int enemyOwner = (activeOwner == 1) ? 0 : 1;
 
-	float threatMap[BOARD_WIDTH][BOARD_HEIGHT];
-	buildEnemyThreatMap(enemyOwner, threatMap);
+	float threatMap[BOARD_WIDTH][BOARD_HEIGHT] = {};
+	std::set<int> checkedEnemyOwners;
+	for (const auto & p : players) {
+		if (p.health <= 0) continue;
+		int owner = p.isMinion ? p.ownerID : p.playerID;
+		if (owner != activeOwner && checkedEnemyOwners.insert(owner).second) {
+			float subThreat[BOARD_WIDTH][BOARD_HEIGHT];
+			buildEnemyThreatMap(owner, subThreat);
+			for (int tx = 0; tx < BOARD_WIDTH; ++tx) {
+				for (int ty = 0; ty < BOARD_HEIGHT; ++ty) {
+					threatMap[tx][ty] = std::max(threatMap[tx][ty], subThreat[tx][ty]);
+				}
+			}
+		}
+	}
 
 	// Compute fair FoW visibility for AI search
 	bool aiVisible[BOARD_WIDTH][BOARD_HEIGHT];
@@ -51840,8 +51884,6 @@ void ofApp::thinkRuleBasedAI() {
 	Player & me = players[aiFocusIndex];
 
 	bool isSupportMinion = me.isMinion && (me.isFaerie || me.isAssistant);
-	bool isCombatMinion = me.isMinion && !isSupportMinion;
-	(void)isCombatMinion; // Silence unused variable warning
 
 	float dt = ofGetLastFrameTime();
 
@@ -54912,8 +54954,8 @@ bool ofApp::hasValidTargetForGlow(int playerIndex, int cardIndex) {
 
 	const Card & candidate = p.hand[cardIndex];
 
-	// Resource prerequisites (only unplayable if BOTH deck and discard pile have 0 cards for ammo)
-	if (candidate.type == CARD_SHOOT_ARROW && p.deck.empty() && p.discardPile.empty()) return false;
+	// Resource prerequisites (Shoot Arrow requires a card in deck; discard does not reshuffle)
+	if (candidate.type == CARD_SHOOT_ARROW && p.deck.empty()) return false;
 
 	if (candidate.type == CARD_BLOCKING_BOON) {
 		if (candidate.blockingBoonSingleRoll) return true;
