@@ -1761,6 +1761,62 @@ ofRectangle lobbyModCustomHpLeftBtn;
 ofRectangle lobbyModCustomHpRightBtn;
 ofRectangle lobbyAddAIBtn;
 
+// --- SOLO (OFFLINE) LOBBY STATE ---
+static int s_soloMode = 0; // 0 = Versus Bot, 1 = Local Versus
+static std::vector<LobbyPlayer> s_soloLobbyPlayers;
+static bool s_soloLobbyInitialized = false;
+static bool s_soloModFoW = false;
+static bool s_soloModCustomHp = false;
+static int s_soloCustomStartingMaxHP = 15;
+static bool s_soloModExpBal = false;
+
+static ofRectangle s_soloCampaignBtn;
+static ofRectangle s_soloAddPlayerBtn;
+static ofRectangle s_soloAddAIBtn;
+static ofRectangle s_soloModFoWBtn;
+static ofRectangle s_soloModCustomHpBtn;
+static ofRectangle s_soloModHpLeft;
+static ofRectangle s_soloModHpRight;
+static ofRectangle s_soloModExpBalBtn;
+static ofRectangle s_soloStartBtn;
+static std::vector<ofRectangle> s_soloLobbyPlayerRows;
+
+static bool g_isDraw = false;
+
+static void reindexSoloLobbyPlayers() {
+	int humanNum = 1;
+	int botNum = 1;
+	for (size_t i = 0; i < s_soloLobbyPlayers.size(); ++i) {
+		s_soloLobbyPlayers[i].playerID = (uint32_t)i;
+		if (s_soloLobbyPlayers[i].isBot) {
+			s_soloLobbyPlayers[i].name = "Bot " + std::to_string(botNum++);
+		} else {
+			s_soloLobbyPlayers[i].name = "Player " + std::to_string(humanNum++);
+		}
+	}
+}
+
+static void initSoloLobbyForMode(int mode) {
+	s_soloMode = mode;
+	s_soloLobbyPlayers.clear();
+
+	LobbyPlayer p1;
+	p1.playerID = 0;
+	p1.isBot = false;
+	p1.isReady = true;
+	p1.name = "Player 1";
+	s_soloLobbyPlayers.push_back(p1);
+
+	LobbyPlayer p2;
+	p2.playerID = 1;
+	p2.isBot = (mode == 0);
+	p2.isReady = true;
+	p2.name = (mode == 0) ? "Bot 1" : "Player 2";
+	s_soloLobbyPlayers.push_back(p2);
+
+	s_soloLobbyInitialized = true;
+}
+
 static const uint8_t PKT_LOBBY_UPDATE = 245;
 #pragma pack(push, 1)
 struct LobbyUpdatePacket {
@@ -5014,7 +5070,7 @@ void ofApp::startInitiativePhase() {
 		return;
 	}
 
-	int numPlayers = isMultiplayer ? (int)g_lobbyPlayers.size() : 2;
+	int numPlayers = !g_lobbyPlayers.empty() ? (int)g_lobbyPlayers.size() : (int)players.size();
 	if (numPlayers == 0) numPlayers = 2;
 	numPlayers = std::min(numPlayers, (int)players.size());
 
@@ -6300,7 +6356,14 @@ void ofApp::registerAfkTimeoutForCurrentOwner() {
 
 	// FIX: Do not apply AFK penalties to the AI or in headless training mode!
 	// We want the AI to be able to safely explore doing nothing without forfeiting.
-	if (headless || isAIvsAI || (isVsAI && currentTurnOwnerID == 1)) return;
+	bool currentOwnerIsBot = false;
+	for (const auto & lp : g_lobbyPlayers) {
+		if ((int)lp.playerID == currentTurnOwnerID && lp.isBot) {
+			currentOwnerIsBot = true;
+			break;
+		}
+	}
+	if (headless || isAIvsAI || (isVsAI && currentTurnOwnerID == 1) || currentOwnerIsBot) return;
 
 	afkStrikeCounts[currentTurnOwnerID] = afkStrikeCounts[currentTurnOwnerID] + 1;
 	ofLogNotice("AFK") << "Owner " << currentTurnOwnerID << " timeout with no action. Strikes=" << afkStrikeCounts[currentTurnOwnerID];
@@ -9796,6 +9859,7 @@ void ofApp::updateStateMachine() {
 							// Client lost connection to host: abort match without claiming ranked win
 							ofLogNotice("Forfeit") << "Connection to host lost for 45s. Aborting match.";
 							addGameLog("Connection to host lost. Match aborted.");
+							g_isDraw = true;
 							g_isGameOver = true;
 							g_winnerID = 2; // Match Aborted / Draw
 						}
@@ -10214,13 +10278,13 @@ void ofApp::update() {
 
 		std::string matchLog = "=== MATCH SUMMARY ===\n";
 		matchLog += "Timestamp: " + ofGetTimestampString("%Y-%m-%d %H:%M:%S") + "\n";
-		matchLog += "End Reason: " + std::string(g_winnerID == 2 ? "Draw" : "Victory") + "\n";
+		matchLog += "End Reason: " + std::string(g_isDraw ? "Draw" : "Victory") + "\n";
 		matchLog += "Seed: " + std::to_string(currentMapSeed) + "\n";
 		matchLog += "Turns: " + std::to_string(globalTurnCounter) + "\n";
 		matchLog += "Winner ID: " + std::to_string(g_winnerID) + "\n\n";
 		matchLog += "--- PLAYERS ---\n";
 
-		int maxPlayers = isMultiplayer ? g_lobbyPlayers.size() : 2;
+		int maxPlayers = !g_lobbyPlayers.empty() ? (int)g_lobbyPlayers.size() : 2;
 		for (int i = 0; i < maxPlayers; i++) {
 			matchLog += "Player " + std::to_string(i) + ": " + getPlayerNameByID(i) + "\n";
 		}
@@ -10257,9 +10321,9 @@ void ofApp::update() {
 
 		// 1. TF2 Casual Base Outcome
 		int earnedXP = 100; // Match Completion: 100 XP (win or lose)
-		if (g_winnerID == localID) {
+		if (!g_isDraw && g_winnerID == localID) {
 			earnedXP += 50; // Match Victory: +50 XP bonus
-		} else if (g_winnerID == 2) {
+		} else if (g_isDraw) {
 			earnedXP += 25; // Draw: +25 XP bonus
 		}
 
@@ -10348,7 +10412,7 @@ void ofApp::update() {
 				float expected = 1.0f / (1.0f + pow(10.0f, (float)(otherElo - currentP_Elo) / 400.0f));
 				float actual = 0.0f;
 
-				if (g_winnerID == 2)
+				if (g_isDraw)
 					actual = 0.5f; // Draw
 				else if (rankIdx < (int)i)
 					actual = 1.0f; // Placed higher
@@ -10394,7 +10458,7 @@ void ofApp::update() {
 		if (steamManager.isHost() && matchHadHumanOpponents && hasHumanOpponents) {
 			std::string historyWebhook = "https://discord.com/api/webhooks/1519852851357028425/8KkKbpFAtvrjvu0B5XmKArUT3bHmdz4AeyBKkL9K5VWjcMzBIZbY_spi4-5NVVQvQ3mZ";
 
-			std::string winnerName = (g_winnerID == 2) ? "Draw (Tie)" : getPlayerNameByID(g_winnerID);
+			std::string winnerName = g_isDraw ? "Draw (Tie)" : getPlayerNameByID(g_winnerID);
 
 			std::string msg = "⚔️ **ONLINE DUEL FINISHED** ⚔️\n";
 			msg += "🏆 **Winner:** " + winnerName + "\n\n**Standings & Rating Adjustments:**\n";
@@ -12171,17 +12235,19 @@ void ofApp::draw() {
 				float cy = ofGetHeight() / 2.0f;
 
 				std::string text = _L("UI_MATCH_COMPLETE", "MATCH COMPLETE");
-				if (g_winnerID == myLocalPlayerID)
-					text = _L("UI_VICTORY", "VICTORY!");
-				else if (g_winnerID == 2)
+				if (g_isDraw)
 					text = _L("UI_DRAW", "DRAW"); // Tie
+				else if (!isMultiplayer && !isVsAI)
+					text = getPlayerNameByID(g_winnerID) + " " + _L("UI_WINS", "WINS!");
+				else if (g_winnerID == myLocalPlayerID)
+					text = _L("UI_VICTORY", "VICTORY!");
 				else if (g_isSpectator || myLocalPlayerID == 255)
 					text = getPlayerNameByID(g_winnerID) + " " + _L("UI_WINS", "WINS!");
 				else
 					text = _L("UI_ELIMINATED", "ELIMINATED");
 
-				ofColor titleColor = (g_winnerID == myLocalPlayerID) ? ofColor::gold : ofColor::red;
-				if (g_winnerID == 2 || g_isSpectator) titleColor = ofColor::gold;
+				ofColor titleColor = (g_winnerID == myLocalPlayerID || (!isMultiplayer && !isVsAI)) ? ofColor::gold : ofColor::red;
+				if (g_isDraw || g_isSpectator) titleColor = ofColor::gold;
 
 				drawPixelTextCentered(titleFont, text, cx, cy - 300.0f * uiScaleL, 2.5f * uiScaleL, titleColor);
 
@@ -12242,7 +12308,7 @@ void ofApp::draw() {
 					displayOrder.push_back(matchPlacementOrder[i]);
 				}
 				// Append anyone who tied or disconnected and missed the placement array
-				int maxPlayers = isMultiplayer ? g_lobbyPlayers.size() : 2;
+				int maxPlayers = !g_lobbyPlayers.empty() ? (int)g_lobbyPlayers.size() : 2;
 				for (int pID = 0; pID < maxPlayers; pID++) {
 					if (std::find(displayOrder.begin(), displayOrder.end(), pID) == displayOrder.end()) {
 						displayOrder.push_back(pID);
@@ -12256,7 +12322,7 @@ void ofApp::draw() {
 					ofColor nameCol = (pID == myLocalPlayerID) ? ofColor::gold : ofColor::white;
 
 					std::string rankStr = "#" + std::to_string(rank++);
-					if (g_winnerID == 2) rankStr = "-"; // Tie game
+					if (g_isDraw) rankStr = "-"; // Tie game
 
 					drawPixelTextCentered(titleFont, rankStr, panel.x + 60 * uiScaleL, curY, 0.9f * uiScaleL, nameCol);
 					drawPixelTextBaseline(uiFont, pName, panel.x + 100 * uiScaleL, curY + 10 * uiScaleL, 1.0f * uiScaleL, nameCol);
@@ -12710,17 +12776,22 @@ void ofApp::updateMenuRects() {
 	}
 
 	// --- Screen 1: Singleplayer ---
-	float sX = getScreenX(1);
+	if (currentState != STATE_SINGLEPLAYER_MENU) {
+		float sX = getScreenX(1);
 
-	// Top Row
-	singleplayerNewGameButton.set(sX + 2 * menuTileSize, menuStartY + 1 * menuTileSize, btnW, btnH);
-	mainMenuLocalPvPButton.set(sX + 8 * menuTileSize, menuStartY + 1 * menuTileSize, btnW, btnH);
+		// Top Row
+		singleplayerNewGameButton.set(sX + 2 * menuTileSize, menuStartY + 1 * menuTileSize, btnW, btnH);
+		mainMenuLocalPvPButton.set(sX + 8 * menuTileSize, menuStartY + 1 * menuTileSize, btnW, btnH);
 
-	// Middle Row
-	singleplayerReplayButton.set(sX + 8 * menuTileSize, menuStartY + 4 * menuTileSize, btnW, btnH);
+		// Middle Row
+		singleplayerReplayButton.set(sX + 8 * menuTileSize, menuStartY + 4 * menuTileSize, btnW, btnH);
 
-	// Bottom Row
-	singleplayerBackButton.set(sX + 8 * menuTileSize, menuStartY + 7 * menuTileSize, btnW, btnH);
+		// Bottom Row
+		singleplayerBackButton.set(sX + 8 * menuTileSize, menuStartY + 7 * menuTileSize, btnW, btnH);
+	} else {
+		singleplayerReplayButton.set(0, 0, 0, 0);
+		singleplayerBackButton.set(0, 0, 0, 0);
+	}
 
 	// --- Screen 2: Encyclopedia (Overlay) ---
 	float cX_center = ofGetWidth() / 2.0f;
@@ -13349,57 +13420,238 @@ void ofApp::drawSettingsMenu() {
 void ofApp::drawSingleplayerMenu() {
 	if (s_bookState != BOOK_IDLE_OPEN) return;
 
+	if (!s_soloLobbyInitialized) {
+		initSoloLobbyForMode(0);
+	}
+
 	BookPageArea pa = getBookPageArea();
 	ofColor ink(25, 22, 20);
 	int mx = ofGetMouseX();
 	int my = ofGetMouseY();
 
-	float titleX = pa.leftPage.getCenter().x;
-	float titleY = pa.leftPage.y + 35.0f;
-	drawPixelTextCentered(uiFont, "SOLO DUEL", titleX, titleY, 1.8f, ink);
-	ofSetColor(ink);
-	ofDrawLine(titleX - 110.0f, titleY + 16.0f, titleX + 110.0f, titleY + 16.0f);
+	// =========================================================================
+	// LEFT PAGE: SOLO MODE SELECTION
+	// =========================================================================
+	float leftX = pa.leftPage.x + 8.0f;
+	float leftW = pa.leftPage.width - 16.0f;
+	float lY = pa.leftPage.y + 24.0f;
 
-	float leftX = pa.leftPage.x + 16.0f;
-	float leftW = pa.leftPage.width - 32.0f;
-	float btnH = 60.0f;
-	float curY = titleY + 45.0f;
+	drawBookSectionUnderline(uiFont, "SOLO", leftX, lY, kBookHeaderScale, kBookBodyScale, 110.0f, ink);
+	lY += 8.0f;
 
-	singleplayerNewGameButton.set(leftX, curY, leftW, btnH);
-	curY += (btnH + 24.0f);
-	mainMenuLocalPvPButton.set(leftX, curY, leftW, btnH);
+	float btnH = std::clamp(pa.leftPage.height * 0.14f, 44.0f, 58.0f);
+	float btnGap = std::clamp(pa.leftPage.height * 0.04f, 12.0f, 18.0f);
 
-	auto drawBookButton = [&](ofRectangle & r, const std::string & label) {
+	// 1. Top: Campaign (Greyed Out)
+	s_soloCampaignBtn.set(leftX, lY, leftW, btnH);
+	ofSetColor(90, 85, 80, 22);
+	ofDrawRectRounded(s_soloCampaignBtn, 6.0f);
+	ofNoFill();
+	ofSetLineWidth(2.0f);
+	ofSetColor(125, 120, 115, 140);
+	ofDrawRectRounded(s_soloCampaignBtn, 6.0f);
+	ofFill();
+	drawPixelTextCentered(uiFont, "Campaign", s_soloCampaignBtn.getCenter().x, s_soloCampaignBtn.getCenter().y, 1.1f, ofColor(130, 125, 120));
+
+	lY += (btnH + btnGap);
+
+	// 2. Middle: Versus Bot
+	singleplayerNewGameButton.set(leftX, lY, leftW, btnH);
+	lY += (btnH + btnGap);
+
+	// 3. Bottom: Local Versus
+	mainMenuLocalPvPButton.set(leftX, lY, leftW, btnH);
+	lY += (btnH + btnGap + 14.0f);
+
+	auto drawSoloModeBtn = [&](ofRectangle & r, const std::string & label, bool isSelected, const char * btnId) {
 		bool hov = r.inside(mx, my);
-		if (hov) g_hoveredButtonId = "sp_btn_" + label;
+		if (hov) g_hoveredButtonId = btnId;
 
-		ofSetColor(hov ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 18));
+		if (isSelected) {
+			ofSetColor(40, 30, 25, 48);
+		} else {
+			ofSetColor(hov ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
+		}
 		ofDrawRectRounded(r, 6.0f);
 		ofNoFill();
-		ofSetLineWidth(2.5f);
-		ofSetColor(ink);
+		ofSetLineWidth(isSelected ? 3.0f : 2.0f);
+		ofSetColor(ink, isSelected ? 255 : 185);
 		ofDrawRectRounded(r, 6.0f);
 		ofFill();
 
-		drawPixelTextCentered(uiFont, label, r.getCenter().x, r.getCenter().y, 1.1f, ink);
+		std::string disp = isSelected ? ("> " + label) : label;
+		drawPixelTextCentered(uiFont, disp, r.getCenter().x, r.getCenter().y, 1.1f, ink);
 	};
 
-	drawBookButton(singleplayerNewGameButton, "Battle AI");
-	drawBookButton(mainMenuLocalPvPButton, "Pass & Play (Local)");
+	drawSoloModeBtn(singleplayerNewGameButton, "Versus Bot", s_soloMode == 0, "sp_btn_vs_bot");
+	drawSoloModeBtn(mainMenuLocalPvPButton, "Local Versus", s_soloMode == 1, "sp_btn_local_vs");
 
-	float rightX = pa.rightPage.x + 16.0f;
-	float rightW = pa.rightPage.width - 32.0f;
-	float rY = pa.rightPage.y + 35.0f;
-
-	drawBookSectionUnderline(uiFont, "PRACTICE ARENA", rightX, rY, kBookHeaderScale, kBookBodyScale, 180.0f, ink);
-
-	const char * tips = "Test new spells and tactics against the dungeon AI.\n\n"
-						"Learn card combinations like Flurry of Fists and Necromancer's Blessing before entering online ranked duels.";
-	auto lines = wrapTextScaled(uiFont, tips, rightW - 12.0f, kBookBodyScale);
-	for (const auto & l : lines) {
-		drawPixelTextBaseline(uiFont, l, rightX, rY, kBookBodyScale, ink);
-		rY += 24.0f;
+	const char * modeHint = (s_soloMode == 0)
+		? "Battle up to 3 AI opponents with custom rules and modifiers."
+		: "Pass & play with 2-4 local players and optional AI bots.";
+	auto hintLines = wrapTextScaled(uiFont, modeHint, leftW - 8.0f, kBookBodyScale);
+	for (const auto & hl : hintLines) {
+		drawPixelTextBaseline(uiFont, hl, leftX + 4.0f, lY, kBookBodyScale, ofColor(70, 65, 60));
+		lY += 22.0f;
 	}
+
+	// =========================================================================
+	// RIGHT PAGE: OFFLINE GAME LOBBY (NO READY INFO, NO FORCE START, NO CHAT)
+	// =========================================================================
+	float rightX = pa.rightPage.x + 8.0f;
+	float rightW = pa.rightPage.width - 16.0f;
+	float rY = pa.rightPage.y + 24.0f;
+
+	drawBookSectionUnderline(uiFont, "GAME LOBBY", rightX, rY, kBookHeaderScale, kBookBodyScale, 120.0f, ink);
+	rY -= 16.0f;
+
+	// 1. Players List
+	s_soloLobbyPlayerRows.clear();
+	float rowH = 28.0f;
+	for (size_t i = 0; i < s_soloLobbyPlayers.size(); ++i) {
+		const auto & lp = s_soloLobbyPlayers[i];
+		ofRectangle rRow(rightX, rY, rightW, rowH);
+		s_soloLobbyPlayerRows.push_back(rRow);
+
+		bool canRemove = (s_soloLobbyPlayers.size() > 2 && i > 0);
+		bool hovRow = canRemove && rRow.inside(mx, my);
+		if (hovRow) g_hoveredButtonId = "solo_remove_" + std::to_string(i);
+
+		ofSetColor(hovRow ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12));
+		ofDrawRectRounded(rRow, 3.0f);
+
+		std::string tag = lp.isBot ? " [AI]" : "";
+		std::string nameStr = lp.name + tag;
+		drawPixelTextBaseline(uiFont, nameStr, rightX + 8.0f, rY + rowH * 0.72f, kBookBodyScale, (i == 0) ? ofColor(120, 40, 20) : ink);
+
+		if (hovRow) {
+			drawPixelTextBaseline(uiFont, "REMOVE", rightX + rightW - 78.0f, rY + rowH * 0.72f, kBookBodyScale, ofColor(180, 40, 40));
+		}
+
+		rY += (rowH + 5.0f);
+	}
+
+	// 2. Add AI Bot / Add Player Buttons
+	if (s_soloLobbyPlayers.size() < 4) {
+		if (s_soloMode == 1) {
+			float halfAddW = (rightW - 8.0f) * 0.5f;
+			s_soloAddPlayerBtn.set(rightX, rY, halfAddW, 28.0f);
+			s_soloAddAIBtn.set(rightX + halfAddW + 8.0f, rY, halfAddW, 28.0f);
+
+			bool hovP = s_soloAddPlayerBtn.inside(mx, my);
+			bool hovAI = s_soloAddAIBtn.inside(mx, my);
+			if (hovP) g_hoveredButtonId = "solo_add_player";
+			if (hovAI) g_hoveredButtonId = "solo_add_ai";
+
+			ofSetColor(hovP ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
+			ofDrawRectRounded(s_soloAddPlayerBtn, 3.0f);
+			ofNoFill();
+			ofSetLineWidth(1.0f);
+			ofSetColor(ink, 120);
+			ofDrawRectRounded(s_soloAddPlayerBtn, 3.0f);
+			ofFill();
+			drawPixelTextCentered(uiFont, "+ Add Player", s_soloAddPlayerBtn.getCenter().x, s_soloAddPlayerBtn.getCenter().y, kBookBodyScale, ink);
+
+			ofSetColor(hovAI ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
+			ofDrawRectRounded(s_soloAddAIBtn, 3.0f);
+			ofNoFill();
+			ofSetLineWidth(1.0f);
+			ofSetColor(ink, 120);
+			ofDrawRectRounded(s_soloAddAIBtn, 3.0f);
+			ofFill();
+			drawPixelTextCentered(uiFont, "+ Add AI Bot", s_soloAddAIBtn.getCenter().x, s_soloAddAIBtn.getCenter().y, kBookBodyScale, ink);
+		} else {
+			s_soloAddPlayerBtn.set(0, 0, 0, 0);
+			s_soloAddAIBtn.set(rightX, rY, rightW, 28.0f);
+			bool hovAI = s_soloAddAIBtn.inside(mx, my);
+			if (hovAI) g_hoveredButtonId = "solo_add_ai";
+
+			ofSetColor(hovAI ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
+			ofDrawRectRounded(s_soloAddAIBtn, 3.0f);
+			ofNoFill();
+			ofSetLineWidth(1.0f);
+			ofSetColor(ink, 120);
+			ofDrawRectRounded(s_soloAddAIBtn, 3.0f);
+			ofFill();
+			drawPixelTextCentered(uiFont, "+ Add AI Bot", s_soloAddAIBtn.getCenter().x, s_soloAddAIBtn.getCenter().y, kBookBodyScale, ink);
+		}
+		rY += 36.0f;
+	} else {
+		s_soloAddPlayerBtn.set(0, 0, 0, 0);
+		s_soloAddAIBtn.set(0, 0, 0, 0);
+		rY += 8.0f;
+	}
+
+	// 3. Modifiers
+	rY += 18.0f;
+	drawBookSectionUnderline(uiFont, "MODIFIERS", rightX, rY, kBookSubheaderScale, kBookBodyScale, 110.0f, ink);
+	rY -= 14.0f;
+
+	float modBtnH = 28.0f;
+	float halfModW = (rightW - 8.0f) * 0.5f;
+	s_soloModFoWBtn.set(rightX, rY, halfModW, modBtnH);
+	s_soloModCustomHpBtn.set(rightX + halfModW + 8.0f, rY, halfModW, modBtnH);
+
+	bool hovFoW = s_soloModFoWBtn.inside(mx, my);
+	if (hovFoW) g_hoveredButtonId = "solo_mod_fow";
+	ofSetColor(s_soloModFoW ? ofColor(30, 110, 40, 50) : (hovFoW ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
+	ofDrawRectRounded(s_soloModFoWBtn, 3.0f);
+	ofNoFill();
+	ofSetLineWidth(1.0f);
+	ofSetColor(ink, 140);
+	ofDrawRectRounded(s_soloModFoWBtn, 3.0f);
+	ofFill();
+	drawPixelTextCentered(uiFont, s_soloModFoW ? "FoW: ON" : "FoW: OFF", s_soloModFoWBtn.getCenter().x, s_soloModFoWBtn.getCenter().y, kBookBodyScale, ink);
+
+	bool hovHp = s_soloModCustomHpBtn.inside(mx, my);
+	if (hovHp) g_hoveredButtonId = "solo_mod_hp";
+	ofSetColor(s_soloModCustomHp ? ofColor(30, 110, 40, 50) : (hovHp ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
+	ofDrawRectRounded(s_soloModCustomHpBtn, 3.0f);
+	ofNoFill();
+	ofSetLineWidth(1.0f);
+	ofSetColor(ink, 140);
+	ofDrawRectRounded(s_soloModCustomHpBtn, 3.0f);
+	ofFill();
+	std::string hpStr = s_soloModCustomHp ? (std::to_string(s_soloCustomStartingMaxHP) + " HP") : "HP: 15";
+	drawPixelTextCentered(uiFont, hpStr, s_soloModCustomHpBtn.getCenter().x, s_soloModCustomHpBtn.getCenter().y, kBookBodyScale, ink);
+
+	if (s_soloModCustomHp) {
+		s_soloModHpLeft.set(s_soloModCustomHpBtn.x + 2.0f, rY + 2.0f, 18.0f, modBtnH - 4.0f);
+		s_soloModHpRight.set(s_soloModCustomHpBtn.getRight() - 20.0f, rY + 2.0f, 18.0f, modBtnH - 4.0f);
+		drawPixelTextCentered(uiFont, "<", s_soloModHpLeft.getCenter().x, s_soloModHpLeft.getCenter().y, kBookBodyScale, ink);
+		drawPixelTextCentered(uiFont, ">", s_soloModHpRight.getCenter().x, s_soloModHpRight.getCenter().y, kBookBodyScale, ink);
+	} else {
+		s_soloModHpLeft.set(0, 0, 0, 0);
+		s_soloModHpRight.set(0, 0, 0, 0);
+	}
+	rY += (modBtnH + 8.0f);
+
+	s_soloModExpBalBtn.set(rightX, rY, rightW, modBtnH);
+	bool hovExpBal = s_soloModExpBalBtn.inside(mx, my);
+	if (hovExpBal) g_hoveredButtonId = "solo_mod_exp_bal";
+	ofSetColor(s_soloModExpBal ? ofColor(30, 110, 40, 50) : (hovExpBal ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
+	ofDrawRectRounded(s_soloModExpBalBtn, 3.0f);
+	ofNoFill();
+	ofSetLineWidth(1.0f);
+	ofSetColor(ink, 140);
+	ofDrawRectRounded(s_soloModExpBalBtn, 3.0f);
+	ofFill();
+	drawPixelTextCentered(uiFont, s_soloModExpBal ? "Experimental Balancing: ON" : "Experimental Balancing: OFF", s_soloModExpBalBtn.getCenter().x, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, ink);
+
+	// 4. Bottom Action Button: Start Game Only
+	float actionBtnH = 38.0f;
+	float actionBtnY = pa.rightPage.getBottom() - actionBtnH - 4.0f;
+	s_soloStartBtn.set(rightX, actionBtnY, rightW, actionBtnH);
+	bool hovStart = s_soloStartBtn.inside(mx, my);
+	if (hovStart) g_hoveredButtonId = "solo_start";
+	ofSetColor(hovStart ? ofColor(30, 120, 40, 60) : ofColor(30, 120, 40, 35));
+	ofDrawRectRounded(s_soloStartBtn, 4.0f);
+	ofNoFill();
+	ofSetLineWidth(1.8f);
+	ofSetColor(ink);
+	ofDrawRectRounded(s_soloStartBtn, 4.0f);
+	ofFill();
+	drawPixelTextCentered(uiFont, "Start Game", s_soloStartBtn.getCenter().x, s_soloStartBtn.getCenter().y, kBookSubheaderScale, ink);
 }
 
 void ofApp::drawCustomisationState() {
@@ -14470,6 +14722,7 @@ void ofApp::setupGame() {
 
 	s_initiativeTieRounds.clear();
 	s_selfPlayBuffer.clear();
+	g_isDraw = false;
 	g_isGameOver = false;
 	g_winnerID = -1;
 	g_drawOfferPlayerID = -1;
@@ -14882,7 +15135,7 @@ void ofApp::setupGame() {
 	// --- PLAYER CREATION ---
 	int startingHP = g_modifierCustomMaxHP ? std::clamp(g_customStartingMaxHP, 1, 99) : 15;
 	players.clear();
-	if (isMultiplayer && g_lobbyPlayers.size() > 0) {
+	if (!g_lobbyPlayers.empty()) {
 		int numLobbyPlayers = (int)g_lobbyPlayers.size();
 		for (size_t i = 0; i < g_lobbyPlayers.size(); i++) {
 			Player p = {};
@@ -17288,7 +17541,7 @@ void ofApp::drawGame() {
 			int col = i % rowLength;
 
 			if (currentState == STATE_INITIATIVE_ROLL && (int)activeDiceRolls.size() >= 1) {
-				int totalPlayers = isMultiplayer ? (int)g_lobbyPlayers.size() : 2;
+				int totalPlayers = !g_lobbyPlayers.empty() ? (int)g_lobbyPlayers.size() : 2;
 				if (totalPlayers <= 0) totalPlayers = 2;
 				totalPlayers = std::min(totalPlayers, std::max(1, (int)players.size()));
 				int pID = roll.associatedUnit;
@@ -21839,7 +22092,14 @@ void ofApp::drawGame() {
 				ofFill();
 
 				int handOwner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
-				int localTeam = isMultiplayer ? myLocalPlayerID : (isVsAI ? 0 : handOwner);
+				bool handOwnerIsBot = false;
+				for (const auto & lp : g_lobbyPlayers) {
+					if ((int)lp.playerID == handOwner && lp.isBot) {
+						handOwnerIsBot = true;
+						break;
+					}
+				}
+				int localTeam = isMultiplayer ? myLocalPlayerID : ((isVsAI || handOwnerIsBot) ? 0 : handOwner);
 				bool isOpponentUnit = (!g_isSpectator && localTeam != 255 && handOwner != localTeam);
 				CardGlowState cardGlow = !isOpponentUnit ? getCardGlowState(currentPlayerIndex, index) : CARD_GLOW_NONE;
 
@@ -23639,33 +23899,98 @@ void ofApp::mousePressed(int x, int y, int button) {
 					}
 				}
 			} else if (currentState == STATE_SINGLEPLAYER_MENU) {
-				if (singleplayerBackButton.inside(x, y)) {
+				if (s_bookState != BOOK_IDLE_OPEN) return;
+				if (!s_soloLobbyInitialized) initSoloLobbyForMode(0);
+
+				if (s_soloCampaignBtn.inside(x, y)) {
 					clickedUI = true;
-					navigateToMenu(0, STATE_MAIN_MENU);
-				} else if (mainMenuLocalPvPButton.inside(x, y)) {
+					return;
+				}
+
+				if (singleplayerNewGameButton.inside(x, y)) {
 					clickedUI = true;
-					isVsAI = false;
-					isAIvsAI = false;
-					isMultiplayer = false;
-					g_lobbyPlayers.clear();
-					myLocalPlayerID = 0;
-					isLoadingGame = true;
-				} else if (singleplayerNewGameButton.inside(x, y)) {
+					if (s_soloMode != 0) initSoloLobbyForMode(0);
+					return;
+				}
+				if (mainMenuLocalPvPButton.inside(x, y)) {
 					clickedUI = true;
-					isVsAI = true;
-					isAIvsAI = false;
-					isMultiplayer = false;
-					if (!headless) currentAIMode = AI_MODE_RULE_BASED;
-					g_lobbyPlayers.clear();
-					myLocalPlayerID = 0;
-					isLoadingGame = true;
-				} else if (singleplayerReplayButton.inside(x, y)) {
-					clickedUI = true;
-					if (g_hasAvailableReplays) {
-						g_saveBrowserIsReplayMode = true;
-						saveBrowserReturnState = STATE_SINGLEPLAYER_MENU;
-						currentState = STATE_SAVE_BROWSER;
+					if (s_soloMode != 1) initSoloLobbyForMode(1);
+					return;
+				}
+
+				for (size_t i = 0; i < s_soloLobbyPlayerRows.size() && i < s_soloLobbyPlayers.size(); ++i) {
+					if (s_soloLobbyPlayers.size() > 2 && i > 0 && s_soloLobbyPlayerRows[i].inside(x, y)) {
+						clickedUI = true;
+						s_soloLobbyPlayers.erase(s_soloLobbyPlayers.begin() + i);
+						reindexSoloLobbyPlayers();
+						return;
 					}
+				}
+
+				if (s_soloMode == 1 && s_soloAddPlayerBtn.inside(x, y) && s_soloLobbyPlayers.size() < 4) {
+					clickedUI = true;
+					LobbyPlayer lp;
+					lp.isBot = false;
+					lp.isReady = true;
+					s_soloLobbyPlayers.push_back(lp);
+					reindexSoloLobbyPlayers();
+					return;
+				}
+
+				if (s_soloAddAIBtn.inside(x, y) && s_soloLobbyPlayers.size() < 4) {
+					clickedUI = true;
+					LobbyPlayer bot;
+					bot.isBot = true;
+					bot.isReady = true;
+					s_soloLobbyPlayers.push_back(bot);
+					reindexSoloLobbyPlayers();
+					return;
+				}
+
+				if (s_soloModFoWBtn.inside(x, y)) {
+					clickedUI = true;
+					s_soloModFoW = !s_soloModFoW;
+					return;
+				}
+
+				if (s_soloModCustomHpBtn.inside(x, y)) {
+					clickedUI = true;
+					if (s_soloModCustomHp && s_soloModHpLeft.inside(x, y)) {
+						s_soloCustomStartingMaxHP = std::max(1, s_soloCustomStartingMaxHP - 1);
+					} else if (s_soloModCustomHp && s_soloModHpRight.inside(x, y)) {
+						s_soloCustomStartingMaxHP = std::min(99, s_soloCustomStartingMaxHP + 1);
+					} else {
+						s_soloModCustomHp = !s_soloModCustomHp;
+					}
+					return;
+				}
+
+				if (s_soloModExpBalBtn.inside(x, y)) {
+					clickedUI = true;
+					s_soloModExpBal = !s_soloModExpBal;
+					return;
+				}
+
+				if (s_soloStartBtn.inside(x, y)) {
+					clickedUI = true;
+					g_lobbyPlayers = s_soloLobbyPlayers;
+					g_modifierFogOfWar = s_soloModFoW;
+					g_modifierCustomMaxHP = s_soloModCustomHp;
+					g_customStartingMaxHP = s_soloCustomStartingMaxHP;
+					g_modifierExperimentalBalancing = s_soloModExpBal;
+					applyActiveCardSet(g_modifierExperimentalBalancing);
+
+					isMultiplayer = false;
+					g_inLobby = false;
+					g_isSpectator = false;
+					g_isSimulatedMultiplayer = false;
+					isAIvsAI = false;
+					isVsAI = (s_soloMode == 0);
+					if (!headless) currentAIMode = AI_MODE_RULE_BASED;
+					myLocalPlayerID = 0;
+					g_viewedOpponentID = 1;
+					isLoadingGame = true;
+					return;
 				}
 			} else if (currentState == STATE_ENCYCLOPEDIA) {
 				// Sub-menu item clicks
@@ -30524,6 +30849,7 @@ void ofApp::simulationTick() {
 			if (wallBroken) s_minWalls = wallCount;
 
 			if (globalTurnCounter >= 60) {
+				g_isDraw = true;
 				g_isGameOver = true;
 				g_winnerID = 2; // Stalemate = Draw
 				return;
@@ -30597,7 +30923,7 @@ void ofApp::simulationTick() {
 									   [](const VisualEvent & ev) { return ev.type == VE_DICE; }),
 					visualEvents.end());
 
-				int totalPlayers = isMultiplayer ? (int)g_lobbyPlayers.size() : 2;
+				int totalPlayers = !g_lobbyPlayers.empty() ? (int)g_lobbyPlayers.size() : 2;
 				if (totalPlayers <= 0) totalPlayers = 2;
 				totalPlayers = std::min(totalPlayers, std::max(1, (int)players.size()));
 
@@ -30941,7 +31267,7 @@ void ofApp::simulationTick() {
 			}
 
 			// Check how many Main Wizards are still alive
-			int totalPlayers = isMultiplayer ? g_lobbyPlayers.size() : 2;
+			int totalPlayers = !g_lobbyPlayers.empty() ? (int)g_lobbyPlayers.size() : 2;
 			int aliveCount = 0;
 			int lastAliveID = -1;
 
@@ -30957,10 +31283,12 @@ void ofApp::simulationTick() {
 				g_isGameOver = true;
 
 				if (aliveCount == 1) {
+					g_isDraw = false;
 					g_winnerID = lastAliveID;
 					// Push the winner as the final entry in the placement order (1st Place)
 					matchPlacementOrder.push_back(lastAliveID);
 				} else {
+					g_isDraw = true;
 					g_winnerID = 2; // Draw (Everyone died simultaneously)
 				}
 
@@ -33067,6 +33395,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			pushSysChat(getPlayerSteamName(cmd.playerID) + " accepted the draw.");
 
 			// We use 2 to represent a Draw (since 0 and 1 are players)
+			g_isDraw = true;
 			g_isGameOver = true;
 			g_winnerID = 2;
 
@@ -38775,6 +39104,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			if (std::find(matchPlacementOrder.begin(), matchPlacementOrder.end(), winOwner) == matchPlacementOrder.end()) {
 				matchPlacementOrder.push_back(winOwner);
 			}
+			g_isDraw = false;
 			g_isGameOver = true;
 			g_winnerID = winOwner;
 			playedSuccessfully = true;
@@ -41325,7 +41655,7 @@ std::string ofApp::getPlayerSteamName(int playerIndex) {
 	if (playerIndex < 0 || playerIndex >= (int)players.size()) return "Unknown";
 	int ownerID = players[playerIndex].isMinion ? players[playerIndex].ownerID : players[playerIndex].playerID;
 
-	if (isMultiplayer) {
+	if (isMultiplayer || !g_lobbyPlayers.empty()) {
 		return getPlayerNameByID(ownerID);
 	} else {
 		return "Player " + ofToString(ownerID + 1);
@@ -41365,16 +41695,17 @@ bool ofApp::isMyTurn() const {
 	}
 
 	bool isBot = false;
-	if (isMultiplayer) {
+	if (!g_lobbyPlayers.empty()) {
 		for (const auto & lp : g_lobbyPlayers) {
 			if ((int)lp.playerID == activeID && lp.isBot) {
 				isBot = true;
 				break;
 			}
 		}
+	} else if (isVsAI && activeID == 1) {
+		isBot = true;
 	}
 	if (isAIvsAI) isBot = true;
-	if (isVsAI && activeID == 1) isBot = true;
 
 	if (isBot) return false; // Humans can't play during bot turns
 
@@ -41401,19 +41732,20 @@ bool ofApp::isCurrentPlayerLocal() const {
 	}
 
 	bool isBot = false;
-	if (isMultiplayer) {
+	if (!g_lobbyPlayers.empty()) {
 		for (const auto & lp : g_lobbyPlayers) {
 			if ((int)lp.playerID == activeID && lp.isBot) {
 				isBot = true;
 				break;
 			}
 		}
+	} else if (isVsAI && activeID == 1) {
+		isBot = true;
 	}
 	if (isAIvsAI) isBot = true;
-	if (isVsAI && activeID == 1) isBot = true;
 
 	// In singleplayer Local PvP, no players or minions are bots
-	if (!isMultiplayer && !isVsAI && !isAIvsAI) {
+	if (!isMultiplayer && !isVsAI && !isAIvsAI && !isBot) {
 		return true;
 	}
 
@@ -45883,7 +46215,11 @@ void ofApp::cleanupGame() {
 	g_isConnectingToLobby = false;
 	waitingForClientHandshake = false;
 	hostWaitingForClientsReadyStartTime = 0.0f;
+	g_lobbyPlayers.clear();
+	g_isDraw = false;
 	g_modifierFogOfWar = false;
+	g_modifierCustomMaxHP = false;
+	g_customStartingMaxHP = 15;
 	g_modifierExperimentalBalancing = false;
 	applyActiveCardSet(false);
 	currentBonusAP = 0;
@@ -49744,16 +50080,17 @@ bool ofApp::isLocalDraftingPlayer(int draftIndex) const {
 	int draftOwnerID = players[draftIndex].isMinion ? players[draftIndex].ownerID : players[draftIndex].playerID;
 
 	bool isBot = false;
-	if (isMultiplayer) {
+	if (!g_lobbyPlayers.empty()) {
 		for (const auto & lp : g_lobbyPlayers) {
 			if ((int)lp.playerID == draftOwnerID && lp.isBot) {
 				isBot = true;
 				break;
 			}
 		}
+	} else if (isVsAI && draftOwnerID == 1) {
+		isBot = true;
 	}
 	if (isAIvsAI) isBot = true;
-	if (isVsAI && draftOwnerID == 1) isBot = true;
 
 	// BOTS ARE NEVER LOCAL HUMAN DRAFTERS!
 	// Returning false forces the AI to evaluate and pick its own cards
@@ -51074,8 +51411,17 @@ void ofApp::updateAI() {
 	if (endTurnLocked || g_isGameOver || currentState == STATE_DESYNC) return;
 	if (currentState != STATE_GAMEPLAY && currentState != STATE_DRAFTING) return;
 
-	// In singleplayer Local PvP, no players or minions are bots
-	if (!isMultiplayer && !isVsAI && !isAIvsAI) return;
+	// In singleplayer Local PvP with no bots, no players or minions are bots
+	bool hasAnyBot = isVsAI || isAIvsAI;
+	if (!hasAnyBot) {
+		for (const auto & lp : g_lobbyPlayers) {
+			if (lp.isBot) {
+				hasAnyBot = true;
+				break;
+			}
+		}
+	}
+	if (!isMultiplayer && !hasAnyBot) return;
 
 	int activeID = 0;
 	int aiFocusIndex = currentPlayerIndex;
@@ -51098,16 +51444,17 @@ void ofApp::updateAI() {
 	}
 
 	bool isBot = false;
-	if (isMultiplayer) {
+	if (!g_lobbyPlayers.empty()) {
 		for (const auto & lp : g_lobbyPlayers) {
 			if ((int)lp.playerID == activeID && lp.isBot) {
 				isBot = true;
 				break;
 			}
 		}
+	} else if (isVsAI && activeID == 1) {
+		isBot = true;
 	}
 	if (isAIvsAI) isBot = true;
-	if (isVsAI && activeID == 1) isBot = true;
 
 	if (!isBot) return; // Only process AI for actual bots
 
