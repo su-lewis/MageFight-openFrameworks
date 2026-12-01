@@ -148,6 +148,38 @@ static float s_pileViewMaxScroll = 0.0f;
 static ofImage s_cardBackgroundImg;
 static bool s_cardBackgroundLoaded = false;
 
+static ofImage s_cardApGlowImg;
+static bool s_cardApGlowLoaded = false;
+
+static void loadCardApGlowImg() {
+	if (s_cardApGlowLoaded && s_cardApGlowImg.isAllocated()) return;
+	std::vector<std::string> paths = {
+		"UI/AP.PNG",
+		"UI/AP.png",
+		"UI/Cards/AP.PNG",
+		"UI/Cards/AP.png",
+		"UI/Cards/Art/AP.PNG",
+		"UI/Cards/Art/AP.png",
+		"UI/Book/AP.PNG",
+		"UI/Book/AP.png",
+		"data/UI/AP.PNG",
+		"data/UI/AP.png",
+		"bin/data/UI/AP.PNG",
+		"bin/data/UI/AP.png"
+	};
+	for (const auto & p : paths) {
+		if (ofFile(p).exists() && s_cardApGlowImg.load(p)) {
+			s_cardApGlowImg.setImageType(OF_IMAGE_COLOR_ALPHA);
+			s_cardApGlowImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+			s_cardApGlowImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+			s_cardApGlowLoaded = true;
+			ofLogNotice("Cards") << "Loaded AP.PNG from: " << p << " (" << s_cardApGlowImg.getWidth() << "x" << s_cardApGlowImg.getHeight() << ")";
+			return;
+		}
+	}
+	ofLogWarning("Cards") << "Missing UI/AP.PNG";
+}
+
 static void loadCardBackgroundImg() {
 	if (s_cardBackgroundLoaded && s_cardBackgroundImg.isAllocated()) return;
 	std::vector<std::string> paths = {
@@ -1617,6 +1649,54 @@ static void safePopStyle() {
 		glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA); \
 	}
 
+static float g_vignetteIntensity = 0.0f;
+
+static ofTexture s_vignetteTex;
+static constexpr float kPileHoverDelaySec = 0.8f;
+
+static void ensureVignetteTexture() {
+	if (s_vignetteTex.isAllocated()) return;
+	const int sz = 256;
+	ofPixels pix;
+	pix.allocate(sz, sz, OF_PIXELS_RGBA);
+	for (int y = 0; y < sz; ++y) {
+		float ny = ((float)y + 0.5f) / (float)sz * 2.0f - 1.0f;
+		float ay = std::abs(ny);
+		float dy = std::clamp((ay - 0.35f) / 0.65f, 0.0f, 1.0f);
+		float ey = dy * dy * (3.0f - 2.0f * dy);
+		for (int x = 0; x < sz; ++x) {
+			float nx = ((float)x + 0.5f) / (float)sz * 2.0f - 1.0f;
+			float ax = std::abs(nx);
+			float dx = std::clamp((ax - 0.35f) / 0.65f, 0.0f, 1.0f);
+			float ex = dx * dx * (3.0f - 2.0f * dx);
+
+			float alphaNorm = 1.0f - (1.0f - ex) * (1.0f - ey);
+			alphaNorm = std::pow(alphaNorm, 1.35f);
+			unsigned char a = (unsigned char)std::clamp((int)std::round(alphaNorm * 255.0f), 0, 255);
+			pix.setColor(x, y, ofColor(0, 0, 0, a));
+		}
+	}
+	s_vignetteTex.allocate(pix);
+	s_vignetteTex.setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+	s_vignetteTex.setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+}
+
+static void drawRadialVignette(float intensity) {
+	if (intensity <= 0.001f || g_isSecondPass) return;
+	ensureVignetteTexture();
+	if (!s_vignetteTex.isAllocated()) return;
+
+	float w = (float)ofGetWidth();
+	float h = (float)ofGetHeight();
+	if (w <= 0.0f || h <= 0.0f) return;
+
+	ofPushStyle();
+	ofEnableBlendMode(OF_BLENDMODE_ALPHA);
+	ofSetColor(255, 255, 255, (int)std::clamp(215.0f * intensity, 0.0f, 255.0f));
+	s_vignetteTex.draw(0.0f, 0.0f, w, h);
+	safePopStyle();
+}
+
 // Helper that skips the pixel filter pass for card backs and renders them crisp in the overlay pass
 static void drawCardBackSafe(const ofImage & cardBack, float x, float y, float w, float h) {
 	if (!cardBack.isAllocated()) return;
@@ -1989,7 +2069,7 @@ static float computeUniformBottomTextScale(const ofTrueTypeFont & font, const Ca
 	return std::clamp(minScale, 0.5f, 2.2f);
 }
 
-static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, const ofTrueTypeFont & titleFont, const Card & card, float drawX, float drawY, float w, float h, const Player * owner) {
+static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, const ofTrueTypeFont & titleFont, const Card & card, float drawX, float drawY, float w, float h, const Player * owner, bool isPlayable = false) {
 	ofPushStyle();
 	ofSetColor(255, 255, 255, 255);
 
@@ -2096,6 +2176,32 @@ static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, co
 				card.textureRect.width, card.textureRect.height);
 			endActiveShader(g_cardTextSpriteSheet.getTexture());
 		}
+
+		// Draw AP.PNG on top of template gem, underneath the cost number text
+		if (isPlayable) {
+			if (!s_cardApGlowLoaded) loadCardApGlowImg();
+			if (s_cardApGlowImg.isAllocated()) {
+				float apBurnAlpha = 1.0f;
+				if (g_isBurningCard) {
+					apBurnAlpha = std::clamp((0.80f - g_burnProgress) / 0.80f, 0.0f, 1.0f);
+					apBurnAlpha = apBurnAlpha * apBurnAlpha;
+				}
+				ofPushStyle();
+				ofPushMatrix();
+				ofTranslate(drawX, drawY);
+				ofScale(safeW / std::max(1.0f, g_templateWidth), safeH / std::max(1.0f, g_templateHeight));
+				ofSetColor(255, 255, 255, (int)(255 * apBurnAlpha));
+				if (s_cardApGlowImg.getWidth() >= g_templateWidth * 0.85f && s_cardApGlowImg.getHeight() >= g_templateHeight * 0.85f) {
+					s_cardApGlowImg.draw(0.0f, 0.0f, g_templateWidth, g_templateHeight);
+				} else if (std::abs(s_cardApGlowImg.getWidth() - s_cardApGlowImg.getHeight()) <= 4.0f) {
+					s_cardApGlowImg.draw(64.0f, 64.0f, 127.0f, 127.0f);
+				} else {
+					s_cardApGlowImg.draw(g_cardLayout.costRect.x, g_cardLayout.costRect.y, g_cardLayout.costRect.width, g_cardLayout.costRect.height);
+				}
+				ofPopMatrix();
+				safePopStyle();
+			}
+		}
 	}
 
 	// PASS 2: Crisp Text Overlay
@@ -2136,6 +2242,7 @@ static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, co
 		ofRectangle costBounds = titleFont.getStringBoundingBox(costStr, 0, 0);
 
 		ofRectangle costCircleGemRect(64, 64, 127, 127);
+
 		float costFitW = 125.0f; // Max horizontal space
 		float costFitH = 125.0f; // Max vertical space
 		float costScale = 4.8f;
@@ -2981,15 +3088,24 @@ static std::string findCardTemplatePathForClass(int classTier) {
 	std::vector<std::string> classCandidates;
 	if (classTier == 1) {
 		classCandidates = {
+			"UI/Class1Bronze.PNG",
+			"UI/Class1Bronze.png",
 			"UI/CardTemplateBronze.PNG",
+			"UI/CardTemplateBronze.png"
 		};
 	} else if (classTier == 2) {
 		classCandidates = {
+			"UI/Class2Silver.PNG",
+			"UI/Class2Silver.png",
 			"UI/CardTemplateSilver.PNG",
+			"UI/CardTemplateSilver.png"
 		};
 	} else if (classTier == 3) {
 		classCandidates = {
+			"UI/Class3Gold.PNG",
+			"UI/Class3Gold.png",
 			"UI/CardTemplateGold.PNG",
+			"UI/CardTemplateGold.png"
 		};
 	}
 
@@ -3001,11 +3117,16 @@ static std::string findCardTemplatePathForClass(int classTier) {
 }
 
 static std::string findCardTemplatePath() {
-	// Prefer class-1 (bronze) template as the default probe/fallback.
 	std::string class1Path = findCardTemplatePathForClass(1);
 	if (!class1Path.empty()) return class1Path;
 
 	const std::vector<std::string> candidates = {
+		"UI/Class1Bronze.PNG",
+		"UI/Class1Bronze.png",
+		"UI/Class2Silver.PNG",
+		"UI/Class2Silver.png",
+		"UI/Class3Gold.PNG",
+		"UI/Class3Gold.png",
 		"UI/CardTemplateBronze.PNG",
 		"UI/CardTemplateSilver.PNG",
 		"UI/CardTemplateGold.PNG",
@@ -4325,6 +4446,12 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 		hashFile("Config/lang_de.json");
 
 		// 2. Hash template frame paths
+		hashFile("UI/Class1Bronze.PNG");
+		hashFile("UI/Class1Bronze.png");
+		hashFile("UI/Class2Silver.PNG");
+		hashFile("UI/Class2Silver.png");
+		hashFile("UI/Class3Gold.PNG");
+		hashFile("UI/Class3Gold.png");
 		hashFile("UI/CardTemplateBronze.PNG");
 		hashFile("UI/CardTemplateSilver.PNG");
 		hashFile("UI/CardTemplateGold.PNG");
@@ -8514,6 +8641,7 @@ void ofApp::setup() {
 		loadGrimoireImg();
 		loadMainMenuTitleImg();
 		loadCardBackgroundImg();
+		loadCardApGlowImg();
 		loadMinionBackgroundImg();
 		loadHealthSprites();
 		cardBackImage.load("UI/card_back.png");
@@ -10741,7 +10869,7 @@ void ofApp::update() {
 		// Logic is primarily handled in mousePressed (card selection)
 		// Allow deck/discard hover view during drafting
 		if (isHoveringPile && !isShowingPileView) {
-			if (ofGetElapsedTimef() - pileHoverStartTime > 0.4f) { // Snappy 0.4s hover inspect
+			if (ofGetElapsedTimef() - pileHoverStartTime > kPileHoverDelaySec) {
 				isShowingPileView = true;
 				currentPileView = hoveredPileType;
 				currentPileViewPlayerIndex = hoveredPilePlayerIndex;
@@ -12211,6 +12339,68 @@ void ofApp::draw() {
 			safePopStyle();
 		}
 
+		// Vignette on top of board, players, decks, and UI (below Pile View, Pause, and Settings)
+		if (currentState == STATE_GAMEPLAY && g_vignetteIntensity > 0.005f) {
+			drawRadialVignette(g_vignetteIntensity);
+		}
+
+		// Unified standard full-size pile view drawn on top of everything
+		if (isShowingPileView && currentPileViewPlayerIndex != -1) {
+			drawPileViewFor(currentPileViewPlayerIndex, currentPileView);
+		} else {
+			pileViewRect.set(0, 0, 0, 0);
+		}
+
+		// Cursor hover-delay donut when hovering a deck or discard pile
+		if (isHoveringPile && !isShowingPileView && currentState != STATE_PAUSED && currentState != STATE_SETTINGS && (!g_isFboPass || g_isSecondPass)) {
+			Player * hp = getPlayer(hoveredPilePlayerIndex);
+			bool hasCardsToInspect = hp && ((hoveredPileType == VIEW_DECK) ? !hp->deck.empty() : !hp->discardPile.empty());
+			if (hasCardsToInspect) {
+				float progress = std::clamp((ofGetElapsedTimef() - pileHoverStartTime) / kPileHoverDelaySec, 0.0f, 1.0f);
+				float uiScale = getUIScaleFromHeight((float)ofGetHeight());
+				float cx = (float)ofGetMouseX();
+				float cy = (float)ofGetMouseY();
+				float outerR = 20.0f * uiScale;
+				float innerR = 11.0f * uiScale;
+				const int segs = 64;
+
+				auto drawDonutArc = [&](float startAngle, float endAngle, float rIn, float rOut, const ofColor & col) {
+					if (endAngle <= startAngle) return;
+					ofMesh arcMesh;
+					arcMesh.setMode(OF_PRIMITIVE_TRIANGLE_STRIP);
+					int steps = std::max(3, (int)std::ceil(((endAngle - startAngle) / TWO_PI) * (float)segs));
+					for (int i = 0; i <= steps; ++i) {
+						float t = (float)i / (float)steps;
+						float ang = startAngle + t * (endAngle - startAngle);
+						float ca = std::cos(ang);
+						float sa = std::sin(ang);
+						arcMesh.addVertex(glm::vec3(cx + ca * rIn, cy + sa * rIn, 0.0f));
+						arcMesh.addVertex(glm::vec3(cx + ca * rOut, cy + sa * rOut, 0.0f));
+					}
+					ofSetColor(col);
+					arcMesh.draw();
+				};
+
+				ofPushStyle();
+				ofDisableDepthTest();
+				ofDisableLighting();
+				TEXT_PASS_BEGIN()
+				ofEnableBlendMode(OF_BLENDMODE_ALPHA);
+
+				// Dark outline ring + empty track ring (hollow center)
+				drawDonutArc(0.0f, TWO_PI, std::max(2.0f, innerR - 2.0f * uiScale), outerR + 2.0f * uiScale, ofColor(10, 12, 18, 210));
+				drawDonutArc(0.0f, TWO_PI, innerR, outerR, ofColor(45, 50, 62, 225));
+
+				// Blue progress sweep clockwise from top
+				if (progress > 0.001f) {
+					drawDonutArc(-HALF_PI, -HALF_PI + progress * TWO_PI, innerR, outerR, ofColor(55, 175, 255, 255));
+				}
+
+				TEXT_PASS_END()
+				safePopStyle();
+			}
+		}
+
 		// Pause Menu and Settings Menu always render on top of all gameplay elements and modal prompts
 		if (drawPause) {
 			g_suppressText = drawSettings;
@@ -12220,6 +12410,22 @@ void ofApp::draw() {
 
 		if (drawSettings) drawSettingsMenu();
 	};
+	if (!g_isSecondPass) {
+		float dt = std::clamp((float)ofGetLastFrameTime(), 0.001f, 0.1f);
+		float targetVignette = 0.0f;
+
+		if (isShowingPileView && currentPileViewPlayerIndex != -1) {
+			targetVignette = 0.75f;
+		} else if (s_hoveredHistoryIndex != -1) {
+			targetVignette = 0.45f;
+		} else if (hoveredCardIndex >= 0 && draggedCardIndex == -1) {
+			targetVignette = 0.30f;
+		}
+
+		float fadeRate = (targetVignette > 0.0f) ? 6.0f : 16.0f;
+		g_vignetteIntensity = ofLerp(g_vignetteIntensity, targetVignette, std::clamp(fadeRate * dt, 0.0f, 1.0f));
+	}
+
 	// --- PASS 1: RENDER FULL GAME ---
 	drawEverything();
 
@@ -15515,13 +15721,13 @@ void ofApp::prepareGameVisualState() {
 
 				handPlayer.hand[i].targetScale = targetScaleVal;
 
-				float springScale = (handPlayer.hand[i].targetScale > handPlayer.hand[i].currentScale) ? 25.0f : 12.0f;
+				float springScale = (handPlayer.hand[i].targetScale > handPlayer.hand[i].currentScale) ? 52.0f : 28.0f;
 				float scaleLerp = 1.0f - std::exp(-springScale * dt);
 				handPlayer.hand[i].currentScale = ofLerp(handPlayer.hand[i].currentScale, handPlayer.hand[i].targetScale, scaleLerp);
 
 				ofVec2f actualTarget = handPlayer.hand[i].targetPos + ofVec2f(0.0f, hoverLift);
 
-				float springPos = (hoverLift < 0.0f) ? 22.0f : 14.0f;
+				float springPos = (hoverLift < 0.0f) ? 50.0f : 28.0f;
 				float posLerp = 1.0f - std::exp(-springPos * dt);
 				handPlayer.hand[i].currentPos = handPlayer.hand[i].currentPos.getInterpolated(actualTarget, posLerp);
 			}
@@ -15857,7 +16063,7 @@ void ofApp::prepareGameVisualState() {
 
 	// --- Pile View Hover Logic ---
 	if (isHoveringPile && !isShowingPileView) {
-		if (ofGetElapsedTimef() - pileHoverStartTime > 0.4f) { // Snappy 0.4s hover inspect
+		if (ofGetElapsedTimef() - pileHoverStartTime > kPileHoverDelaySec) {
 			isShowingPileView = true;
 			currentPileView = hoveredPileType;
 			currentPileViewPlayerIndex = hoveredPilePlayerIndex;
@@ -19888,9 +20094,9 @@ void ofApp::drawGame() {
 		}
 	} else {
 		renderWorld3D(true);
-		// DELETED: renderKeys3D(); (was rendering a second time on top of everything)
 	}
 
+	// Vignette is drawn in draw() on top of gameplay, players, decks, and UI (below Pile View / Pause / Settings)
 	safeEnableAlphaBlending();
 
 	// === FIX 3: ENSURE LIGHTING IS OFF BEFORE ANY UI ===
@@ -21633,8 +21839,9 @@ void ofApp::drawGame() {
 				ofFill();
 
 				int handOwner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
-				int localTeam = isMultiplayer ? myLocalPlayerID : (isVsAI ? 0 : 0);
+				int localTeam = isMultiplayer ? myLocalPlayerID : (isVsAI ? 0 : handOwner);
 				bool isOpponentUnit = (!g_isSpectator && localTeam != 255 && handOwner != localTeam);
+				CardGlowState cardGlow = !isOpponentUnit ? getCardGlowState(currentPlayerIndex, index) : CARD_GLOW_NONE;
 
 				if (cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_RENEWED_INSPIRATION) {
 					bool isSelected = false;
@@ -21651,10 +21858,9 @@ void ofApp::drawGame() {
 					}
 				} else if (!isOpponentUnit) {
 					// FOG OF WAR / STEALTH: Only draw playability glows for YOUR units, never for enemies!
-					CardGlowState glow = getCardGlowState(currentPlayerIndex, index);
-					if (glow == CARD_GLOW_YELLOW) {
+					if (cardGlow == CARD_GLOW_YELLOW) {
 						drawCardGlowAura(drawX, drawY, w, h, ofColor(255, 215, 0, 240), 6);
-					} else if (glow == CARD_GLOW_GREEN) {
+					} else if (cardGlow == CARD_GLOW_GREEN) {
 						drawCardGlowAura(drawX, drawY, w, h, ofColor(0, 255, 120, 220), 5);
 					}
 
@@ -21679,20 +21885,26 @@ void ofApp::drawGame() {
 					ofSetColor(255); // Normal
 				}
 
-				// FOG OF WAR: If viewing an opponent unit's hand, draw the cards face down!
+				// In online versus, allow inspecting the face of the hovered card even on opponent turns
 				bool isEnemyHand = false;
-				if (g_modifierFogOfWar) {
-					int owner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
-					int localTeam = isMultiplayer ? myLocalPlayerID : (currentPlayerIndex >= 0 ? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID) : 0);
-					if (!g_isSpectator && localTeam != 255 && owner != localTeam) {
+				int owner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
+				localTeam = isMultiplayer ? myLocalPlayerID : (currentPlayerIndex >= 0 ? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID) : 0);
+				bool isOpponentOwner = (!g_isSpectator && localTeam != 255 && owner != localTeam);
+
+				if (isOpponentOwner) {
+					// Show card face if locally hovered by the player during opponent's turn; otherwise draw card back
+					if (index == hoveredCardIndex && draggedCardIndex == -1) {
+						isEnemyHand = false;
+					} else {
 						isEnemyHand = true;
 					}
 				}
 
 				if (isEnemyHand) {
-					cardBackImage.draw(drawX, drawY, w, h);
+					drawCardBackSafe(cardBackImage, drawX, drawY, w, h);
 				} else {
-					drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, card, drawX, drawY, w, h, &currentPlayer);
+					bool canPlayCardNow = !isOpponentUnit && (cardGlow == CARD_GLOW_GREEN || cardGlow == CARD_GLOW_YELLOW);
+					drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, card, drawX, drawY, w, h, &currentPlayer, canPlayCardNow);
 				}
 
 				ofPopMatrix();
@@ -21750,304 +21962,7 @@ void ofApp::drawGame() {
 		} // Close if (handPlayer)
 	}
 
-	// --- NEW: DRAW DECK/DISCARD HOVER VIEW (SCALED FOR RESOLUTIONS) ---
-	if (isShowingPileView && currentPileViewPlayerIndex != -1) {
-		Player & viewPlayer = players[currentPileViewPlayerIndex];
-		string viewTitle;
-
-		float uiScale = getUIScaleFromHeight(ofGetHeight());
-		(void)uiScale;
-
-		// 1. Get the correct cards and apply sorting rules
-		if (currentPileView == VIEW_DECK) {
-			viewTitle = "Deck";
-			cardsToShowInView = viewPlayer.deck;
-
-			// Sort by Cost (Low to High)
-			std::sort(cardsToShowInView.begin(), cardsToShowInView.end(), [](const Card & a, const Card & b) {
-				if (a.cost != b.cost) {
-					return a.cost < b.cost;
-				}
-				return a.name < b.name;
-			});
-		} else { // VIEW_DISCARD
-			viewTitle = "Discard Pile";
-			cardsToShowInView = viewPlayer.discardPile;
-			std::reverse(cardsToShowInView.begin(), cardsToShowInView.end());
-		}
-
-		// Prefer a minion-friendly display name when viewing a minion's piles.
-		if (viewPlayer.isMinion) {
-			int foundNumber = 0;
-			for (const auto & mui : activeMinionUIs) {
-				if (mui.playerIndex == currentPileViewPlayerIndex) {
-					foundNumber = mui.displayNumber;
-					break;
-				}
-			}
-			std::string prefix = "Minion";
-			if (viewPlayer.isFaerie)
-				prefix = "Faerie";
-			else if (viewPlayer.isWallUnit)
-				prefix = "Wall";
-			else if (viewPlayer.isKobold)
-				prefix = "Kobold";
-			else if (viewPlayer.isAssistant)
-				prefix = "Assistant";
-			else if (viewPlayer.isWolf)
-				prefix = "Wolf";
-			else if (viewPlayer.isHellhound)
-				prefix = "Hellhound";
-			else if (viewPlayer.isGolem)
-				prefix = "Golem";
-			else if (viewPlayer.isSkeleton)
-				prefix = "Skeleton";
-			else if (viewPlayer.isDemon)
-				prefix = "Demon";
-
-			if (foundNumber > 0) {
-				viewTitle = prefix + " " + ofToString(foundNumber) + "'s " + viewTitle;
-			} else {
-				viewTitle = getPlayerDisplayName(currentPileViewPlayerIndex) + "'s " + viewTitle;
-			}
-		} else {
-			int vpIdx = -1;
-			for (int i = 0; i < (int)players.size(); ++i) {
-				if (players[i].playerID == viewPlayer.playerID && !players[i].isMinion) {
-					vpIdx = i;
-					break;
-				}
-			}
-			viewTitle = (vpIdx != -1) ? (getPlayerSteamName(vpIdx) + "'s " + viewTitle) : (("Player " + ofToString(viewPlayer.playerID)) + "'s " + viewTitle);
-		}
-
-		if (!cardsToShowInView.empty()) {
-			float panelPadding = 16.0f * uiScale;
-			float titleHeight = 36.0f * uiScale;
-			float viewportPadY = 10.0f * uiScale;
-			float headerH = panelPadding + titleHeight;
-
-			float baseCardWidthScaled = kCardPixelWidth * 1.1f * uiScale;
-			float baseCardHeightScaled = kCardPixelHeight * 1.1f * uiScale;
-			float viewCardScale = 0.90f;
-			float availableWidth = ofGetWidth() * 0.70f;
-
-			float viewCardWidth = baseCardWidthScaled * viewCardScale;
-			float viewCardHeight = baseCardHeightScaled * viewCardScale;
-			float padding = (15.0f * uiScale) * viewCardScale;
-
-			int gridWidthInCards = std::max(1, (int)floor((availableWidth - padding) / (viewCardWidth + padding)));
-			gridWidthInCards = std::min(gridWidthInCards, (int)cardsToShowInView.size());
-			if (gridWidthInCards <= 0) gridWidthInCards = 1;
-
-			int gridHeightInCards = (int)ceil((float)cardsToShowInView.size() / gridWidthInCards);
-			int visibleRows = std::min(2, gridHeightInCards);
-
-			// Ensure up to 2 full rows fit cleanly inside 90% screen height with no clipping
-			float maxPanelHeight = ofGetHeight() * 0.90f;
-			float maxContentHeight = std::max(80.0f, maxPanelHeight - headerH - panelPadding - (2.0f * viewportPadY));
-			float neededCardH = (visibleRows == 2) ? ((maxContentHeight - padding) * 0.5f) : maxContentHeight;
-			if (viewCardHeight > neededCardH) {
-				float shrink = neededCardH / viewCardHeight;
-				viewCardHeight *= shrink;
-				viewCardWidth *= shrink;
-			}
-
-			float rowStep = viewCardHeight + padding;
-			float totalContentWidth = (gridWidthInCards * viewCardWidth) + ((gridWidthInCards - 1) * padding);
-			float totalContentHeight = (gridHeightInCards * viewCardHeight) + ((gridHeightInCards - 1) * padding) + (2.0f * viewportPadY);
-			float visibleContentHeight = (visibleRows * viewCardHeight) + ((visibleRows - 1) * padding) + (2.0f * viewportPadY);
-			float panelHeight = visibleContentHeight + headerH + panelPadding;
-
-			float startX;
-			bool viewingLocal = false;
-			if (currentPileViewPlayerIndex >= 0 && currentPileViewPlayerIndex < (int)players.size()) {
-				viewingLocal = (players[currentPileViewPlayerIndex].playerID == myLocalPlayerID);
-			}
-			if (viewingLocal) {
-				startX = p0_deckRect.getRight() + 30.0f * uiScale;
-			} else {
-				startX = p1_deckRect.getLeft() - totalContentWidth - 30.0f * uiScale - (2.0f * panelPadding);
-			}
-			float startY = std::round((ofGetHeight() - panelHeight) / 2.0f);
-
-			pileViewRect.set(startX, startY, totalContentWidth + (2.0f * panelPadding), panelHeight);
-			float cardStartY = startY + headerH;
-
-			ofSetColor(16, 16, 20, 235);
-			ofDrawRectRounded(pileViewRect, 15 * uiScale);
-
-			// Clamp strictly to whole-row bounds
-			int maxRowScroll = std::max(0, gridHeightInCards - visibleRows);
-			float maxScroll = (float)maxRowScroll * rowStep;
-			s_pileViewRowStep = rowStep;
-			s_pileViewMaxScroll = maxScroll;
-			pileViewScrollOffset = std::clamp(pileViewScrollOffset, 0.0f, maxScroll);
-
-			// Dedicated fixed header
-			ofSetColor(28, 28, 36, 255);
-			ofDrawRectRounded(startX, startY, pileViewRect.width, headerH, 15 * uiScale);
-			ofDrawRectangle(startX, startY + headerH * 0.5f, pileViewRect.width, headerH * 0.5f);
-			ofSetColor(70, 75, 90, 200);
-			ofDrawRectangle(startX + panelPadding * 0.5f, cardStartY - 2.0f * uiScale, pileViewRect.width - panelPadding, 2.0f * uiScale);
-
-			std::string fullTitle = viewTitle + " (" + ofToString(cardsToShowInView.size()) + " cards)";
-			ofRectangle titleBox = uiFont.getStringBoundingBox(fullTitle, 0, 0);
-			float titleBaselineY = startY + (headerH * 0.5f) - ((titleBox.y + titleBox.height * 0.5f) * uiScale);
-			ofSetColor(ofColor::white);
-			ofPushMatrix();
-			ofTranslate(startX + panelPadding, titleBaselineY);
-			ofScale(uiScale, uiScale);
-			SafeDrawText(uiFont, fullTitle, 0, 0);
-			ofPopMatrix();
-
-			// Enable Scissor Test strictly for the card viewport & fades
-			ofPushStyle();
-			float sfX = (float)ofGetViewportWidth() / std::max(1.0f, (float)ofGetWidth());
-			float sfY = (float)ofGetViewportHeight() / std::max(1.0f, (float)ofGetHeight());
-			int scX = (int)std::floor(startX * sfX);
-			int scW = (int)std::ceil(pileViewRect.width * sfX);
-			int scY = (int)std::floor((ofGetHeight() - (cardStartY + visibleContentHeight)) * sfY);
-			int scTop = (int)std::ceil((ofGetHeight() - cardStartY) * sfY);
-			int scH = std::max(1, scTop - scY);
-			glEnable(GL_SCISSOR_TEST);
-			glScissor(scX, scY, scW, scH);
-
-			int hoveredPileCardIdx = -1;
-			ofRectangle hoveredPileCardRect;
-			const int pileMouseX = ofGetMouseX();
-			const int pileMouseY = ofGetMouseY();
-
-			for (size_t i = 0; i < cardsToShowInView.size(); ++i) {
-				int row = i / gridWidthInCards;
-				int col = i % gridWidthInCards;
-				float drawX = startX + panelPadding + col * (viewCardWidth + padding);
-				float drawY = cardStartY + viewportPadY + row * rowStep - pileViewScrollOffset;
-
-				if (drawY + viewCardHeight >= cardStartY && drawY <= cardStartY + visibleContentHeight) {
-					const Card & card = cardsToShowInView[i];
-
-					bool isKnown = true;
-					if (g_modifierFogOfWar && currentPileViewPlayerIndex >= 0 && currentPileViewPlayerIndex < (int)players.size()) {
-						Player & vPlayer = players[currentPileViewPlayerIndex];
-						int owner = vPlayer.isMinion ? vPlayer.ownerID : vPlayer.playerID;
-						int localTeam = isMultiplayer ? myLocalPlayerID : (currentPlayerIndex >= 0 ? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID) : 0);
-						if (!g_isSpectator && localTeam != 255 && owner != localTeam) {
-							if (g_seenOpponentCards[vPlayer.playerID].count(card.name) == 0) {
-								isKnown = false;
-							}
-						}
-					}
-
-					if (isKnown) {
-						drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, card, drawX, drawY, viewCardWidth, viewCardHeight, &players[currentPileViewPlayerIndex]);
-						ofRectangle pileCardRect(drawX, drawY, viewCardWidth, viewCardHeight);
-						if (pileMouseY >= cardStartY && pileMouseY <= cardStartY + visibleContentHeight && pileCardRect.inside(pileMouseX, pileMouseY)) {
-							hoveredPileCardIdx = (int)i;
-							hoveredPileCardRect = pileCardRect;
-						}
-					} else {
-						cardBackImage.draw(drawX, drawY, viewCardWidth, viewCardHeight);
-					}
-				}
-			}
-
-			// Subtle, more transparent edge fade on top and bottom of scroll viewport
-			{
-				float fadeH = std::min(22.0f * uiScale, visibleContentHeight * 0.10f);
-				float fadeX = startX + panelPadding;
-				float fadeW = totalContentWidth;
-
-				auto drawBlackFadeQuad = [&](float x0, float y0, float x1, float y1, const ofColor & topCol, const ofColor & botCol) {
-					ofMesh m;
-					m.setMode(OF_PRIMITIVE_TRIANGLES);
-					m.addVertex(glm::vec3(x0, y0, 0));
-					m.addColor(topCol);
-					m.addVertex(glm::vec3(x1, y0, 0));
-					m.addColor(topCol);
-					m.addVertex(glm::vec3(x1, y1, 0));
-					m.addColor(botCol);
-					m.addVertex(glm::vec3(x0, y1, 0));
-					m.addColor(botCol);
-					m.addIndex(0);
-					m.addIndex(1);
-					m.addIndex(2);
-					m.addIndex(0);
-					m.addIndex(2);
-					m.addIndex(3);
-					m.draw();
-				};
-
-				if (g_isSecondPass) {
-					glEnable(GL_BLEND);
-					glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-				} else {
-					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-				}
-
-				ofColor solidEdge(10, 10, 14, 130);
-				ofColor clearEdge(10, 10, 14, 0);
-
-				if (pileViewScrollOffset > 0.5f) {
-					drawBlackFadeQuad(fadeX, cardStartY, fadeX + fadeW, cardStartY + fadeH, solidEdge, clearEdge);
-				}
-				if (pileViewScrollOffset < maxScroll - 0.5f) {
-					drawBlackFadeQuad(fadeX, cardStartY + visibleContentHeight - fadeH, fadeX + fadeW, cardStartY + visibleContentHeight, clearEdge, solidEdge);
-				}
-
-				if (g_isSecondPass) {
-					glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-				}
-			}
-
-			glDisable(GL_SCISSOR_TEST);
-			safePopStyle();
-
-			static int s_pileSideNotePlayerIdx = -1;
-			static int s_pileSideNoteCardIdx = -1;
-			static CardType s_pileSideNoteCardType = CARD_NONE;
-			static float s_pileSideNoteHoverStart = 0.0f;
-
-			if (!g_isSecondPass) {
-				if (hoveredPileCardIdx >= 0 && hoveredPileCardIdx < (int)cardsToShowInView.size()) {
-					CardType ct = cardsToShowInView[hoveredPileCardIdx].type;
-					if (s_pileSideNotePlayerIdx != currentPileViewPlayerIndex || s_pileSideNoteCardIdx != hoveredPileCardIdx || s_pileSideNoteCardType != ct) {
-						s_pileSideNotePlayerIdx = currentPileViewPlayerIndex;
-						s_pileSideNoteCardIdx = hoveredPileCardIdx;
-						s_pileSideNoteCardType = ct;
-						s_pileSideNoteHoverStart = ofGetElapsedTimef();
-					}
-				} else {
-					s_pileSideNotePlayerIdx = -1;
-					s_pileSideNoteCardIdx = -1;
-					s_pileSideNoteCardType = CARD_NONE;
-				}
-			}
-
-			if (hoveredPileCardIdx >= 0 && hoveredPileCardIdx < (int)cardsToShowInView.size()
-				&& s_pileSideNoteCardIdx == hoveredPileCardIdx
-				&& (ofGetElapsedTimef() - s_pileSideNoteHoverStart) >= kCardSideNoteHoverDelaySec) {
-				int vpOwner = viewPlayer.isMinion ? viewPlayer.ownerID : viewPlayer.playerID;
-				int localSideID = (myLocalPlayerID == 255) ? 0 : myLocalPlayerID;
-				bool placeOnLeft = (vpOwner != localSideID);
-				drawCardSideNoteTooltip(cardEffectFont, cardsToShowInView[hoveredPileCardIdx],
-					hoveredPileCardRect.x, hoveredPileCardRect.y, hoveredPileCardRect.width, hoveredPileCardRect.height, placeOnLeft);
-			}
-
-			if (maxScroll > 0.0f) {
-				float scrollBarHeight = visibleContentHeight * (visibleContentHeight / totalContentHeight);
-				scrollBarHeight = std::max(28.0f * uiScale, scrollBarHeight);
-				float scrollBarY = cardStartY + (pileViewScrollOffset / maxScroll) * (visibleContentHeight - scrollBarHeight);
-				ofSetColor(80, 80, 80, 220);
-				float scrollBarX = startX + totalContentWidth + panelPadding + 4.0f;
-				ofDrawRectRounded(scrollBarX, scrollBarY, 6, scrollBarHeight, 3);
-			}
-		} else {
-			isShowingPileView = false;
-		}
-	} else {
-		pileViewRect.set(0, 0, 0, 0);
-	}
+	// (Inline pile view removed; unified standard pile view is drawn on top in drawEverything)
 
 	// Menu-capable card UIs are now drawn centrally by drawActiveCardInteractionUI().
 
@@ -22325,7 +22240,8 @@ void ofApp::mouseMoved(int x, int y) {
 		if (foundHandHover != -1 && newHoverType == HOVER_NONE) {
 			currentCursor = CURSOR_GRAB;
 			int controlledID = p.isMinion ? p.ownerID : p.playerID;
-			if ((isMultiplayer && controlledID == myLocalPlayerID) || !isMultiplayer) {
+			// In multiplayer, permit local hover on opponent's turn for viewing purposes
+			if ((isMultiplayer && controlledID == myLocalPlayerID) || !isMultiplayer || (isMultiplayer && !isMyTurn())) {
 				newHoverType = HOVER_HAND_CARD;
 				newHoverCardIndex = foundHandHover;
 			}
@@ -22644,13 +22560,6 @@ cursor_check_done:;
 				hoveredPilePlayerIndex = newHoveredPileIndex;
 				pileHoverStartTime = ofGetElapsedTimef();
 				pileViewScrollOffset = 0.0f;
-				// If we're currently in the drafting modal, immediately show the pile view
-				// because the main update loop may be effectively paused for draft UI.
-				if (currentState == STATE_DRAFTING) {
-					isShowingPileView = true;
-					currentPileView = hoveredPileType;
-					currentPileViewPlayerIndex = hoveredPilePlayerIndex;
-				}
 			}
 			currentCursor = CURSOR_CLICK;
 		} else {
@@ -24047,11 +23956,12 @@ void ofApp::mousePressed(int x, int y, int button) {
 	// Detect which hand card was clicked (for drag initiation)
 	pressedCardIndex = -1;
 	if (button == OF_MOUSE_BUTTON_LEFT && currentState == STATE_GAMEPLAY && !players.empty() && currentPlayerIndex >= 0) {
-		// Block clicks on hand cards if any interactive menu overlay is active
+		// Block clicks on hand cards if any interactive menu overlay is active or a previous card is still resolving
 		bool isMenuOpen = (cardInteractionState == CARD_INTERACTION_STATE_MENU || cardInteractionState == CARD_INTERACTION_STATE_STATUS || opponentInteraction.open);
+		bool isCardBusy = (cardPlayState != CARD_PLAY_STATE_IDLE || isProcessingEffect || isEarthquakeActive || !commandQueue.empty());
 
 		// Wrap rather than return so that underlying click event handlers for menus are still processed
-		if (!isMenuOpen) {
+		if (!isMenuOpen && !isCardBusy) {
 			if (endTurnLocked) {
 				ofLogNotice("Input") << "Action blocked: Turn timer expired (endTurnLocked).";
 				return;
@@ -25983,9 +25893,9 @@ void ofApp::mouseDragged(int x, int y, int button) {
 		}
 	}
 
-	// FIX: Removed isDiceSpinning lock so you can drag cards to preview them while dice spin!
-	if (isPlayerAnimating || endTurnLocked) {
-		ofLogNotice("CardDrag") << "mouseDragged: Early return - isPlayerAnimating=" << isPlayerAnimating << " endTurnLocked=" << endTurnLocked;
+	// Block dragging a new card while a previous card is still resolving or queued
+	if (isPlayerAnimating || endTurnLocked || cardPlayState != CARD_PLAY_STATE_IDLE || isProcessingEffect || isEarthquakeActive || !commandQueue.empty()) {
+		ofLogNotice("CardDrag") << "mouseDragged: Early return - busy state";
 		return;
 	}
 
@@ -28390,6 +28300,12 @@ void ofApp::resetCardInteraction(bool syncNetwork) {
 }
 
 void ofApp::handleCardDragToPlay(int cardIndex) {
+	if (cardPlayState != CARD_PLAY_STATE_IDLE || isProcessingEffect || isEarthquakeActive || !commandQueue.empty()) {
+		draggedCardIndex = -1;
+		selectedCardIndex = -1;
+		return;
+	}
+
 	if (cardIndex < 0 || currentPlayerIndex < 0 || currentPlayerIndex >= (int)players.size()) {
 		draggedCardIndex = -1;
 		return;
@@ -37373,7 +37289,7 @@ void ofApp::applyCardOutcomeEffects() {
 		completeCardPlayAnimation(playedCard, currentCardOutcome.casterIndex);
 
 		// Append the standardized post-card visual linger only for abilities with visual trajectories
-		bool isInstantMenuCard = (playedCard.type == CARD_TRAIN || playedCard.type == CARD_RENEWED_INSPIRATION || playedCard.type == CARD_CONSTITUTION_BOON || playedCard.type == CARD_GIANT_MAGIC_HAND);
+		bool isInstantMenuCard = (playedCard.type == CARD_TRAIN || playedCard.type == CARD_RENEWED_INSPIRATION || playedCard.type == CARD_CONSTITUTION_BOON || playedCard.type == CARD_GIANT_MAGIC_HAND || playedCard.type == CARD_DOUBLE_HANDED || playedCard.type == CARD_DISPEL || playedCard.type == CARD_WISDOM_BOON || playedCard.type == CARD_BURST_OF_LIGHT);
 		if (!isInstantMenuCard && cardInteractionState != CARD_INTERACTION_STATE_TARGETING && cardInteractionState != CARD_INTERACTION_STATE_PLACING) {
 			beginEffectSequence();
 			EffectOp lingerOp = {};
@@ -43796,22 +43712,21 @@ void ofApp::drawDiceLabel(const string & message, ofColor color, float yPos) {
 	float ty = (yPos > 0) ? yPos : (ofGetHeight() * 0.5f);
 	drawPixelTextCentered(titleFont, message, tx, ty, 1.2f, color, 2, ofColor::black);
 }
-//--------------------------------------------------------------
 void ofApp::drawMenuOverlay() {
-	// FIX: Dim background text perfectly during card menus
+	ofPushStyle();
 	if (g_isSecondPass) {
 		glEnable(GL_BLEND);
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	} else {
 		safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 	}
-
-	ofSetColor(0, 0, 0, 180 * g_menuAlphaMult);
+	ofSetColor(0, 0, 0, (int)(160.0f * g_menuAlphaMult));
+	ofFill();
 	ofDrawRectangle(0, 0, ofGetWidth(), ofGetHeight());
-
 	if (g_isSecondPass) {
-		glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA); // Restore eraser mode
+		glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 	}
+	safePopStyle();
 }
 //--------------------------------------------------------------
 void ofApp::addTimeBonusToTurn(int actorIndex, int seconds) {
@@ -48700,15 +48615,12 @@ void ofApp::drawDraftScreen() {
 	int mx = ofGetMouseX();
 	int my = ofGetMouseY();
 
-	// Only darken the background if the draft cards are actually visible (respects the "Hide" toggle)
-	if (!s_draftCardsHidden) {
-		ofPushStyle();
-		ofDisableLighting();
-		ofDisableDepthTest();
-		safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-		ofSetColor(0, 0, 0, 90); // Very light, soft dimming
-		ofDrawRectangle(0, 0, ofGetWidth(), ofGetHeight());
-		safePopStyle();
+	// Only draw vignette if draft cards are shown
+	if (!s_draftCardsHidden && !isShowingPileView) {
+		drawRadialVignette(0.70f);
+	}
+	if (isShowingPileView && g_vignetteIntensity > 0.005f) {
+		drawRadialVignette(g_vignetteIntensity);
 	}
 
 	if (draftOptions.empty()) {
@@ -48743,10 +48655,7 @@ void ofApp::drawDraftScreen() {
 	safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 	ofSetColor(255, 255, 255, 255);
 
-	if (!s_draftCardsHidden) {
-		ofSetColor(0, 0, 0, 180);
-		ofDrawRectangle(0, 0, ofGetWidth(), ofGetHeight());
-	}
+	// (flat dark rectangle removed; handled by drawRadialVignette above)
 
 	string pName = "";
 	if (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size()) {
@@ -49113,10 +49022,6 @@ void ofApp::drawDraftScreen() {
 		safePopStyle();
 	}
 
-	if (isShowingPileView && currentPileViewPlayerIndex != -1) {
-		drawPileViewFor(currentPileViewPlayerIndex, currentPileView);
-	}
-
 	safeDisableBlendMode();
 	safePopStyle();
 }
@@ -49263,22 +49168,6 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 		std::reverse(cardsToShow.begin(), cardsToShow.end());
 	}
 
-	// FOG OF WAR: If inspecting an opponent unit, only display cards you actually saw!
-	if (g_modifierFogOfWar) {
-		int owner = viewPlayer.isMinion ? viewPlayer.ownerID : viewPlayer.playerID;
-		int localTeam = isMultiplayer ? myLocalPlayerID : (currentPlayerIndex >= 0 ? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID) : 0);
-		if (!g_isSpectator && localTeam != 255 && owner != localTeam) {
-			std::vector<Card> seenCardsOnly;
-			const auto & seenSet = g_seenOpponentCards[viewPlayer.playerID];
-			for (const auto & c : cardsToShow) {
-				if (seenSet.count(c.name) > 0) {
-					seenCardsOnly.push_back(c);
-				}
-			}
-			cardsToShow = seenCardsOnly;
-		}
-	}
-
 	if (viewPlayer.isMinion) {
 		int foundNumber = 0;
 		for (const auto & mui : activeMinionUIs) {
@@ -49320,7 +49209,7 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 				break;
 			}
 		}
-		viewTitle = (vpIdx != -1) ? getPlayerSteamName(vpIdx) : ("Player " + ofToString(viewPlayer.playerID)) + "'s " + viewTitle;
+		viewTitle = (vpIdx != -1) ? (getPlayerSteamName(vpIdx) + "'s " + viewTitle) : (("Player " + ofToString(viewPlayer.playerID)) + "'s " + viewTitle);
 	}
 
 	if (cardsToShow.empty()) {
@@ -49329,20 +49218,19 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 		return;
 	}
 
-	float panelPadding = 18.0f * uiScale;
+	float panelPadding = 16.0f * uiScale;
 	float titleHeight = 36.0f * uiScale;
+	float viewportPadY = 14.0f * uiScale;
 	float headerH = panelPadding + titleHeight;
-	float bottomMargin = 22.0f * uiScale;
 
-	float maxPanelHeight = (float)ofGetHeight() * 0.92f;
-	float maxContentHeight = maxPanelHeight - headerH - bottomMargin;
-	float availableWidth = (float)ofGetWidth() * 0.72f;
-	float padding = 14.0f * uiScale;
+	float baseCardWidthScaled = kCardPixelWidth * 1.1f * uiScale;
+	float baseCardHeightScaled = kCardPixelHeight * 1.1f * uiScale;
+	float viewCardScale = 0.90f;
+	float availableWidth = (float)ofGetWidth() * 0.70f;
 
-	// Sized so that 2 full rows fit comfortably within the available vertical height
-	float targetCardH = (maxContentHeight - padding - (8.0f * uiScale)) * 0.5f;
-	float viewCardHeight = std::clamp(targetCardH, 220.0f, 440.0f * uiScale);
-	float viewCardWidth = viewCardHeight / kCardAspectRatio;
+	float viewCardWidth = baseCardWidthScaled * viewCardScale;
+	float viewCardHeight = baseCardHeightScaled * viewCardScale;
+	float padding = (15.0f * uiScale) * viewCardScale;
 
 	int totalCards = (int)cardsToShow.size();
 	int gridWidthInCards = std::max(1, (int)std::floor((availableWidth - padding) / (viewCardWidth + padding)));
@@ -49350,15 +49238,25 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 	if (gridWidthInCards <= 0) gridWidthInCards = 1;
 
 	int gridHeightInCards = (totalCards + gridWidthInCards - 1) / gridWidthInCards;
-	float totalContentWidth = (gridWidthInCards * viewCardWidth) + ((gridWidthInCards - 1) * padding);
-	float totalContentHeight = (gridHeightInCards * viewCardHeight) + ((gridHeightInCards - 1) * padding);
-
-	// Show exactly 1 or 2 rows at once with full breathing room
 	int visibleRows = std::min(2, gridHeightInCards);
-	float visibleContentHeight = (visibleRows * viewCardHeight) + ((visibleRows - 1) * padding) + (8.0f * uiScale);
-	float panelHeight = visibleContentHeight + headerH + bottomMargin;
 
-	float startX;
+	// Ensure up to 2 full rows fit cleanly inside 90% screen height with no clipping
+	float maxPanelHeight = (float)ofGetHeight() * 0.90f;
+	float maxContentHeight = std::max(80.0f, maxPanelHeight - headerH - panelPadding - (2.0f * viewportPadY));
+	float neededCardH = (visibleRows == 2) ? ((maxContentHeight - padding) * 0.5f) : maxContentHeight;
+	if (viewCardHeight > neededCardH) {
+		float shrink = neededCardH / viewCardHeight;
+		viewCardHeight *= shrink;
+		viewCardWidth *= shrink;
+	}
+
+	float rowStep = viewCardHeight + padding;
+	float totalContentWidth = (gridWidthInCards * viewCardWidth) + ((gridWidthInCards - 1) * padding);
+	float totalContentHeight = (gridHeightInCards * viewCardHeight) + ((gridHeightInCards - 1) * padding) + (2.0f * viewportPadY);
+	float visibleContentHeight = (visibleRows * viewCardHeight) + ((visibleRows - 1) * padding) + (2.0f * viewportPadY);
+	float panelHeight = visibleContentHeight + headerH + panelPadding;
+
+	float startX = 0.0f;
 	bool anchored = false;
 	if (viewPlayer.isMinion) {
 		for (const auto & mui : activeMinionUIs) {
@@ -49376,65 +49274,100 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 	}
 	if (!anchored) {
 		bool viewingLocal = (viewPlayer.playerID == myLocalPlayerID);
-		if (viewingLocal)
+		if (viewingLocal) {
 			startX = p0_deckRect.getRight() + 30.0f * uiScale;
-		else
+		} else {
 			startX = p1_deckRect.getLeft() - totalContentWidth - 30.0f * uiScale - (2.0f * panelPadding);
+		}
 	}
-	float startY = ((float)ofGetHeight() - panelHeight) * 0.5f;
+	float startY = std::round(((float)ofGetHeight() - panelHeight) * 0.5f);
 
 	pileViewRect.set(startX, startY, totalContentWidth + (2.0f * panelPadding), panelHeight);
-
 	float cardStartY = startY + headerH;
 
-	ofSetColor(16, 16, 20, 240);
+	ofSetColor(16, 16, 20, 235);
 	ofDrawRectRounded(pileViewRect, 15.0f * uiScale);
 
-	// Strict row-based scroll limits: can only scroll for the exact number of excess rows
-	float rowStep = viewCardHeight + padding;
-	float maxScroll = std::max(0.0f, (float)(gridHeightInCards - visibleRows) * rowStep);
-	s_pileViewMaxScroll = maxScroll;
+	// Clamp strictly to whole-row bounds
+	int maxRowScroll = std::max(0, gridHeightInCards - visibleRows);
+	float maxScroll = (float)maxRowScroll * rowStep;
 	s_pileViewRowStep = rowStep;
+	s_pileViewMaxScroll = maxScroll;
 	pileViewScrollOffset = std::clamp(pileViewScrollOffset, 0.0f, maxScroll);
 
+	// Dedicated fixed header
+	ofSetColor(28, 28, 36, 255);
+	ofDrawRectRounded(startX, startY, pileViewRect.width, headerH, 15.0f * uiScale);
+	ofDrawRectangle(startX, startY + headerH * 0.5f, pileViewRect.width, headerH * 0.5f);
+	ofSetColor(70, 75, 90, 200);
+	ofDrawRectangle(startX + panelPadding * 0.5f, cardStartY - 2.0f * uiScale, pileViewRect.width - panelPadding, 2.0f * uiScale);
+
+	std::string fullTitle = viewTitle + " (" + ofToString(cardsToShow.size()) + " cards)";
+	ofRectangle titleBox = uiFont.getStringBoundingBox(fullTitle, 0, 0);
+	float titleBaselineY = startY + (headerH * 0.5f) - ((titleBox.y + titleBox.height * 0.5f) * uiScale);
+	ofSetColor(ofColor::white);
+	ofPushMatrix();
+	ofTranslate(startX + panelPadding, titleBaselineY);
+	ofScale(uiScale, uiScale);
+	SafeDrawText(uiFont, fullTitle, 0, 0);
+	ofPopMatrix();
+
+	// Enable Scissor Test only when the grid actually scrolls
 	ofPushStyle();
-	float sfX = (float)ofGetViewportWidth() / std::max(1.0f, (float)ofGetWidth());
-	float sfY = (float)ofGetViewportHeight() / std::max(1.0f, (float)ofGetHeight());
-	int scX = (int)std::floor((startX + panelPadding - 4.0f * uiScale) * sfX);
-	int scW = (int)std::ceil((totalContentWidth + 8.0f * uiScale) * sfX);
-	int scY = (int)std::floor(((float)ofGetHeight() - (cardStartY + visibleContentHeight)) * sfY);
-	int scH = (int)std::ceil(visibleContentHeight * sfY);
-	glEnable(GL_SCISSOR_TEST);
-	glScissor(scX, scY, scW, scH);
+	if (maxScroll > 0.0f) {
+		float sfX = (float)ofGetViewportWidth() / std::max(1.0f, (float)ofGetWidth());
+		float sfY = (float)ofGetViewportHeight() / std::max(1.0f, (float)ofGetHeight());
+		int scX = (int)std::floor(startX * sfX);
+		int scW = (int)std::ceil(pileViewRect.width * sfX);
+		int scY = (int)std::floor(((float)ofGetHeight() - (cardStartY + visibleContentHeight + 4.0f * uiScale)) * sfY);
+		int scTop = (int)std::ceil(((float)ofGetHeight() - cardStartY) * sfY);
+		int scH = std::max(1, scTop - scY);
+		glEnable(GL_SCISSOR_TEST);
+		glScissor(scX, scY, scW, scH);
+	}
 
 	int hoveredPileCardIdx = -1;
 	ofRectangle hoveredPileCardRect;
-	int pMx = ofGetMouseX();
-	int pMy = ofGetMouseY();
+	const int pileMouseX = ofGetMouseX();
+	const int pileMouseY = ofGetMouseY();
 
 	for (size_t i = 0; i < cardsToShow.size(); ++i) {
 		int row = (int)i / gridWidthInCards;
 		int col = (int)i % gridWidthInCards;
 		float drawX = startX + panelPadding + col * (viewCardWidth + padding);
-		float drawY = cardStartY + row * rowStep - pileViewScrollOffset;
+		float drawY = cardStartY + viewportPadY + row * rowStep - pileViewScrollOffset;
 
-		if (drawY + viewCardHeight >= cardStartY - 2.0f && drawY <= cardStartY + visibleContentHeight + 2.0f) {
+		if (drawY + viewCardHeight >= cardStartY && drawY <= cardStartY + visibleContentHeight) {
 			const Card & card = cardsToShow[i];
-			Player * pPtr = nullptr;
-			if (viewPlayerIndex >= 0 && viewPlayerIndex < (int)players.size()) pPtr = &players[viewPlayerIndex];
-			drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, card, drawX, drawY, viewCardWidth, viewCardHeight, pPtr);
 
-			ofRectangle pileCardRect(drawX, drawY, viewCardWidth, viewCardHeight);
-			if (pMy >= cardStartY && pMy <= cardStartY + visibleContentHeight && pileCardRect.inside(pMx, pMy)) {
-				hoveredPileCardIdx = (int)i;
-				hoveredPileCardRect = pileCardRect;
+			bool isKnown = true;
+			if (g_modifierFogOfWar) {
+				int owner = viewPlayer.isMinion ? viewPlayer.ownerID : viewPlayer.playerID;
+				int localTeam = isMultiplayer ? myLocalPlayerID : (currentPlayerIndex >= 0 ? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID) : 0);
+				if (!g_isSpectator && localTeam != 255 && owner != localTeam) {
+					if (g_seenOpponentCards[viewPlayer.playerID].count(card.name) == 0) {
+						isKnown = false;
+					}
+				}
+			}
+
+			ofSetColor(255);
+			if (isKnown) {
+				drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, card, drawX, drawY, viewCardWidth, viewCardHeight, &viewPlayer);
+				ofRectangle pileCardRect(drawX, drawY, viewCardWidth, viewCardHeight);
+				if (pileMouseY >= cardStartY && pileMouseY <= cardStartY + visibleContentHeight && pileCardRect.inside(pileMouseX, pileMouseY)) {
+					hoveredPileCardIdx = (int)i;
+					hoveredPileCardRect = pileCardRect;
+				}
+			} else {
+				drawCardBackSafe(cardBackImage, drawX, drawY, viewCardWidth, viewCardHeight);
 			}
 		}
 	}
 
-	// Softer and shorter top/bottom fade
-	{
-		float fadeH = std::min(16.0f * uiScale, viewCardHeight * 0.08f);
+	// Subtle edge fade on top and bottom of scroll viewport
+	if (!g_isSecondPass) {
+		float fadeH = std::min(22.0f * uiScale, visibleContentHeight * 0.10f);
 		float fadeX = startX + panelPadding;
 		float fadeW = totalContentWidth;
 
@@ -49455,58 +49388,51 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 			m.addIndex(0);
 			m.addIndex(2);
 			m.addIndex(3);
+			ofSetColor(255);
 			m.draw();
 		};
 
-		if (g_isSecondPass) {
-			glEnable(GL_BLEND);
-			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-		} else {
-			safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-		}
+		safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+		ofColor solidEdge(10, 10, 14, 130);
+		ofColor clearEdge(10, 10, 14, 0);
 
-		ofColor solidEdge(16, 16, 20, 110);
-		ofColor clearEdge(16, 16, 20, 0);
-
-		if (pileViewScrollOffset > 4.0f) {
+		if (pileViewScrollOffset > 0.5f) {
 			drawBlackFadeQuad(fadeX, cardStartY, fadeX + fadeW, cardStartY + fadeH, solidEdge, clearEdge);
 		}
-		if (pileViewScrollOffset < maxScroll - 4.0f) {
+		if (pileViewScrollOffset < maxScroll - 0.5f) {
 			drawBlackFadeQuad(fadeX, cardStartY + visibleContentHeight - fadeH, fadeX + fadeW, cardStartY + visibleContentHeight, clearEdge, solidEdge);
-		}
-
-		if (g_isSecondPass) {
-			glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 		}
 	}
 
-	glDisable(GL_SCISSOR_TEST);
+	if (maxScroll > 0.0f) {
+		glDisable(GL_SCISSOR_TEST);
+	}
 	safePopStyle();
 
-	static int s_pileForPlayerIdx = -1;
-	static int s_pileForCardIdx = -1;
-	static CardType s_pileForCardType = CARD_NONE;
-	static float s_pileForHoverStart = 0.0f;
+	static int s_pileSideNotePlayerIdx = -1;
+	static int s_pileSideNoteCardIdx = -1;
+	static CardType s_pileSideNoteCardType = CARD_NONE;
+	static float s_pileSideNoteHoverStart = 0.0f;
 
 	if (!g_isSecondPass) {
 		if (hoveredPileCardIdx >= 0 && hoveredPileCardIdx < (int)cardsToShow.size()) {
 			CardType ct = cardsToShow[hoveredPileCardIdx].type;
-			if (s_pileForPlayerIdx != viewPlayerIndex || s_pileForCardIdx != hoveredPileCardIdx || s_pileForCardType != ct) {
-				s_pileForPlayerIdx = viewPlayerIndex;
-				s_pileForCardIdx = hoveredPileCardIdx;
-				s_pileForCardType = ct;
-				s_pileForHoverStart = ofGetElapsedTimef();
+			if (s_pileSideNotePlayerIdx != viewPlayerIndex || s_pileSideNoteCardIdx != hoveredPileCardIdx || s_pileSideNoteCardType != ct) {
+				s_pileSideNotePlayerIdx = viewPlayerIndex;
+				s_pileSideNoteCardIdx = hoveredPileCardIdx;
+				s_pileSideNoteCardType = ct;
+				s_pileSideNoteHoverStart = ofGetElapsedTimef();
 			}
 		} else {
-			s_pileForPlayerIdx = -1;
-			s_pileForCardIdx = -1;
-			s_pileForCardType = CARD_NONE;
+			s_pileSideNotePlayerIdx = -1;
+			s_pileSideNoteCardIdx = -1;
+			s_pileSideNoteCardType = CARD_NONE;
 		}
 	}
 
 	if (hoveredPileCardIdx >= 0 && hoveredPileCardIdx < (int)cardsToShow.size()
-		&& s_pileForCardIdx == hoveredPileCardIdx
-		&& (ofGetElapsedTimef() - s_pileForHoverStart) >= kCardSideNoteHoverDelaySec) {
+		&& s_pileSideNoteCardIdx == hoveredPileCardIdx
+		&& (ofGetElapsedTimef() - s_pileSideNoteHoverStart) >= kCardSideNoteHoverDelaySec) {
 		int vpOwner = viewPlayer.isMinion ? viewPlayer.ownerID : viewPlayer.playerID;
 		int localSideID = (myLocalPlayerID == 255) ? 0 : myLocalPlayerID;
 		bool placeOnLeft = (vpOwner != localSideID);
@@ -49514,24 +49440,6 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 			hoveredPileCardRect.x, hoveredPileCardRect.y, hoveredPileCardRect.width, hoveredPileCardRect.height, placeOnLeft);
 	}
 
-	// Fixed header
-	ofSetColor(28, 28, 36, 255);
-	ofDrawRectRounded(startX, startY, pileViewRect.width, headerH, 15.0f * uiScale);
-	ofDrawRectangle(startX, startY + headerH * 0.5f, pileViewRect.width, headerH * 0.5f);
-	ofSetColor(70, 75, 90, 200);
-	ofDrawRectangle(startX + panelPadding * 0.5f, cardStartY - 2.0f * uiScale, pileViewRect.width - panelPadding, 2.0f * uiScale);
-
-	std::string fullTitle = viewTitle + " (" + ofToString(cardsToShow.size()) + " cards)";
-	ofRectangle titleBox = uiFont.getStringBoundingBox(fullTitle, 0, 0);
-	float titleBaselineY = startY + (headerH * 0.5f) - ((titleBox.y + titleBox.height * 0.5f) * uiScale);
-	ofSetColor(ofColor::white);
-	ofPushMatrix();
-	ofTranslate(startX + panelPadding, titleBaselineY);
-	ofScale(uiScale, uiScale);
-	SafeDrawText(uiFont, fullTitle, 0, 0);
-	ofPopMatrix();
-
-	// Scrollbar
 	if (maxScroll > 0.0f) {
 		float scrollBarHeight = visibleContentHeight * (visibleContentHeight / totalContentHeight);
 		scrollBarHeight = std::max(28.0f * uiScale, scrollBarHeight);
@@ -49808,7 +49716,7 @@ void ofApp::updateAndSendHover(HoverType type, int gridX, int gridY, int cardInd
 
 		// Send hover packet to opponent if in multiplayer
 		if (isMultiplayer && steamManager.isConnected()) {
-			// Only broadcast our active hover if it's our turn!
+			// Only broadcast if it is our turn and we are not inspecting the opponent's cards
 			if (isMyTurn() || type == HOVER_NONE) {
 				HoverPacket pkt = {};
 				pkt.type = PKT_HOVER;
@@ -56879,6 +56787,16 @@ void ofApp::recordH2HOutcome(const std::string & opponentSteamID, const std::str
 }
 CardGlowState ofApp::getCardGlowState(int playerIndex, int cardIndex) {
 	if (playerIndex < 0 || playerIndex >= (int)players.size()) return CARD_GLOW_NONE;
+	if (endTurnLocked || isProcessingEffect || isEarthquakeActive || !commandQueue.empty()) return CARD_GLOW_NONE;
+	if (cardPlayState != CARD_PLAY_STATE_IDLE && !(cardPlayState == CARD_PLAY_STATE_TARGETING && interactingCardIndex == cardIndex)) {
+		return CARD_GLOW_NONE;
+	}
+	if (cardInteractionState == CARD_INTERACTION_STATE_MENU || cardInteractionState == CARD_INTERACTION_STATE_STATUS || cardInteractionState == CARD_INTERACTION_STATE_PLACING) {
+		return CARD_GLOW_NONE;
+	}
+	if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardIndex != cardIndex) {
+		return CARD_GLOW_NONE;
+	}
 	Player & p = players[playerIndex];
 	if (cardIndex < 0 || cardIndex >= (int)p.hand.size()) return CARD_GLOW_NONE;
 
