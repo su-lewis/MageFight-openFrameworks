@@ -2367,6 +2367,92 @@ static std::string getMinionDeckHeaderForCard(const Card & c) {
 	return "Minion Deck:";
 }
 
+struct KeywordDefinition {
+	std::string displayName;
+	std::vector<std::string> aliases;
+	std::string description;
+};
+
+static std::vector<KeywordDefinition> getCentralizedKeywordDefinitions() {
+	std::string burningDesc = g_modifierExperimentalBalancing
+		? "Flips a coin at turn start: Tails deals 3 Fire damage; Heads deals 0. Two Heads in a row extinguishes it."
+		: "Takes 1d6 Fire damage at turn start; rolling 1 or 2 extinguishes it after taking the damage.";
+	std::string paralysisDesc = g_modifierExperimentalBalancing
+		? "Flips a coin at turn start: Tails skips the AP roll (keeping 2 base AP); Heads rolls normally. Two Heads in a row cures it."
+		: "Flips a coin at turn start: Tails skips the turn; Heads acts normally. Two Heads in a row cures it.";
+
+	return {
+		{ "Hand-related", { "hand-related" }, "Counts toward and triggers Hand-based card synergies." },
+		{ "Block", { "block" }, "Absorbs Physical damage until your next turn." },
+		{ "Ward", { "ward" }, "Absorbs all damage types until your next turn." },
+		{ "Barrier", { "barrier" }, "Absorbs all damage except Physical until their next turn." },
+		{ "Holy Block", { "holy block" }, "Absorbs Holy damage until your next turn." },
+		{ "Fortification", { "fortification" }, "Absorbs Physical and Piercing damage until your next turn." },
+		{ "Defence", { "defence", "defense" }, "Total of Block, Ward, Barrier, Holy Block, and Fortification." },
+		{ "Cleave", { "cleave" }, "Hits an adjacent target tile and the 2 tiles beside it in a 3-tile arc, if not blocked off by walls." },
+		{ "Linear Pierce", { "linear pierce" }, "Hits up to 2 units in a straight line; the second unit takes half damage." },
+		{ "Destroy", { "destroy" }, "Permanently removes targeted cards from a deck or breaks a wall." },
+		{ "Burning", { "burning" }, burningDesc },
+		{ "Paralysis", { "paralysis", "paralyzed" }, paralysisDesc },
+		{ "Poisoned", { "poisoned" }, "Takes 1d6 Poison damage at turn start, reduced by 1 each turn until cured." },
+		{ "Sleep", { "sleep", "sleeping" }, "Skips turns until duration expires or the unit takes Health damage. You still take status effect damage." },
+		{ "Regeneration", { "regeneration" }, "Restores +1 Health at the start of each turn." },
+		{ "Choose One", { "choose one", "choose one:" }, "Pick one of the listed effects when you play this card." },
+		{ "Restore", { "restore" }, "Heals lost Health, up to Max Health." },
+		{ "Summon", { "summon" }, "pawns a friendly minion unit on an adjacent empty tile; it cannot act until the next turn cycle." },
+		{ "Draft", { "draft", "drafts" }, "You are shown 3 cards of that Class; pick one and shuffle it into your deck." },
+		{ "Luck", { "luck" }, "Adds a flat bonus to dice rolls such as AP, Attack, Heal, Range, and Minion Health." },
+		{ "Execute", { "execute", "executed" }, "Instantly kills the target regardless of remaining Health." },
+		{ "Passive", { "passive", "passive:" }, "Ongoing effect while active." },
+		{ "Immune", { "immune" }, "Takes 0 damage from the specified damage type(s)." },
+		{ "Radius", { "radius" }, "Affects all units within the rolled distance from the impact tile." },
+		{ "Magic Wall", { "magic wall", "magic wall unit" }, "Surrounding units deal and take double Magic damage, and half Physical damage." }
+	};
+}
+
+static std::vector<std::pair<std::string, std::string>> extractCardKeywords(const std::string & effectText, const Card & card) {
+	std::vector<std::pair<std::string, std::string>> out;
+	const auto defs = getCentralizedKeywordDefinitions();
+	std::set<std::string> seen;
+
+	auto tryAddToken = [&](const std::string & rawTok) {
+		std::string norm = toLowerCopy(trimCopy(rawTok));
+		while (!norm.empty() && (norm.back() == ':' || norm.back() == '.' || norm.back() == ',')) {
+			norm.pop_back();
+		}
+		if (norm.empty()) return;
+
+		for (const auto & def : defs) {
+			for (const auto & alias : def.aliases) {
+				std::string cleanAlias = alias;
+				while (!cleanAlias.empty() && cleanAlias.back() == ':')
+					cleanAlias.pop_back();
+				if (norm == cleanAlias) {
+					if (seen.insert(def.displayName).second) {
+						out.push_back({ def.displayName, def.description });
+					}
+					return;
+				}
+			}
+		}
+	};
+
+	size_t pos = 0;
+	while (pos < effectText.size()) {
+		size_t open = effectText.find("**", pos);
+		if (open == std::string::npos) break;
+		size_t close = effectText.find("**", open + 2);
+		if (close == std::string::npos) break;
+		tryAddToken(effectText.substr(open + 2, close - (open + 2)));
+		pos = close + 2;
+	}
+
+	if (card.isHandRelated) {
+		tryAddToken("hand-related");
+	}
+	return out;
+}
+
 static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & card, float cardX, float cardY, float cardW, float cardH, bool placeOnLeft) {
 	if ((g_isFboPass && !g_renderText) || !font.isLoaded()) return;
 
@@ -2378,14 +2464,9 @@ static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & ca
 		sidenoteText = trimCopy(sidenoteText.substr(5));
 	}
 	std::string deckText = trimCopy(itRec->second.summonDeck);
-	if (sidenoteText.empty() && deckText.empty()) return;
+	auto keywordEntries = extractCardKeywords(itRec->second.effectText, card);
 
-	float textScale = quantizePixelTextScale(std::clamp((cardW / 409.0f) * 0.85f, 0.625f, 1.0f));
-	float panelW = std::clamp(cardW * 0.72f, 220.0f, 380.0f);
-	float padX = 14.0f;
-	float padY = 12.0f;
-	float innerW = std::max(40.0f, panelW - padX * 2.0f);
-	float lineH = std::max(14.0f, font.getLineHeight() * textScale * 0.90f);
+	if (sidenoteText.empty() && keywordEntries.empty() && deckText.empty()) return;
 
 	struct RichTok {
 		std::string text;
@@ -2397,21 +2478,21 @@ static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & ca
 		float width = 0.0f;
 	};
 
-	auto buildWrappedLines = [&](const std::string & rawText) -> std::vector<RichLine> {
+	auto buildWrappedLinesFor = [&](const std::string & rawText, float scale, float maxW) -> std::vector<RichLine> {
 		std::vector<RichLine> lines;
 		if (rawText.empty()) return lines;
 
 		auto getWordW = [&](const std::string & w) {
 			return font.getStringBoundingBox(w, 0, 0).width;
 		};
-		float spaceW = std::max(2.0f, getWordW("A") * 0.4f) * textScale;
+		float spaceW = std::max(2.0f, getWordW("A") * 0.4f) * scale;
 
 		std::vector<RichTok> tokens;
 		bool curBold = false;
 		std::string curWord;
 		auto flushWord = [&]() {
 			if (!curWord.empty()) {
-				float fw = getWordW(curWord) * textScale + (curBold ? 2.0f : 0.0f);
+				float fw = getWordW(curWord) * scale + (curBold ? 2.0f : 0.0f);
 				tokens.push_back({ curWord, curBold, fw });
 				curWord.clear();
 			}
@@ -2431,7 +2512,7 @@ static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & ca
 			} else {
 				if (curWord.empty() && !tokens.empty() && (rawText[i] == ',' || rawText[i] == '.' || rawText[i] == ';' || rawText[i] == ':' || rawText[i] == '!' || rawText[i] == '?' || rawText[i] == ')')) {
 					tokens.back().text += rawText[i];
-					tokens.back().w = getWordW(tokens.back().text) * textScale + (tokens.back().bold ? 2.0f : 0.0f);
+					tokens.back().w = getWordW(tokens.back().text) * scale + (tokens.back().bold ? 2.0f : 0.0f);
 				} else {
 					curWord += rawText[i];
 				}
@@ -2447,7 +2528,7 @@ static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & ca
 				continue;
 			}
 			bool isPunct = (t.text.size() == 1 && (t.text[0] == ',' || t.text[0] == '.' || t.text[0] == ';' || t.text[0] == ':' || t.text[0] == '!' || t.text[0] == '?' || t.text[0] == ')'));
-			if (!isPunct && curLine.width + t.w > innerW && !curLine.toks.empty()) {
+			if (!isPunct && curLine.width + t.w > maxW && !curLine.toks.empty()) {
 				if (t.text == " ") continue;
 				lines.push_back(curLine);
 				curLine = RichLine();
@@ -2459,27 +2540,53 @@ static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & ca
 		return lines;
 	};
 
-	std::vector<RichLine> sidenoteLines = buildWrappedLines(sidenoteText);
-	std::string deckHeader = deckText.empty() ? "" : getMinionDeckHeaderForCard(card);
-	std::vector<RichLine> deckLines = buildWrappedLines(deckText);
-
-	float contentH = 0.0f;
-	if (!sidenoteLines.empty()) {
-		contentH += (float)sidenoteLines.size() * lineH;
-	}
-	if (!sidenoteLines.empty() && !deckLines.empty()) {
-		contentH += 10.0f;
-	}
-	if (!deckLines.empty()) {
-		contentH += lineH + 2.0f + (float)deckLines.size() * lineH;
-	}
-	float panelH = padY * 2.0f + contentH;
-
-	float gap = std::max(10.0f, cardW * 0.04f);
+	float panelW = std::clamp(cardW * 0.78f, 240.0f, 400.0f);
+	float padX = 14.0f;
+	float padY = 12.0f;
+	float innerW = std::max(40.0f, panelW - padX * 2.0f);
 	float screenW = (float)ofGetWidth();
 	float screenH = (float)ofGetHeight();
 
-	// Right for us, Left for opponents on our screen (flips only if clipped by screen edge)
+	float textScale = quantizePixelTextScale(std::clamp((cardW / 409.0f) * 0.85f, 0.625f, 1.0f));
+	std::vector<RichLine> sidenoteLines;
+	std::vector<std::vector<RichLine>> keywordLinesList;
+	std::vector<RichLine> deckLines;
+	std::string deckHeader = deckText.empty() ? "" : getMinionDeckHeaderForCard(card);
+	float lineH = 16.0f;
+	float contentH = 0.0f;
+
+	for (int attempt = 0; attempt < 3; ++attempt) {
+		lineH = std::max(13.0f, font.getLineHeight() * textScale * 0.88f);
+		sidenoteLines = buildWrappedLinesFor(sidenoteText, textScale, innerW);
+		keywordLinesList.clear();
+		for (const auto & kw : keywordEntries) {
+			keywordLinesList.push_back(buildWrappedLinesFor("**" + kw.first + ":** " + kw.second, textScale, innerW));
+		}
+		deckLines = buildWrappedLinesFor(deckText, textScale, innerW);
+
+		contentH = 0.0f;
+		if (!sidenoteLines.empty()) {
+			contentH += (float)sidenoteLines.size() * lineH;
+		}
+		if (!keywordLinesList.empty()) {
+			if (!sidenoteLines.empty()) contentH += 10.0f;
+			for (size_t ki = 0; ki < keywordLinesList.size(); ++ki) {
+				contentH += (float)keywordLinesList[ki].size() * lineH;
+				if (ki + 1 < keywordLinesList.size()) contentH += 5.0f;
+			}
+		}
+		if (!deckLines.empty()) {
+			if (!sidenoteLines.empty() || !keywordLinesList.empty()) contentH += 10.0f;
+			contentH += lineH + 2.0f + (float)deckLines.size() * lineH;
+		}
+
+		if (padY * 2.0f + contentH <= screenH * 0.82f || textScale <= 0.55f) break;
+		textScale = quantizePixelTextScale(std::max(0.50f, textScale - 0.125f));
+	}
+
+	float panelH = padY * 2.0f + contentH;
+	float gap = std::max(10.0f, cardW * 0.04f);
+
 	float panelX = placeOnLeft ? (cardX - gap - panelW) : (cardX + cardW + gap);
 	if (placeOnLeft) {
 		if (panelX < 10.0f) {
@@ -2499,7 +2606,6 @@ static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & ca
 	ofPushStyle();
 	TEXT_PASS_BEGIN()
 
-	// Hearthstone-style drop shadow + velvet box + inner bevel + gold frame
 	ofFill();
 	ofSetColor(0, 0, 0, 145);
 	ofDrawRectRounded(tooltipPanel.x + 4.0f, tooltipPanel.y + 6.0f, tooltipPanel.width, tooltipPanel.height, 10.0f);
@@ -2521,13 +2627,13 @@ static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & ca
 	float baselineOff = lineH * 0.5f - (refBounds.y + refBounds.height * 0.5f) * textScale;
 	float curY = tooltipPanel.y + padY;
 
-	auto drawLines = [&](const std::vector<RichLine> & lines, const ofColor & col) {
+	auto drawLines = [&](const std::vector<RichLine> & lines, const ofColor & col, const ofColor & boldCol) {
 		for (size_t li = 0; li < lines.size(); ++li) {
 			float cursorX = tooltipPanel.x + padX;
 			float ty = std::round(curY + baselineOff);
 			for (const auto & t : lines[li].toks) {
 				if (t.text != " " && t.text != "\n") {
-					ofSetColor(col);
+					ofSetColor(t.bold ? boldCol : col);
 					ofPushMatrix();
 					ofTranslate(std::round(cursorX), ty);
 					ofScale(textScale, textScale);
@@ -2546,18 +2652,27 @@ static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & ca
 		}
 	};
 
-	if (!sidenoteLines.empty()) {
-		drawLines(sidenoteLines, ofColor(238, 231, 214, 255));
-	}
-
-	if (!sidenoteLines.empty() && !deckLines.empty()) {
+	auto drawDivider = [&]() {
 		curY += 4.0f;
 		ofSetColor(145, 112, 48, 210);
 		ofDrawRectangle(tooltipPanel.x + padX, std::round(curY), innerW, 1.5f);
 		curY += 6.0f;
+	};
+
+	if (!sidenoteLines.empty()) {
+		drawLines(sidenoteLines, ofColor(238, 231, 214, 255), ofColor(255, 255, 255, 255));
+	}
+
+	if (!keywordLinesList.empty()) {
+		if (!sidenoteLines.empty()) drawDivider();
+		for (size_t ki = 0; ki < keywordLinesList.size(); ++ki) {
+			drawLines(keywordLinesList[ki], ofColor(224, 218, 204, 255), ofColor(255, 215, 100, 255));
+			if (ki + 1 < keywordLinesList.size()) curY += 5.0f;
+		}
 	}
 
 	if (!deckLines.empty()) {
+		if (!sidenoteLines.empty() || !keywordLinesList.empty()) drawDivider();
 		float headerTy = std::round(curY + baselineOff);
 		ofSetColor(255, 215, 100, 255);
 		ofPushMatrix();
@@ -2568,7 +2683,7 @@ static void drawCardSideNoteTooltip(const ofTrueTypeFont & font, const Card & ca
 		ofPopMatrix();
 		curY += lineH + 2.0f;
 
-		drawLines(deckLines, ofColor(215, 226, 238, 255));
+		drawLines(deckLines, ofColor(215, 226, 238, 255), ofColor(255, 255, 255, 255));
 	}
 
 	TEXT_PASS_END()
@@ -5809,31 +5924,10 @@ Player ofApp::initMinionFromKind(int summonKind, int ownerID, int maxHP, int ap,
 		if (createWall.type != CARD_NONE) minion.deck.push_back(createWall);
 	} else if (mtIt != minionTemplates.end() && !mtIt->second.deckRecipe.empty()) {
 		minion.deck.clear();
-		bool summonedByMinion = false;
-		if (summonerPlayerID >= 0) {
-			int sIdx = findPlayerIndexByID(summonerPlayerID);
-			if (sIdx >= 0 && players[sIdx].isMinion) summonedByMinion = true;
-		}
 		for (const auto & entry : mtIt->second.deckRecipe) {
 			if (const Card * tmpl = findCardByName(entry.first)) {
-				const Card * cardToAdd = tmpl;
-				if (g_modifierExperimentalBalancing && summonedByMinion) {
-					if ((summonKind == 1 && tmpl->type == CARD_CALL_FOR_KOBOLDS) || (summonKind == 2 && tmpl->type == CARD_CALL_FOR_WOLVES)) {
-						cardToAdd = findCardByName("Hand Block");
-						if (!cardToAdd) {
-							for (const auto & c : allCards) {
-								if (c.type == CARD_HAND_BLOCK) {
-									cardToAdd = &c;
-									break;
-								}
-							}
-						}
-					}
-				}
-				if (cardToAdd) {
-					for (int k = 0; k < entry.second; ++k)
-						minion.deck.push_back(*cardToAdd);
-				}
+				for (int k = 0; k < entry.second; ++k)
+					minion.deck.push_back(*tmpl);
 			}
 		}
 	}
@@ -46061,7 +46155,8 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 		std::string eff = toLowerCopy(stripBoldTags(rec.effectText));
 		std::string targLower = toLowerCopy(rec.targeting);
 
-		c.canTargetThroughWalls = (eff.find("target through walls") != std::string::npos);
+		c.canTargetThroughWalls = (eff.find("target through walls") != std::string::npos
+			|| eff.find("go through walls") != std::string::npos);
 		c.isChooseOne = (eff.find("choose one:") != std::string::npos)
 			&& c.type != CARD_ROCK_CRUSH && c.type != CARD_GIANT_MAGIC_HAND;
 		c.opensMenuOnPlay = (eff.find("discard any number") != std::string::npos);
@@ -46313,19 +46408,18 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 				|| eff.find("twice") != std::string::npos);
 			c.koboldKingPerKoboldHP = isDouble ? 2 : 1;
 		}
-		if (eff.find("block") != std::string::npos && eff.find("wall's turn") != std::string::npos) {
+		std::string fullWallText = eff + " " + toLowerCopy(rec.sidenote);
+		if (fullWallText.find("block") != std::string::npos && fullWallText.find("wall's turn") != std::string::npos) {
 			int blk = 0;
-			if (parseIntAfter(eff, "summoner gains +", blk) || parseIntAfter(eff, "gains +", blk)) {
+			if (parseIntAfter(fullWallText, "summoner gains +", blk) || parseIntAfter(fullWallText, "gains +", blk) || parseIntAfter(fullWallText, "block +", blk)) {
 				c.endTurnSummonerBlock = blk;
 			}
 		}
-		if (eff.find("magic wall") != std::string::npos && eff.find("barrier") != std::string::npos) {
-			size_t mwPos = eff.find("magic wall", eff.find("magic wall") + 1); // find the SECOND "magic wall" in the text
-			if (mwPos == std::string::npos) mwPos = eff.find("magic wall");
-			std::string sub = eff.substr(mwPos);
-			int bar = 0;
-			if (parseIntAfter(sub, "then gains +", bar) || parseIntAfter(sub, "gains +", bar)) {
-				c.endTurnSummonerBarrier = bar;
+		size_t barPos = fullWallText.find("barrier");
+		if (barPos != std::string::npos) {
+			size_t plusPos = fullWallText.rfind('+', barPos);
+			if (plusPos != std::string::npos && barPos - plusPos < 8) {
+				c.endTurnSummonerBarrier = std::stoi(fullWallText.substr(plusPos + 1));
 			}
 		}
 		if (c.summonKind == 7) {
