@@ -1,0 +1,65 @@
+=== MATCH SUMMARY ===
+Timestamp: 2026-12-01 01:53:48
+End Reason: Victory
+Seed: 2193956831
+Turns: 4
+Winner ID: 1
+
+--- PLAYERS ---
+Player 0: Player
+Player 1: Bot 1
+
+--- EVENT LOG ---
+[01:49:26] --- MATCH STARTED ---
+[01:49:31] Turn 0: Bot 1's turn
+[01:49:33] Bot 1 moved to (12,4)
+[01:49:36] Bot 1 moved to (12,3)
+[01:49:37] Bot 1 moved to (11,3)
+[01:49:40] Turn 1: Player's turn
+[01:49:48] Player moved to (1,7)
+[01:49:49] Player played Transform Wall targeting (2,7)
+[01:49:49] Player summoned unit kind 10 at (2,7)
+[01:49:51] Player moved to (1,6)
+[01:49:51] Player moved to (0,7)
+[01:49:59] Player moved to (0,6)
+[01:50:00] Player played Summon Magic Wall targeting (0,5)
+[01:50:02] Player played Transform Wall targeting (0,5)
+[01:50:02] Player summoned unit kind 11 at (0,5)
+[01:50:12] Turn 1: Bot 1's turn
+[01:50:14] Bot 1 moved to (11,2)
+[01:50:15] Bot 1 moved to (11,1)
+[01:50:16] Bot 1 moved to (8,0)
+[01:50:19] Turn 2: Player's turn
+[01:50:23] Player moved to (0,7)
+[01:50:24] Turn 2: Player's turn
+[01:50:26] Turn 2: Player's turn
+[01:51:01] Player moved to (3,5)
+[01:51:04] Player moved to (4,4)
+[01:51:06] Turn 2: Bot 1's turn
+[01:51:08] Bot 1 moved to (6,1)
+[01:51:11] Turn 3: Player's turn
+[01:51:13] Player moved to (2,8)
+[01:51:14] Turn 3: Player's turn
+[01:51:15] Player moved to (0,4)
+[01:51:19] Turn 3: Player's turn
+[01:51:20] Turn 3: Bot 1's turn
+[01:51:22] Bot 1 played Teleport targeting (6,4)
+[01:51:23] Turn 4: Player's turn
+[01:51:29] Player moved to (1,7)
+[01:51:30] Turn 4: Player's turn
+[01:52:31] Turn 4: Player's turn
+[01:53:47] Player forfeited (AFK for 2 consecutive turns).
+[01:53:48] Player has been ELIMINATED!
+
+--- STATS ---
+Player 0 Stats:
+  Max Dmg/Turn: 0
+  Cards Played: 3
+  Minions Spawned: 2
+  Total Healing: 0
+Player 1 Stats:
+  Max Dmg/Turn: 0
+  Cards Played: 1
+  Minions Spawned: 0
+  Total Healing: 0
+=====================

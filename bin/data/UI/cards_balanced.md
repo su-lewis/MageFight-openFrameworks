@@ -133,7 +133,7 @@
 
 ## 18. Wisdom Boon
 - **Damage type:** Magic
-- **AP Cost:** 5
+- **AP Cost:** 3
 - **Class:** 1
 - **Picture:** 
 - **Effect Text:** **Choose One:** Deal damage to an adjacent unit equal to your deck size; or gain **Block** equal to your deck size until your next turn.
@@ -178,7 +178,7 @@
 - **AP Cost:** 4
 - **Class:** 3
 - **Picture:** 
-- **Effect Text:** **Summon** a **Golem** in an adjacent empty tile. If you dealt Electric damage this or last turn, replace its attacks with 3x Shock, if Fire damage: 1x Fireball and 2x Flame Hit, if Rock Crush, add 2x Rock Crush.
+- **Effect Text:** **Summon** a **Golem** in an adjacent empty tile. If you dealt Electric damage this or last turn, replace its attacks with 3x Shock, if Fire damage: 1x Fireball and 2x Flame Hit, if you played Rock Crush, add 2x Rock Crush.
 - **Deck:** 3x Bash, 2x Hand Block
 - **AP:** 2+1d4
 - **HP:** 3+1d6
@@ -188,7 +188,7 @@
 - **AP Cost:** 3
 - **Class:** 3
 - **Picture:** 
-- **Effect Text:** For the next 3 turns, the first time each turn you play an Electric or Fire card, add a 0-cost copy to your hand.
+- **Effect Text:** For this turn and your next 2 turns, the first time each turn you play an Electric or Fire card, add a 0-cost copy to your hand.
 ---
 
 ## 25. Summon Wall
@@ -231,7 +231,7 @@
 - **AP Cost:** 6
 - **Class:** 2
 - **Picture:** 
-- **Effect Text:** **Summon** a **Wolf** in an adjacent empty tile. Flip a coin; if Heads, **Summon** another (minion-summoned Wolves replace **Call for Wolves** with **Hand Block**). **Passive:** Take double Piercing damage while this is in your deck or discard pile. 
+- **Effect Text:** **Summon** a **Wolf** in an adjacent empty tile. Flip a coin; if Heads, **Summon** another. **Passive:** Take double Piercing damage while this is in your deck or discard pile.
 - **Deck:** 3x Slash, 1x Call for Wolves
 - **AP:** 2d4
 - **HP:** 3
@@ -241,7 +241,7 @@
 - **AP Cost:** 3
 - **Class:** 3
 - **Picture:** 
-- **Effect Text:** On Drafting, shuffle 1x Raise Dead into your deck. If you have a friendly **Skeleton**, gain +1 **Luck**. For the next 2 turns, friendly **Skeletons** share your **Luck** and deal +2 extra damage on each attack.
+- **Effect Text:** On Drafting, shuffle 1x Raise Dead into your deck. If you have a friendly **Skeleton**, gain +1 **Luck**. For the next 3 turns, friendly **Skeletons** share your **Luck** and deal +2 extra damage on each attack.
 ---
 
 ## 32. Time Vortex
@@ -306,7 +306,7 @@
 
 ## 39. Shield Bash
 - **Damage type:** Physical
-- **AP Cost:** 3
+- **AP Cost:** 2
 - **Class:** 1
 - **Picture:** 
 - **Effect Text:** Deal damage to an adjacent unit equal to your total **Defence**, then lose it all.
@@ -386,8 +386,8 @@
 - **AP Cost:** 4
 - **Class:** 2
 - **Picture:** 
-- **Effect Text:** Roll 1d4. **Summon** that many **Kobolds** in adjacent empty tiles (minion-summoned **Kobolds** replace **Call for Kobolds** with **Hand Block**).
-- **Deck:** 1x Punch, 2x Hand Block, 1x Call for Kobolds
+- **Effect Text:** Roll 1d4. **Summon** that many **Kobolds** in adjacent empty tiles.
+- **Deck:** 2x Punch, 3x Hand Block, 1x Call for Kobolds
 - **AP:** 1d4
 - **HP:** 1
 ---
@@ -470,10 +470,11 @@
 - **AP Cost:** 4
 - **Class:** 3
 - **Picture:** 
-- **Effect Text:** Transform an adjacent wall into a **Wall Unit** (or a **Magic Wall Unit** if it was a Magic Wall). Summoner gains +3 **Block** at end of Wall's turn if adjacent.
+- **Effect Text:** Transform an adjacent wall into a **Wall Unit** (or a **Magic Wall Unit**). If adjacent, Summoner gains +3 **Block** at end of Wall's turn (if it was a Magic Wall then gains +5 **Barrier**).
 - **Deck:** 2x Fortify, 2x Ward, 1x Summon Wall, 1x Rock Crush
 - **AP:** 1d4
 - **HP:** 1d6+3
+- **Sidenote:** test
 ---
 
 ## 61. Summon Kobold King

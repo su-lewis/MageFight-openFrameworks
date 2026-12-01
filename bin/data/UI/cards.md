@@ -178,7 +178,7 @@
 - **AP Cost:** 4
 - **Class:** 3
 - **Picture:** 
-- **Effect Text:** **Summon** a **Golem** in an adjacent empty tile. If you dealt Electric damage this turn, replace its attacks with 3x Shock (1d6 HP). If you dealt Fire damage, replace its attacks with 1x Fireball and 2x Flame Hit. If you played Rock Crush, add 2x Rock Crush (1d20 HP).
+- **Effect Text:** **Summon** a **Golem** in an adjacent empty tile. If you dealt Electric damage this turn, replace its attacks with 3x Shock (1d6 HP), if Fire damage: 1x Fireball and 2x Flame Hit (1d10 HP), if you played Rock Crush, add 2x Rock Crush (1d20 HP).
 - **Deck:** 3x Bash, 2x Hand Block
 - **AP:** 1d6
 - **HP:** 1d10
@@ -188,7 +188,7 @@
 - **AP Cost:** 3
 - **Class:** 3
 - **Picture:** 
-- **Effect Text:** For the next 3 turns, whenever you play an Electric or Fire card, add a copy to your hand.
+- **Effect Text:** For this turn and your next 2 turns, whenever you play an Electric or Fire card, add a copy to your hand.
 ---
 
 ## 25. Summon Wall
@@ -241,7 +241,7 @@
 - **AP Cost:** 3
 - **Class:** 3
 - **Picture:** 
-- **Effect Text:** Gain +1 **Luck** for each friendly **Skeleton**.
+- **Effect Text:** Gain +1 **Luck** for every 2 friendly **Skeletons** on board.
 ---
 
 ## 32. Time Vortex
@@ -256,7 +256,7 @@
 - **AP Cost:** 2
 - **Class:** 3
 - **Picture:** 
-- **Effect Text:** Deal [X] Physical damage to an adjacent unit (X = 2 per **Hand-related** card in your discard pile). Gain +1 **Luck** and +1 **Max Health**. **Destroy** their top card. **Hand-related**.
+- **Effect Text:** Deal [X] Physical damage to an adjacent unit (X = 2 per **Hand-related** card in your discard pile). Gain +1 **Max Health** and **Destroy** their top card. If this kills the unit, gain +1 **Luck**. **Hand-related**.
 ---
 
 ## 34. Magic Bolt
@@ -277,7 +277,7 @@
 ---
 
 ## 36. Summon Hellhound
-- **AP Cost:** 5
+- **AP Cost:** 6
 - **Class:** 3
 - **Picture:** 
 - **Effect Text:** **Summon** a **Hellhound** in an adjacent empty tile. Takes double Holy damage.
@@ -306,7 +306,7 @@
 
 ## 39. Shield Bash
 - **Damage type:** Physical
-- **AP Cost:** 3
+- **AP Cost:** 0
 - **Class:** 1
 - **Picture:** 
 - **Effect Text:** Deal damage to an adjacent unit equal to your total **Defence**, then lose it all.
@@ -347,7 +347,7 @@
 - **AP Cost:** 2
 - **Class:** 1
 - **Picture:** 
-- **Effect Text:** Deal 1d6 damage to units hit by your next Physical or Piercing attack this turn. If it damages **Health**, apply **Poisoned**.
+- **Effect Text:** Deal 1d6 damage to units hit by your next Physical or Piercing attack this or next turn. If it damages **Health**, apply **Poisoned**.
 ---
 
 ## 45. Flurry of Fists
@@ -386,8 +386,8 @@
 - **AP Cost:** 4
 - **Class:** 2
 - **Picture:** 
-- **Effect Text:** Roll 1d4. **Summon** that many **Kobolds** in adjacent empty tiles. 
-- **Deck:** 1x Punch, 2x Hand Block, 1x Call for Kobolds
+- **Effect Text:** Roll 1d4. **Summon** that many **Kobolds** in adjacent empty tiles.
+- **Deck:** 2x Punch, 3x Hand Block, 1x Call for Kobolds
 - **AP:** 1d4
 - **HP:** 1
 ---
@@ -414,7 +414,7 @@
 ---
 
 ## 53. Psionic Wave
-- **AP Cost:** 8
+- **AP Cost:** 6
 - **Targeting:** 2d20 ft radius
 - **Class:** 3
 - **Picture:** 
@@ -470,7 +470,7 @@
 - **AP Cost:** 5
 - **Class:** 3
 - **Picture:** 
-- **Effect Text:** Transform an adjacent wall into a **Wall Unit** (or a **Magic Wall Unit** if it was a Magic Wall). 
+- **Effect Text:** Transform an adjacent wall into a **Wall Unit** (or a **Magic Wall Unit** (1d6 AP, 7 HP) if it was a Magic Wall).
 - **Deck:** 2x Fortify, 2x Ward, 1x Summon Wall
 - **AP:** 1d4
 - **HP:** 5
@@ -490,7 +490,7 @@
 - **AP Cost:** 4
 - **Class:** 1
 - **Picture:** 
-- **Effect Text:** **Summon** an **Assistant** in an adjacent empty tile. While adjacent to it, its summoner gains +1 **Luck** and may reroll their AP dice once per turn at 0 AP.
+- **Effect Text:** **Summon** an **Assistant** in an adjacent empty tile. Its summoner gains +1 **Luck** while this is on board.
 - **Deck:** 1x Lesser Heal, 4x Hand Block 
 - **AP:** 1d2
 - **HP:** 1
@@ -554,7 +554,7 @@
 - **AP Cost:** 4
 - **Class:** 2
 - **Picture:** 
-- **Effect Text:** **Summon** a **Faerie** in an adjacent empty tile. It has **Regeneration**. When an adjacent ally other than a **Faerie** dies it resurrects with 25% of their **Max Health** * 1d4, and clears all status effects.
+- **Effect Text:** **Summon** a **Faerie** in an adjacent empty tile. It has **Regeneration**. When an adjacent ally other than a **Faerie** dies, it resurrects with 25% of (**Max Health** * 1d4), and clears all status effects.
 - **Deck:** 2x Dispel, 2x Lesser Heal, 1x Magic Blast
 - **AP:** 1d4
 - **HP:** 5

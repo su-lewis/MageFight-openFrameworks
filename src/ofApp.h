@@ -213,6 +213,7 @@ struct MinionTemplate {
 	int hpPerKoboldBase = 1;
 	int hpPerKoboldMult = 1;
 	int endTurnSummonerBlock = 0;
+	int endTurnSummonerBarrier = 0;
 	bool faerieSingleUse = false;
 	int faerieReviveMaxHP = 0;
 	int faerieReviveDamage = 0;
@@ -263,6 +264,7 @@ struct Card {
 	int koboldKingBaseHP = 1;
 	int koboldKingPerKoboldHP = 1;
 	int endTurnSummonerBlock = 0;
+	int endTurnSummonerBarrier = 0;
 	int extraDrawNextTurn = 0;
 	int nextBasicAttackDiscount = 0;
 	int draftClassOnPlay = 0;
@@ -388,6 +390,8 @@ struct Card {
 
 	// --- Progression ---
 	int luckGain = 0;
+	int luckGainOnKill = 0;
+	int luckSkeletonDivisor = 1;
 	int maxHealthGain = 0;
 	int hpDerivedAdd = 0;
 	std::string hpDerivedFromUnitType = "";
@@ -537,6 +541,7 @@ struct CardTemplateRecord {
 	std::string summonAP;
 	std::string summonHP;
 	std::string summonDeck;
+	std::string sidenote;
 };
 
 struct CardTemplateLayout {
@@ -1115,6 +1120,7 @@ struct Player {
 	int minionAPDiceSides = 6;
 	int minionAPFlatBonus = 0;
 	int endTurnSummonerBlock = 0;
+	int endTurnSummonerBarrier = 0;
 	int koboldKingBaseHP = 1;
 	int koboldKingPerKoboldHP = 1;
 	bool faerieSingleUse = false;

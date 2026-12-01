@@ -9,12 +9,14 @@ OF_GL_PROGRAMMABLE_RENDERER = 1
 OPTIMIZATION_CFLAGS = -O3
 
 # ---------------------------------------------------------------------------
-# STEAMWORKS SDK (Common Includes for both OSes)
+# STEAMWORKS SDK & HARDWARE OPTIMIZATIONS
 # ---------------------------------------------------------------------------
 USER_INCLUDE_PATHS = libs/steam/include
 PROJECT_CXXFLAGS += -Ilibs/steam/include
 USER_CXXFLAGS += -Ilibs/steam/include
-USER_CFLAGS += -Ilibs/steam/include
+
+# Add -march=native here so GCC fully vectorizes convolutional loops for your 9800X3D
+USER_CFLAGS += -Ilibs/steam/include -march=native -funroll-loops
 
 # ---------------------------------------------------------------------------
 # OS-SPECIFIC LINKING

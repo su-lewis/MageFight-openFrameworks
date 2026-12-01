@@ -1,0 +1,150 @@
+=== MATCH SUMMARY ===
+Timestamp: 2026-12-01 01:32:14
+End Reason: Victory
+Seed: 3212139456
+Turns: 10
+Winner ID: 0
+
+--- PLAYERS ---
+Player 0: Player 1
+Player 1: Player 2
+
+--- EVENT LOG ---
+[01:27:47] --- MATCH STARTED ---
+[01:28:08] Turn 0: Player 2's turn
+[01:28:10] Player 2 moved to (11,0)
+[01:28:11] Player 2 played Raise Dead targeting (11,1)
+[01:28:11] Player 2 summoned unit kind 9 at (11,1)
+[01:28:12] Turn 1: Player 1's turn
+[01:28:16] Player 1 moved to (0,7)
+[01:28:16] Turn 1: Player 2's turn
+[01:28:18] Player 2 played Hand Block targeting (11,1)
+[01:28:19] Turn 1: Player 2's turn
+[01:28:21] Player 2 moved to (12,0)
+[01:28:22] Turn 2: Player 1's turn
+[01:28:25] Player 1 moved to (0,6)
+[01:28:26] Player 1 played Summon Assistant targeting (1,6)
+[01:28:26] Player 1 summoned unit kind 6 at (1,6)
+[01:28:26] Turn 2: Player 2's turn
+[01:28:29] Player 2 played Hand Block targeting (11,1)
+[01:28:29] Player 2 moved to (11,3)
+[01:28:32] Player 2 moved to (12,3)
+[01:28:33] Turn 2: Player 2's turn
+[01:28:35] Player 2 moved to (8,0)
+[01:28:38] Turn 3: Player 1's turn
+[01:28:42] Turn 3: Player 1's turn
+[01:28:48] Player 1 moved to (0,5)
+[01:28:49] Player 1 played Summon Assistant targeting (0,6)
+[01:28:49] Player 1 summoned unit kind 6 at (0,6)
+[01:28:50] Player 1 moved to (0,4)
+[01:28:52] Turn 3: Player 2's turn
+[01:28:54] Player 2 moved to (8,4)
+[01:28:57] Turn 3: Player 2's turn
+[01:29:00] Player 2 played Raise Dead targeting (9,0)
+[01:29:00] Player 1 summoned unit kind 9 at (9,0)
+[01:29:01] Turn 4: Player 1's turn
+[01:29:03] Turn 4: Player 1's turn
+[01:29:04] Turn 4: Player 1's turn
+[01:29:08] Player 1 moved to (1,5)
+[01:29:10] Player 1 moved to (3,5)
+[01:29:11] Turn 4: Player 2's turn
+[01:29:13] Player 2 moved to (8,3)
+[01:29:14] Turn 4: Player 2's turn
+[01:29:16] Player 2 played Hand Block targeting (9,0)
+[01:29:17] Turn 4: Player 2's turn
+[01:29:19] Player 2 moved to (7,0)
+[01:29:20] Player 2 played Hand Block targeting (7,0)
+[01:29:20] Turn 5: Player 1's turn
+[01:29:27] Turn 5: Player 1's turn
+[01:29:28] Turn 5: Player 1's turn
+[01:29:31] Player 1 played Summon Assistant targeting (2,5)
+[01:29:31] Player 1 summoned unit kind 6 at (2,5)
+[01:29:32] Player 1 moved to (4,4)
+[01:29:36] Turn 5: Player 2's turn
+[01:29:38] Turn 5: Player 2's turn
+[01:29:40] Player 2 played Hand Block targeting (9,0)
+[01:29:41] Turn 5: Player 2's turn
+[01:29:43] Player 2 moved to (4,0)
+[01:29:46] Turn 6: Player 1's turn
+[01:29:48] Turn 6: Player 1's turn
+[01:29:49] Turn 6: Player 1's turn
+[01:29:50] Turn 6: Player 1's turn
+[01:29:54] Player 1 played Summon Assistant targeting (4,5)
+[01:29:54] Player 1 summoned unit kind 6 at (4,5)
+[01:29:56] Turn 6: Player 2's turn
+[01:29:58] Player 2 moved to (6,1)
+[01:30:01] Turn 6: Player 2's turn
+[01:30:03] Turn 6: Player 2's turn
+[01:30:05] Player 2 moved to (6,0)
+[01:30:06] Turn 7: Player 1's turn
+[01:30:08] Turn 7: Player 1's turn
+[01:30:09] Turn 7: Player 1's turn
+[01:30:10] Turn 7: Player 1's turn
+[01:30:11] Turn 7: Player 1's turn
+[01:30:14] Player 1 played Spark of Genius targeting (4,4)
+[01:30:14] Player 1 drew 6 card(s)
+[01:30:25] Player 1 played Summon Hellhound targeting (4,3)
+[01:30:25] Player 1 summoned unit kind 3 at (4,3)
+[01:30:41] Turn 7: Player 2's turn
+[01:30:43] Player 2 played Hand Block targeting (6,1)
+[01:30:44] Turn 7: Player 2's turn
+[01:30:46] Turn 7: Player 2's turn
+[01:30:48] Player 2 moved to (0,0)
+[01:30:52] Turn 8: Player 1's turn
+[01:30:54] Turn 8: Player 1's turn
+[01:30:55] Player 1 moved to (0,7)
+[01:30:55] Turn 8: Player 1's turn
+[01:30:57] Player 1 moved to (3,5)
+[01:30:57] Turn 8: Player 1's turn
+[01:30:59] Player 1 moved to (4,6)
+[01:31:00] Player 1 moved to (3,6)
+[01:31:01] Turn 8: Player 1's turn
+[01:31:05] Player 1 played Dark Shield targeting (4,3)
+[01:31:08] Player 1 played Dark Shield targeting (4,3)
+[01:31:11] Player 1 moved to (1,3)
+[01:31:15] Player 1 moved to (0,2)
+[01:31:16] Player 1 moved to (0,1)
+[01:31:17] Turn 8: Player 1's turn
+[01:31:20] Player 1 played Four-Leaf Clover targeting (4,4)
+[01:31:21] Turn 8: Player 2's turn
+[01:31:23] Turn 8: Player 2's turn
+[01:31:25] Turn 8: Player 2's turn
+[01:31:27] Turn 9: Player 1's turn
+[01:31:29] Player 1 moved to (1,7)
+[01:31:30] Turn 9: Player 1's turn
+[01:31:30] Turn 9: Player 1's turn
+[01:31:32] Turn 9: Player 1's turn
+[01:31:32] Turn 9: Player 1's turn
+[01:31:36] Player 1 played Shoot Arrow targeting (0,0)
+[01:31:42] Player 1 played Slash targeting (0,0)
+[01:31:45] Turn 9: Player 1's turn
+[01:31:49] Player 1 played Summon Assistant targeting (4,5)
+[01:31:49] Player 1 summoned unit kind 6 at (4,5)
+[01:31:53] Turn 9: Player 2's turn
+[01:31:55] Player 2 played Summon Faerie targeting (6,2)
+[01:31:55] Player 1 summoned unit kind 7 at (6,2)
+[01:31:56] Turn 9: Player 2's turn
+[01:31:58] Player 2 played Hand Block targeting (9,0)
+[01:31:58] Turn 9: Player 2's turn
+[01:31:58] Turn 9: Player 2's turn
+[01:32:03] Player 2 played Consume Health Flagon targeting (0,0)
+[01:32:03] Turn 10: Player 1's turn
+[01:32:05] Turn 10: Player 1's turn
+[01:32:06] Turn 10: Player 1's turn
+[01:32:07] Turn 10: Player 1's turn
+[01:32:08] Turn 10: Player 1's turn
+[01:32:11] Player 1 played Fireball targeting (0,0)
+[01:32:14] Player 2 has been ELIMINATED!
+
+--- STATS ---
+Player 0 Stats:
+  Max Dmg/Turn: 6
+  Cards Played: 13
+  Minions Spawned: 6
+  Total Healing: 0
+Player 1 Stats:
+  Max Dmg/Turn: 0
+  Cards Played: 11
+  Minions Spawned: 3
+  Total Healing: 1
+=====================
