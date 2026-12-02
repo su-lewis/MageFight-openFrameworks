@@ -1705,8 +1705,39 @@ static int g_customStartingMaxHP = 15;
 static bool g_modifierExperimentalBalancing = false;
 
 static bool g_visibleTiles[BOARD_WIDTH][BOARD_HEIGHT];
+static bool g_voidTiles[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
+static glm::vec3 g_boardCenterWorld(0.0f, 0.0f, 0.0f);
 static std::map<int, std::set<std::string>> g_seenOpponentCards;
 static std::set<int> g_seenOpponentMinionIDs;
+
+static inline bool isTileVoid(int x, int y) {
+	if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT) return true;
+	return g_voidTiles[x][y];
+}
+
+static void recomputeBoardCenterWorld(float tileSize) {
+	int minX = BOARD_WIDTH, maxX = -1;
+	int minY = BOARD_HEIGHT, maxY = -1;
+	for (int y = 0; y < BOARD_HEIGHT; ++y) {
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			if (!g_voidTiles[x][y]) {
+				minX = std::min(minX, x);
+				maxX = std::max(maxX, x);
+				minY = std::min(minY, y);
+				maxY = std::max(maxY, y);
+			}
+		}
+	}
+	if (maxX < minX || maxY < minY) {
+		g_boardCenterWorld = glm::vec3(0.0f, 0.0f, 0.0f);
+		return;
+	}
+	float centerGridX = (minX + maxX) * 0.5f;
+	float centerGridY = (minY + maxY) * 0.5f;
+	float worldX = (centerGridX - BOARD_WIDTH / 2.0f) * tileSize + (tileSize / 2.0f);
+	float worldZ = (centerGridY - BOARD_HEIGHT / 2.0f) * tileSize + (tileSize / 2.0f);
+	g_boardCenterWorld = glm::vec3(worldX, 0.0f, worldZ);
+}
 
 // --- LOBBY NETWORKING FLAGS ---
 extern bool g_isConnectingToLobby;
@@ -5246,9 +5277,9 @@ static glm::vec3 getInitiativeDieWorldPos(int playerID, int totalPlayers, float 
 	const float d = 4.6f;
 
 	if (totalPlayers <= 2) {
-		// 2 Players: Clean West vs East positioning
-		if (playerID == 0) return glm::vec3(-d, diceY, 0.0f);
-		return glm::vec3(d, diceY, 0.0f);
+		// 2 Players: Clean West vs East positioning around the active board center
+		if (playerID == 0) return g_boardCenterWorld + glm::vec3(-d, diceY, 0.0f);
+		return g_boardCenterWorld + glm::vec3(d, diceY, 0.0f);
 	}
 
 	// 3 or 4 Players: Dedicated corner of the invisible square matching starting positions
@@ -5258,15 +5289,15 @@ static glm::vec3 getInitiativeDieWorldPos(int playerID, int totalPlayers, float 
 	// P3: Bottom-Right(South-East)
 	switch (playerID) {
 	case 0:
-		return glm::vec3(-d, diceY, d);
+		return g_boardCenterWorld + glm::vec3(-d, diceY, d);
 	case 1:
-		return glm::vec3(-d, diceY, -d);
+		return g_boardCenterWorld + glm::vec3(-d, diceY, -d);
 	case 2:
-		return glm::vec3(d, diceY, -d);
+		return g_boardCenterWorld + glm::vec3(d, diceY, -d);
 	case 3:
-		return glm::vec3(d, diceY, d);
+		return g_boardCenterWorld + glm::vec3(d, diceY, d);
 	default:
-		return glm::vec3(0.0f, diceY, 0.0f);
+		return g_boardCenterWorld + glm::vec3(0.0f, diceY, 0.0f);
 	}
 }
 struct InitiativeDieEntry {
@@ -8324,7 +8355,9 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 
 	for (int y = 0; y < BOARD_HEIGHT; ++y) {
 		for (int x = 0; x < BOARD_WIDTH; ++x) {
-			if (!st.board[x][y].hasWall && !hasKnownUnit[x][y]) {
+			if (g_voidTiles[x][y]) {
+				setGrid(x, y, 0, 1.0f);
+			} else if (!st.board[x][y].hasWall && !hasKnownUnit[x][y]) {
 				setGrid(x, y, 2, 1.0f);
 			}
 			if (myWiz && fastTileLos(myWiz->x, myWiz->y, x, y)) {
@@ -15911,29 +15944,9 @@ void ofApp::setupGame() {
 	for (int x = 0; x < BOARD_WIDTH; ++x) {
 		for (int y = 0; y < BOARD_HEIGHT; ++y) {
 			board[x][y] = Tile();
+			g_voidTiles[x][y] = false;
 		}
 	}
-
-	// --- CAMERA RESET (4-PLAYER READY) ---
-	cameraTargetZoom = 32.0f;
-	cameraCurrentZoom = 32.0f;
-	cameraTargetPan = glm::vec3(0, 0, 0); // Center of the board
-	cameraCurrentPan = glm::vec3(0, 0, 0);
-	isTopDownView = false;
-
-	// Apply Dynamic Orbit Rotation
-	float angle = getCameraAngleForPlayer(myLocalPlayerID);
-	glm::mat4 rot = glm::rotate(glm::mat4(1.0f), glm::radians(angle), glm::vec3(0, 1, 0));
-
-	// Base Offset: Backwards (+Z) and Upwards (+Y)
-	glm::vec3 baseOffset(0, cameraCurrentZoom * 1.35f, cameraCurrentZoom * 0.60f + 3.0f);
-	glm::vec3 rotatedOffset = glm::vec3(rot * glm::vec4(baseOffset, 1.0f));
-
-	cameraCurrentPos = cameraCurrentPan + rotatedOffset;
-	cameraCurrentLookAt = cameraCurrentPan;
-
-	cam.setPosition(cameraCurrentPos);
-	cam.lookAt(cameraCurrentLookAt);
 
 	// --- MAP INITIALIZATION (DEFAULT OR CUSTOM COMPACT) ---
 	bool usingCustomMap = (!s_activeCustomMapEncoding.empty() && s_activeCustomMapEncoding.size() >= BOARD_WIDTH * BOARD_HEIGHT);
@@ -15944,10 +15957,11 @@ void ofApp::setupGame() {
 
 		for (int y = 0; y < BOARD_HEIGHT; ++y) {
 			for (int x = 0; x < BOARD_WIDTH; ++x) {
-				board[x][y].hasWall = customGrid[x][y].hasWall || customGrid[x][y].isVoid;
-				board[x][y].isMagicWall = customGrid[x][y].isMagicWall;
+				g_voidTiles[x][y] = customGrid[x][y].isVoid;
+				board[x][y].hasWall = customGrid[x][y].isVoid ? false : customGrid[x][y].hasWall;
+				board[x][y].isMagicWall = customGrid[x][y].isVoid ? false : customGrid[x][y].isMagicWall;
 
-				if (customGrid[x][y].keySet >= 1 && customGrid[x][y].keySet <= 3) {
+				if (!customGrid[x][y].isVoid && customGrid[x][y].keySet >= 1 && customGrid[x][y].keySet <= 3) {
 					floatingKeyInstances.push_back({ glm::ivec2(x, y), customGrid[x][y].keySet });
 				}
 			}
@@ -15980,6 +15994,29 @@ void ofApp::setupGame() {
 		board[6][5].hasWall = true;
 		board[7][4].hasWall = true;
 	}
+
+	recomputeBoardCenterWorld(TILE_SIZE);
+
+	// --- CAMERA RESET (CENTERED ON ACTUAL NON-VOID BOARD) ---
+	cameraTargetZoom = 32.0f;
+	cameraCurrentZoom = 32.0f;
+	cameraTargetPan = g_boardCenterWorld;
+	cameraCurrentPan = g_boardCenterWorld;
+	isTopDownView = false;
+
+	// Apply Dynamic Orbit Rotation
+	float angle = getCameraAngleForPlayer(myLocalPlayerID);
+	glm::mat4 rot = glm::rotate(glm::mat4(1.0f), glm::radians(angle), glm::vec3(0, 1, 0));
+
+	// Base Offset: Backwards (+Z) and Upwards (+Y)
+	glm::vec3 baseOffset(0, cameraCurrentZoom * 1.35f, cameraCurrentZoom * 0.60f + 3.0f);
+	glm::vec3 rotatedOffset = glm::vec3(rot * glm::vec4(baseOffset, 1.0f));
+
+	cameraCurrentPos = cameraCurrentPan + rotatedOffset;
+	cameraCurrentLookAt = cameraCurrentPan;
+
+	cam.setPosition(cameraCurrentPos);
+	cam.lookAt(cameraCurrentLookAt);
 
 	if (!headless) {
 		buildLevelMesh();
@@ -16165,56 +16202,76 @@ void ofApp::initialiseGameStateCommon() {
 	draftGenerationCounter = 0; // <--- FIX: reset draft generation counter
 	// ------------------------------------------------------------------
 
-	// Reset board tiles
+	// Reset board tiles and void mask
 	for (int x = 0; x < BOARD_WIDTH; ++x) {
 		for (int y = 0; y < BOARD_HEIGHT; ++y) {
 			board[x][y] = Tile();
+			g_voidTiles[x][y] = false;
 		}
 	}
 
-	// --- CAMERA RESET ---
-	cameraTargetZoom = 32.0f; // Closer zoom
+	// --- BOARD WALLS SETUP (custom or default host layout) ---
+	bool usingCustomMap = (!s_activeCustomMapEncoding.empty() && s_activeCustomMapEncoding.size() >= BOARD_WIDTH * BOARD_HEIGHT);
+	if (usingCustomMap) {
+		MapEditorTile customGrid[BOARD_WIDTH][BOARD_HEIGHT];
+		decodeCompactStringToMapGrid(s_activeCustomMapEncoding, customGrid);
+		floatingKeyInstances.clear();
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
+			for (int x = 0; x < BOARD_WIDTH; ++x) {
+				g_voidTiles[x][y] = customGrid[x][y].isVoid;
+				board[x][y].hasWall = customGrid[x][y].isVoid ? false : customGrid[x][y].hasWall;
+				board[x][y].isMagicWall = customGrid[x][y].isVoid ? false : customGrid[x][y].isMagicWall;
+				if (!customGrid[x][y].isVoid && customGrid[x][y].keySet >= 1 && customGrid[x][y].keySet <= 3) {
+					floatingKeyInstances.push_back({ glm::ivec2(x, y), customGrid[x][y].keySet });
+				}
+			}
+		}
+	} else {
+		board[2][2].hasWall = true;
+		board[2][1].hasWall = true;
+		board[3][1].hasWall = true;
+		board[4][1].hasWall = true;
+		board[10][2].hasWall = true;
+		board[10][1].hasWall = true;
+		board[9][1].hasWall = true;
+		board[8][1].hasWall = true;
+		board[2][6].hasWall = true;
+		board[2][7].hasWall = true;
+		board[3][7].hasWall = true;
+		board[4][7].hasWall = true;
+		board[10][6].hasWall = true;
+		board[10][7].hasWall = true;
+		board[9][7].hasWall = true;
+		board[8][7].hasWall = true;
+		board[1][4].hasWall = true;
+		board[2][4].hasWall = true;
+		board[3][4].hasWall = true;
+		board[11][4].hasWall = true;
+		board[10][4].hasWall = true;
+		board[9][4].hasWall = true;
+		board[6][3].hasWall = true;
+		board[5][4].hasWall = true;
+		board[6][5].hasWall = true;
+		board[7][4].hasWall = true;
+	}
+
+	recomputeBoardCenterWorld(TILE_SIZE);
+
+	// --- CAMERA RESET (CENTERED ON ACTUAL NON-VOID BOARD) ---
+	cameraTargetZoom = 32.0f;
 	cameraCurrentZoom = 32.0f;
-	cameraTargetPan = glm::vec3(0, 0, 3); // Pan backwards to keep bottom edge visible
-	cameraCurrentPan = glm::vec3(0, 0, 3);
+	cameraTargetPan = g_boardCenterWorld;
+	cameraCurrentPan = g_boardCenterWorld;
 	isTopDownView = false;
 
-	cam.setPosition(0, cameraCurrentZoom * 1.35f, cameraCurrentZoom * 0.60f);
+	cam.setPosition(g_boardCenterWorld.x, cameraCurrentZoom * 1.35f, g_boardCenterWorld.z + cameraCurrentZoom * 0.60f);
 	cam.lookAt(cameraCurrentPan);
-	cam2.setPosition(0, cameraCurrentZoom * 1.35f, -(cameraCurrentZoom * 0.60f));
+	cam2.setPosition(g_boardCenterWorld.x, cameraCurrentZoom * 1.35f, g_boardCenterWorld.z - (cameraCurrentZoom * 0.60f));
 	cam2.lookAt(glm::vec3(cameraCurrentPan.x, cameraCurrentPan.y, -cameraCurrentPan.z));
 	cameraCurrentPos = cam.getPosition();
 	cameraCurrentPos2 = cam2.getPosition();
 	cameraCurrentLookAt = cameraCurrentPan;
 	cameraCurrentLookAt2 = glm::vec3(cameraCurrentPan.x, cameraCurrentPan.y, -cameraCurrentPan.z);
-
-	// --- BOARD WALLS SETUP (match host layout) ---
-	board[2][2].hasWall = true;
-	board[2][1].hasWall = true;
-	board[3][1].hasWall = true;
-	board[4][1].hasWall = true;
-	board[10][2].hasWall = true;
-	board[10][1].hasWall = true;
-	board[9][1].hasWall = true;
-	board[8][1].hasWall = true;
-	board[2][6].hasWall = true;
-	board[2][7].hasWall = true;
-	board[3][7].hasWall = true;
-	board[4][7].hasWall = true;
-	board[10][6].hasWall = true;
-	board[10][7].hasWall = true;
-	board[9][7].hasWall = true;
-	board[8][7].hasWall = true;
-	board[1][4].hasWall = true;
-	board[2][4].hasWall = true;
-	board[3][4].hasWall = true;
-	board[11][4].hasWall = true;
-	board[10][4].hasWall = true;
-	board[9][4].hasWall = true;
-	board[6][3].hasWall = true;
-	board[5][4].hasWall = true;
-	board[6][5].hasWall = true;
-	board[7][4].hasWall = true;
 
 	buildLevelMesh();
 	buildFloorMesh();
@@ -17241,7 +17298,7 @@ void ofApp::prepareGameVisualState() {
 					break;                                                                                                                                                            \
 				}                                                                                                                                                                     \
 			}                                                                                                                                                                         \
-			if (!board[_curr.x][_curr.y].hasWall && !_occupied) {                                                                                                                     \
+			if (!g_voidTiles[_curr.x][_curr.y] && !board[_curr.x][_curr.y].hasWall && !_occupied) {                                                                                   \
 				_minDist = _d;                                                                                                                                                        \
 				ghostRelocateChoices.push_back(_curr);                                                                                                                                \
 				if (ghostRelocateChoices.size() >= 4) break;                                                                                                                          \
@@ -17250,7 +17307,7 @@ void ofApp::prepareGameVisualState() {
 				for (auto & _dir : _dirs) {                                                                                                                                           \
 					int _nx = _curr.x + _dir.x;                                                                                                                                       \
 					int _ny = _curr.y + _dir.y;                                                                                                                                       \
-					if (_nx >= 0 && _nx < BOARD_WIDTH && _ny >= 0 && _ny < BOARD_HEIGHT) {                                                                                            \
+					if (_nx >= 0 && _nx < BOARD_WIDTH && _ny >= 0 && _ny < BOARD_HEIGHT && !g_voidTiles[_nx][_ny]) {                                                                  \
 						if (_dist[_nx][_ny] == -1) {                                                                                                                                  \
 							_dist[_nx][_ny] = _d + 1;                                                                                                                                 \
 							_q.push({ _nx, _ny });                                                                                                                                    \
@@ -17740,7 +17797,7 @@ void ofApp::updateGameLogic() {
 					if (isStopped[i]) continue;
 					glm::ivec2 target = intendedPos[i];
 
-					bool outOfBounds = (target.x < 0 || target.x >= BOARD_WIDTH || target.y < 0 || target.y >= BOARD_HEIGHT);
+					bool outOfBounds = (target.x < 0 || target.x >= BOARD_WIDTH || target.y < 0 || target.y >= BOARD_HEIGHT || g_voidTiles[target.x][target.y]);
 					bool hitWall = (!outOfBounds && board[target.x][target.y].hasWall);
 
 					if (outOfBounds || (hitWall && !isGhostUnit[i])) {
@@ -18196,6 +18253,7 @@ void ofApp::buildLevelMesh() {
 	// 3. Loop through board and add cubes to appropriate mesh (dark when north wall within 2 tiles)
 	for (int x = 0; x < BOARD_WIDTH; x++) {
 		for (int y = 0; y < BOARD_HEIGHT; y++) {
+			if (g_voidTiles[x][y]) continue;
 			if (board[x][y].hasWall) {
 				glm::vec3 pos = gridToWorld(x, y);
 
@@ -18205,7 +18263,7 @@ void ofApp::buildLevelMesh() {
 				// Top face: dark only if an adjacent wall exists immediately to the north
 				bool northAdjacent = false;
 				int ny = shouldFlipCamera() ? y + 1 : y - 1; // Flip check on client as camera rotation swaps North/South
-				if (ny >= 0 && ny < BOARD_HEIGHT) northAdjacent = board[x][ny].hasWall;
+				if (ny >= 0 && ny < BOARD_HEIGHT && !g_voidTiles[x][ny]) northAdjacent = board[x][ny].hasWall;
 
 				if (northAdjacent)
 					addTopTo(levelMeshDark, pos.x, 0, pos.z);
@@ -18302,6 +18360,7 @@ void ofApp::buildFloorMesh() {
 	// 2. Loop through board
 	for (int x = 0; x < BOARD_WIDTH; x++) {
 		for (int y = 0; y < BOARD_HEIGHT; y++) {
+			if (g_voidTiles[x][y]) continue;
 
 			int sx = x;
 			int sy = y;
@@ -18976,6 +19035,7 @@ void ofApp::drawGame() {
 
 			for (int x = 0; x < BOARD_WIDTH; x++) {
 				for (int y = 0; y < BOARD_HEIGHT; y++) {
+					if (g_voidTiles[x][y]) continue;
 					if (!g_visibleTiles[x][y]) {
 						glm::vec3 pos = gridToWorld(x, y);
 
@@ -20425,6 +20485,7 @@ void ofApp::drawGame() {
 		// --- DRAW TILE HIGHLIGHTS ---
 		for (int x = 0; x < BOARD_WIDTH; x++) {
 			for (int y = 0; y < BOARD_HEIGHT; y++) {
+				if (g_voidTiles[x][y]) continue;
 				glm::vec3 tileWorldPos = gridToWorld(x, y); // Use gridToWorld, not transformGridToWorld
 				ofPushMatrix();
 				ofTranslate(tileWorldPos.x, 0, tileWorldPos.z);
@@ -30504,7 +30565,7 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 			glm::ivec2 newWallPos = casterPos;
 			glm::ivec2 newCasterPos = casterPos - dir;
 
-			if (newCasterPos.x >= 0 && newCasterPos.x < BOARD_WIDTH && newCasterPos.y >= 0 && newCasterPos.y < BOARD_HEIGHT && !board[newCasterPos.x][newCasterPos.y].hasWall && !board[newCasterPos.x][newCasterPos.y].hasPlayer) {
+			if (newCasterPos.x >= 0 && newCasterPos.x < BOARD_WIDTH && newCasterPos.y >= 0 && newCasterPos.y < BOARD_HEIGHT && !g_voidTiles[newCasterPos.x][newCasterPos.y] && !board[newCasterPos.x][newCasterPos.y].hasWall && !board[newCasterPos.x][newCasterPos.y].hasPlayer) {
 
 				if (wallUnitIdx != -1) {
 					EffectOp mvWall = {};
@@ -30973,8 +31034,8 @@ void ofApp::drawActiveCardInteractionUI() {
 			glm::ivec2 pushPos = wallPos + dir;
 			glm::ivec2 pullPos = casterPos - dir;
 
-			bool canPush = (pushPos.x >= 0 && pushPos.x < BOARD_WIDTH && pushPos.y >= 0 && pushPos.y < BOARD_HEIGHT && !board[pushPos.x][pushPos.y].hasWall);
-			bool canPull = (pullPos.x >= 0 && pullPos.x < BOARD_WIDTH && pullPos.y >= 0 && pullPos.y < BOARD_HEIGHT && !board[pullPos.x][pullPos.y].hasWall && !board[pullPos.x][pullPos.y].hasPlayer);
+			bool canPush = (pushPos.x >= 0 && pushPos.x < BOARD_WIDTH && pushPos.y >= 0 && pushPos.y < BOARD_HEIGHT && !g_voidTiles[pushPos.x][pushPos.y] && !board[pushPos.x][pushPos.y].hasWall);
+			bool canPull = (pullPos.x >= 0 && pullPos.x < BOARD_WIDTH && pullPos.y >= 0 && pullPos.y < BOARD_HEIGHT && !g_voidTiles[pullPos.x][pullPos.y] && !board[pullPos.x][pullPos.y].hasWall && !board[pullPos.x][pullPos.y].hasPlayer);
 
 			drawCardChoicePanel(menuRect, "Giant Magic Hand", isLocalDecider ? "Choose force direction:" : "Waiting for player to choose...",
 				btn1, btn2, canPush ? "PUSH" : "Blocked", canPull ? "PULL" : "Blocked",
@@ -33642,9 +33703,10 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			// Leniency allows edge-to-edge rounding tolerances
 			bool inRange = (passedDiceRoll > 0) && (distSq * 25LL <= maxDistSqScaled + 4LL);
 
+			bool isVoid = g_voidTiles[destX][destY];
 			bool isWall = board[destX][destY].hasWall;
 			bool isOccupied = board[destX][destY].hasPlayer && !(destX == tpCaster.x && destY == tpCaster.y);
-			bool canOccupy = !isOccupied && (!isWall || (tpCaster.inGhostForm && currentAP >= 1));
+			bool canOccupy = !isVoid && !isOccupied && (!isWall || (tpCaster.inGhostForm && currentAP >= 1));
 
 			if (!(inRange && canOccupy)) {
 				ofLogWarning("Teleport") << "CMD_MENU_CHOICE teleport rejected: invalid destination (range/occupancy).";
@@ -35420,7 +35482,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					auto isTileFreeForPush = [&](glm::ivec2 cand) {
 						if (cand == wallOldPos) return false; // Caster is moving into wallOldPos
 						if (cand.x < 0 || cand.x >= BOARD_WIDTH || cand.y < 0 || cand.y >= BOARD_HEIGHT) return false;
-						if (board[cand.x][cand.y].hasWall) return false;
+						if (g_voidTiles[cand.x][cand.y] || board[cand.x][cand.y].hasWall) return false;
 						for (const auto & p : players) {
 							if (p.health > 0 && p.x == cand.x && p.y == cand.y && &p != &players[magicHandPushedUnitIndex]) {
 								return false;
@@ -39076,8 +39138,8 @@ void ofApp::processCardStateInput(int mouseX, int mouseY, int button) {
 			glm::ivec2 pushPos = wallPos + dir;
 			glm::ivec2 pullPos = casterPos - dir;
 
-			bool canPush = (pushPos.x >= 0 && pushPos.x < BOARD_WIDTH && pushPos.y >= 0 && pushPos.y < BOARD_HEIGHT && !board[pushPos.x][pushPos.y].hasWall);
-			bool canPull = (pullPos.x >= 0 && pullPos.x < BOARD_WIDTH && pullPos.y >= 0 && pullPos.y < BOARD_HEIGHT && !board[pullPos.x][pullPos.y].hasWall && !board[pullPos.x][pullPos.y].hasPlayer);
+			bool canPush = (pushPos.x >= 0 && pushPos.x < BOARD_WIDTH && pushPos.y >= 0 && pushPos.y < BOARD_HEIGHT && !g_voidTiles[pushPos.x][pushPos.y] && !board[pushPos.x][pushPos.y].hasWall);
+			bool canPull = (pullPos.x >= 0 && pullPos.x < BOARD_WIDTH && pullPos.y >= 0 && pullPos.y < BOARD_HEIGHT && !g_voidTiles[pullPos.x][pullPos.y] && !board[pullPos.x][pullPos.y].hasWall && !board[pullPos.x][pullPos.y].hasPlayer);
 
 			if (btn1.inside(mouseX, mouseY) && canPush)
 				handleCardMenuClick("push");
@@ -39356,7 +39418,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	}
 	if ((playedCard.createsWall || playedCard.createsMagicWall || playedCard.summonKind > 0)
 		&& playedCard.type != CARD_TRANSFORM_WALL && playedCard.type != CARD_CALL_FOR_WOLVES && playedCard.type != CARD_CALL_FOR_KOBOLDS
-		&& (board[targetX][targetY].hasWall || board[targetX][targetY].hasPlayer)) {
+		&& (g_voidTiles[targetX][targetY] || board[targetX][targetY].hasWall || board[targetX][targetY].hasPlayer)) {
 		return true;
 	}
 	if (playedCard.stealsTopCard && (resolvedTargetIndex == -1 || players[resolvedTargetIndex].deck.empty())) {
@@ -41510,6 +41572,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 
 		for (int x = 0; x < BOARD_WIDTH; x++) {
 			for (int y = 0; y < BOARD_HEIGHT; y++) {
+				if (g_voidTiles[x][y]) continue;
 				glm::vec2 targetPos(x, y);
 				long long distSq = getTeleportDistanceSquaredScaled(casterPos, targetPos);
 
@@ -41555,6 +41618,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 
 		for (int tx = 0; tx < BOARD_WIDTH; ++tx) {
 			for (int ty = 0; ty < BOARD_HEIGHT; ++ty) {
+				if (g_voidTiles[tx][ty]) continue;
 				bool preview = false;
 				bool valid = false;
 
@@ -41815,6 +41879,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 
 	for (int x = 0; x < BOARD_WIDTH; x++) {
 		for (int y = 0; y < BOARD_HEIGHT; y++) {
+			if (g_voidTiles[x][y]) continue;
 			bool isPreview = false;
 			bool isValidTarget = false;
 			glm::vec2 targetPos(x, y);
@@ -42696,8 +42761,8 @@ std::vector<glm::vec2> ofApp::findShortestPath(glm::vec2 start, glm::vec2 end) {
 			// FIX: Check the local array, not the global board!
 			if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !localVisited[nx][ny]) {
 
-				// --- WALL & PLAYER CHECK ---
-				bool isBlocked = false;
+				// --- VOID, WALL & PLAYER CHECK ---
+				bool isBlocked = g_voidTiles[nx][ny];
 				// Allow the pathfinder to reach the END destination tile even if occupied by an enemy/key!
 				if (board[nx][ny].hasPlayer && !isGhost && !(nx == (int)end.x && ny == (int)end.y)) isBlocked = true;
 				if (board[nx][ny].hasWall && !isGhost) isBlocked = true;
@@ -42757,8 +42822,8 @@ std::vector<glm::vec2> ofApp::findShortestPathForPlayer(int playerIndex, glm::ve
 			int nx = neighbor.x, ny = neighbor.y;
 			if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !board[nx][ny].visited) {
 
-				// --- WALL CHECK ---
-				bool isBlocked = false;
+				// --- VOID & WALL CHECK ---
+				bool isBlocked = g_voidTiles[nx][ny];
 				if (board[nx][ny].hasPlayer && !isGhost) isBlocked = true; // Blocked by other units if not Ghost
 				if (board[nx][ny].hasWall && !isGhost) isBlocked = true; // Blocked by wall if not Ghost
 
@@ -43050,6 +43115,15 @@ std::string ofApp::buildSnapshotString() {
 	}
 	ss << "BOARD\t" << walls << "\t" << magicWalls << "\n";
 
+	std::string voids;
+	voids.reserve(BOARD_WIDTH * BOARD_HEIGHT);
+	for (int y = 0; y < BOARD_HEIGHT; ++y) {
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			voids += g_voidTiles[x][y] ? '1' : '0';
+		}
+	}
+	ss << "VOID\t" << voids << "\n";
+
 	ss << "DRAFTOPTS\t";
 	for (size_t i = 0; i < draftOptions.size(); ++i) {
 		if (i > 0) ss << ',';
@@ -43313,12 +43387,14 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	std::vector<int> tmpPendingDraftQueue;
 	std::deque<int> tmpOppDecisionQueue; // <--- Add this!
 	Tile tmpBoard[BOARD_WIDTH][BOARD_HEIGHT];
+	bool tmpVoidTiles[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
 	std::vector<Card> tmpDraftOptionsCards;
 	std::vector<int> tmpSelectedDraftIndices;
 	std::deque<Player> tmpPlayers;
 	std::vector<DeathMarker> tmpGraveyard;
 	std::vector<FloatingKey> tmpFloatingKeys;
 
+	// Transient state holders
 	// Transient state holders
 	int tmpKoboldsRemainingToPlace = 0;
 	int tmpKoboldSummonCount = 0;
@@ -43536,6 +43612,15 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 						tmpBoard[x][y].hasPlayer = false;
 						tmpBoard[x][y].hasWall = (idx < (int)walls.size() && walls[idx] == '1');
 						tmpBoard[x][y].isMagicWall = (idx < (int)magicWalls.size() && magicWalls[idx] == '1');
+						idx++;
+					}
+				}
+			} else if (parts[0] == "VOID" && parts.size() >= 2) {
+				const std::string & voids = parts[1];
+				int idx = 0;
+				for (int y = 0; y < BOARD_HEIGHT; ++y) {
+					for (int x = 0; x < BOARD_WIDTH; ++x) {
+						tmpVoidTiles[x][y] = (idx < (int)voids.size() && voids[idx] == '1');
 						idx++;
 					}
 				}
@@ -44121,10 +44206,14 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	networkPending.draftQueue = tmpPendingDraftQueue;
 	g_opponentDecisionQueue = tmpOppDecisionQueue;
 
-	// copy board cells
-	for (int x = 0; x < BOARD_WIDTH; ++x)
-		for (int y = 0; y < BOARD_HEIGHT; ++y)
+	// copy board cells and void mask
+	for (int x = 0; x < BOARD_WIDTH; ++x) {
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
 			board[x][y] = tmpBoard[x][y];
+			g_voidTiles[x][y] = tmpVoidTiles[x][y];
+		}
+	}
+	recomputeBoardCenterWorld(TILE_SIZE);
 
 	draftOptions.clear();
 	for (const auto & c : tmpDraftOptionsCards)
@@ -44733,7 +44822,7 @@ void ofApp::calculateHighlights() {
 			int nextCost = currentCost + 1;
 
 			// Basic Bounds Check
-			if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !board[nx][ny].visited && nextCost <= currentAP) {
+			if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !g_voidTiles[nx][ny] && !board[nx][ny].visited && nextCost <= currentAP) {
 
 				// --- GHOST WALL LOGIC ---
 				bool isWall = board[nx][ny].hasWall;
@@ -45740,7 +45829,7 @@ void ofApp::drawJoinedOutlines(bool highlightedTiles[BOARD_WIDTH][BOARD_HEIGHT],
 
 	for (int x = 0; x < BOARD_WIDTH; x++) {
 		for (int y = 0; y < BOARD_HEIGHT; y++) {
-			if (!highlightedTiles[x][y]) continue;
+			if (g_voidTiles[x][y] || !highlightedTiles[x][y]) continue;
 
 			glm::vec3 worldPos = gridToWorld(x, y);
 			float height = surfaceY + 0.03f;
@@ -45748,10 +45837,10 @@ void ofApp::drawJoinedOutlines(bool highlightedTiles[BOARD_WIDTH][BOARD_HEIGHT],
 				height = (TILE_SIZE * 0.5f) + 0.08f;
 			}
 
-			bool drawTop = (y == 0 || !highlightedTiles[x][y - 1]);
-			bool drawBottom = (y == BOARD_HEIGHT - 1 || !highlightedTiles[x][y + 1]);
-			bool drawLeft = (x == 0 || !highlightedTiles[x - 1][y]);
-			bool drawRight = (x == BOARD_WIDTH - 1 || !highlightedTiles[x + 1][y]);
+			bool drawTop = (y == 0 || g_voidTiles[x][y - 1] || !highlightedTiles[x][y - 1]);
+			bool drawBottom = (y == BOARD_HEIGHT - 1 || g_voidTiles[x][y + 1] || !highlightedTiles[x][y + 1]);
+			bool drawLeft = (x == 0 || g_voidTiles[x - 1][y] || !highlightedTiles[x - 1][y]);
+			bool drawRight = (x == BOARD_WIDTH - 1 || g_voidTiles[x + 1][y] || !highlightedTiles[x + 1][y]);
 
 			ofPushMatrix();
 			ofTranslate(worldPos.x, height, worldPos.z);
@@ -45847,6 +45936,7 @@ void ofApp::drawExpandingAOERings(float surfaceY) {
 
 		for (int x = 0; x < BOARD_WIDTH; x++) {
 			for (int y = 0; y < BOARD_HEIGHT; y++) {
+				if (g_voidTiles[x][y]) continue;
 				if (cType != CARD_PSIONIC_WAVE && board[x][y].hasWall) continue;
 
 				if (cType == CARD_CHAIN_LIGHTNING) {
@@ -46506,6 +46596,7 @@ ofApp::LosResult ofApp::getClearLosRay(glm::vec2 casterTile, glm::vec2 targetTil
 
 	auto isObstacle = [&](int x, int y) {
 		if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT) return true;
+		if (g_voidTiles[x][y]) return true;
 		if (x == cx && y == cy) return false;
 		if (x == tx && y == ty) return false;
 		if (board[x][y].hasWall || board[x][y].hasPlayer) return true;
@@ -46713,6 +46804,11 @@ TargetInfo ofApp::isLosTargetValid(glm::vec2 casterTile, glm::vec2 targetTile, f
 		return result;
 	}
 
+	if (isTileVoid((int)targetTile.x, (int)targetTile.y)) {
+		result.reason = INVALID_OUT_OF_RANGE;
+		return result;
+	}
+
 	// 2. Wall Check
 	if (isTileWall((int)targetTile.x, (int)targetTile.y)) {
 		bool wallPenetrationAllowed = card && card->canTargetThroughWalls && board[(int)targetTile.x][(int)targetTile.y].hasPlayer;
@@ -46850,15 +46946,17 @@ std::vector<glm::vec2> ofApp::getLineOfSightPath(glm::vec2 startPoint, glm::vec2
 // Returns true if the tile is a Wall, Unit, or Out of Bounds
 bool ofApp::isTileBlocked(int x, int y) {
 	if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT) return true;
+	if (g_voidTiles[x][y]) return true;
 	// Both Walls AND Players block Line of Sight
 	if (board[x][y].hasWall) return true;
 	if (board[x][y].hasPlayer) return true;
 	return false;
 }
 
-// Returns true ONLY if the tile is a Wall or Out of Bounds (ignores Units)
+// Returns true ONLY if the tile is a Wall, Void, or Out of Bounds (ignores Units)
 bool ofApp::isTileWall(int x, int y) {
 	if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT) return true;
+	if (g_voidTiles[x][y]) return true;
 	return board[x][y].hasWall;
 }
 
@@ -47294,8 +47392,10 @@ void ofApp::cleanupGame() {
 	for (int x = 0; x < BOARD_WIDTH; ++x) {
 		for (int y = 0; y < BOARD_HEIGHT; ++y) {
 			board[x][y] = Tile();
+			g_voidTiles[x][y] = false;
 		}
 	}
+	g_boardCenterWorld = glm::vec3(0.0f, 0.0f, 0.0f);
 
 	currentPlayerIndex = -1;
 	globalTurnCounter = 0;
@@ -52389,7 +52489,7 @@ void ofApp::harnessAutoAdvanceTurns(int turns) {
 void ofApp::applyMovement(int playerIndex, int targetX, int targetY, int newAP, const std::vector<glm::vec2> * pathOverride) {
 	if (playerIndex < 0 || playerIndex >= (int)players.size()) return;
 	Player & p = players[playerIndex];
-	if (targetX < 0 || targetX >= BOARD_WIDTH || targetY < 0 || targetY >= BOARD_HEIGHT) return;
+	if (targetX < 0 || targetX >= BOARD_WIDTH || targetY < 0 || targetY >= BOARD_HEIGHT || g_voidTiles[targetX][targetY]) return;
 
 	const int prevX = p.x;
 	const int prevY = p.y;
@@ -52987,6 +53087,7 @@ static void simComputeReachableDist(const SimState & st, int startX, int startY,
 			int nx = c.x + dx[d], ny = c.y + dy[d];
 			if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT) continue;
 			if (outDist[nx][ny] <= nd) continue;
+			if (g_voidTiles[nx][ny]) continue;
 			if (!isGhost && (st.board[nx][ny].hasWall || st.board[nx][ny].hasPlayer)) continue;
 			outDist[nx][ny] = nd;
 			q.push({ nx, ny });
@@ -52995,7 +53096,7 @@ static void simComputeReachableDist(const SimState & st, int startX, int startY,
 }
 
 static bool simIsTileWall(const SimState & st, int x, int y) {
-	if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT) return true;
+	if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT || g_voidTiles[x][y]) return true;
 	return st.board[x][y].hasWall;
 }
 
@@ -53006,6 +53107,7 @@ static bool simIsLosClear(const SimState & st, int cx, int cy, int tx, int ty, b
 
 	auto isObstacle = [&](int x, int y) -> bool {
 		if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT) return true;
+		if (g_voidTiles[x][y]) return true;
 		if (x == cx && y == cy) return false;
 		if (x == tx && y == ty) return false;
 		return st.board[x][y].hasWall || st.board[x][y].hasPlayer;
@@ -54325,7 +54427,7 @@ ofApp::AITurnPlan ofApp::findBestTurnPlan(int actorIdx) {
 					for (int x = 0; x < BOARD_WIDTH; ++x) {
 						int d = distGrid[x][y];
 						if (d <= 0 || d > st.currentAP) continue;
-						if (st.board[x][y].hasWall || st.board[x][y].hasPlayer) continue;
+						if (g_voidTiles[x][y] || st.board[x][y].hasWall || st.board[x][y].hasPlayer) continue;
 
 						float tilePriority = -threatMap[x][y] * 2.0f - (float)d * 0.25f;
 						for (const auto & k : st.floatingKeys) {
@@ -58175,6 +58277,7 @@ void ofApp::saveReplay(const std::string & filename) {
 	j["player0"] = player0SteamName;
 	j["player1"] = player1SteamName;
 	j["winner"] = g_isDraw ? "Draw" : (g_winnerID >= 0 ? getPlayerNameByID(g_winnerID) : "Completed");
+	j["customMap"] = s_activeCustomMapEncoding;
 	j["modFoW"] = g_modifierFogOfWar;
 	j["modCustomHP"] = g_modifierCustomMaxHP;
 	j["customHP"] = g_customStartingMaxHP;
@@ -58226,6 +58329,7 @@ void ofApp::loadReplay(const std::string & filename) {
 	currentMapSeed = j.value("seed", 0u);
 	player0SteamName = j.value("player0", "Player 1");
 	player1SteamName = j.value("player1", "Player 2");
+	s_activeCustomMapEncoding = j.value("customMap", std::string(""));
 	g_modifierFogOfWar = j.value("modFoW", false);
 	g_modifierCustomMaxHP = j.value("modCustomHP", false);
 	g_customStartingMaxHP = j.value("customHP", 15);
