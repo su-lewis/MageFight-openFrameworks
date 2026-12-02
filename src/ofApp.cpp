@@ -855,8 +855,8 @@ static const float s_bookOpenDelay = 1.0f; // Seconds the book rests closed befo
 static std::unordered_map<std::string, std::string> g_locDictionary;
 static std::string g_currentLanguage = "en";
 
-static std::vector<std::string> g_availableLanguageCodes = { "en", "es", "zh", "fr", "de" };
-static std::vector<std::string> g_availableLanguageNames = { "English", "Español", "简体中文", "Français", "Deutsch" };
+static std::vector<std::string> g_availableLanguageCodes = { "en", "es", "zh", "fr", "de", "pt", "ru", "ja", "ko", "it", "pl", "tr", "nl" };
+static std::vector<std::string> g_availableLanguageNames = { "English", "Español", "简体中文", "Français", "Deutsch", "Português", "Русский", "日本語", "한국어", "Italiano", "Polski", "Türkçe", "Nederlands" };
 static int g_currentLanguageIndex = 0;
 static ofRectangle settingsLangLeftButton;
 static ofRectangle settingsLangRightButton;
@@ -896,11 +896,13 @@ static void loadLanguage(const std::string & langCode) {
 std::vector<ofUnicode::range> buildLocRanges() {
 	// OPTIMIZATION (Part 1.3): Only perform the heavy dictionary scan for CJK languages.
 	// Latin languages (English, Spanish, French, German) use standard predictable ranges.
-	if (g_currentLanguage != "zh" && g_currentLanguage != "jp" && g_currentLanguage != "kr") {
+	if (g_currentLanguage != "zh" && g_currentLanguage != "ja" && g_currentLanguage != "ko") {
 		return {
 			ofUnicode::range { 0x0020, 0x007E }, // Basic Latin (ASCII)
 			ofUnicode::range { 0x00A0, 0x00FF }, // Latin-1 Supplement (Spanish/French Accents)
-			ofUnicode::range { 0x2018, 0x2026 } // General Punctuation (Smart quotes, ellipses)
+			ofUnicode::range { 0x2018, 0x2026 }, // General Punctuation (Smart quotes, ellipses)
+			ofUnicode::range { 0x0100, 0x024F }, // Latin Extended
+			ofUnicode::range { 0x0400, 0x04FF } // Cyrillic
 		};
 	}
 
@@ -963,7 +965,7 @@ void ofApp::reloadFonts() {
 	clearTextCaches();
 
 	// If Chinese, use the Chinese font. Otherwise use the standard English/Spanish font.
-	std::string fontPath = (g_currentLanguage == "zh") ? "UI/Fonts/zpix.ttf" : "UI/Fonts/m6x11plus.ttf";
+	std::string fontPath = (g_currentLanguage == "zh") ? "UI/Fonts/zpix.ttf" : ((g_currentLanguage == "ja" || g_currentLanguage == "ko") ? "UI/Fonts/NotoSansCJK-Regular.ttc" : "UI/Fonts/m6x11plus.ttf");
 
 	if (!ofFile(fontPath).exists()) {
 		ofLogWarning("Fonts") << "Font missing: " << fontPath << ". Falling back.";
@@ -4895,6 +4897,14 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 		hashFile("Config/lang_zh.json");
 		hashFile("Config/lang_fr.json");
 		hashFile("Config/lang_de.json");
+		hashFile("Config/lang_pt.json");
+		hashFile("Config/lang_ru.json");
+		hashFile("Config/lang_ja.json");
+		hashFile("Config/lang_ko.json");
+		hashFile("Config/lang_it.json");
+		hashFile("Config/lang_pl.json");
+		hashFile("Config/lang_tr.json");
+		hashFile("Config/lang_nl.json");
 
 		// 2. Hash template frame paths
 		hashFile("UI/Cards/Templates/Class1Bronze.PNG");
