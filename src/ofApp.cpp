@@ -154,18 +154,10 @@ static bool s_cardApGlowLoaded = false;
 static void loadCardApGlowImg() {
 	if (s_cardApGlowLoaded && s_cardApGlowImg.isAllocated()) return;
 	std::vector<std::string> paths = {
+		"UI/Cards/Templates/AP.PNG",
+		"UI/Cards/Templates/AP.png",
 		"UI/AP.PNG",
-		"UI/AP.png",
-		"UI/Cards/AP.PNG",
-		"UI/Cards/AP.png",
-		"UI/Cards/Art/AP.PNG",
-		"UI/Cards/Art/AP.png",
-		"UI/Book/AP.PNG",
-		"UI/Book/AP.png",
-		"data/UI/AP.PNG",
-		"data/UI/AP.png",
-		"bin/data/UI/AP.PNG",
-		"bin/data/UI/AP.png"
+		"UI/AP.png"
 	};
 	for (const auto & p : paths) {
 		if (ofFile(p).exists() && s_cardApGlowImg.load(p)) {
@@ -177,7 +169,7 @@ static void loadCardApGlowImg() {
 			return;
 		}
 	}
-	ofLogWarning("Cards") << "Missing UI/AP.PNG";
+	ofLogWarning("Cards") << "Missing UI/Cards/Templates/AP.PNG";
 }
 
 static void loadCardBackgroundImg() {
@@ -248,22 +240,22 @@ static void loadHealthSprites() {
 		ofLogWarning("UI") << "Missing health sprite: " << relPath;
 	};
 
-	loadNearest(s_healthTotalImg, "UI/Health_total.png", true);
-	loadNearest(s_healthFullStartImg, "UI/Health_full_start.png");
-	loadNearest(s_healthFullTileImg, "UI/Health_full_tile.png");
-	loadNearest(s_healthEmptyStartImg, "UI/Health_empty_start.png");
-	loadNearest(s_healthEmptyTileImg, "UI/Health_empty_tile.png");
+	loadNearest(s_healthTotalImg, "UI/HUD/Health_total.png", true);
+	loadNearest(s_healthFullStartImg, "UI/HUD/Health_full_start.png");
+	loadNearest(s_healthFullTileImg, "UI/HUD/Health_full_tile.png");
+	loadNearest(s_healthEmptyStartImg, "UI/HUD/Health_empty_start.png");
+	loadNearest(s_healthEmptyTileImg, "UI/HUD/Health_empty_tile.png");
 
-	loadNearest(s_armourBlockStartImg, "UI/Armour_block_start.png");
-	loadNearest(s_armourBlockTileImg, "UI/Armour_block_tile.png");
-	loadNearest(s_armourFortStartImg, "UI/Armour_fortification_start.png");
-	loadNearest(s_armourFortTileImg, "UI/Armour_fortification_tile.png");
-	loadNearest(s_armourBarrierStartImg, "UI/Armour_barrier_start.png");
-	loadNearest(s_armourBarrierTileImg, "UI/Armour_barrier_tile.png");
-	loadNearest(s_armourHolyStartImg, "UI/Armour_holyblock_start.png");
-	loadNearest(s_armourHolyTileImg, "UI/Armour_holyblock_tile.png");
-	loadNearest(s_armourWardStartImg, "UI/Armour_ward_start.png");
-	loadNearest(s_armourWardTileImg, "UI/Armour_ward_tile.png");
+	loadNearest(s_armourBlockStartImg, "UI/HUD/Armour_block_start.png");
+	loadNearest(s_armourBlockTileImg, "UI/HUD/Armour_block_tile.png");
+	loadNearest(s_armourFortStartImg, "UI/HUD/Armour_fortification_start.png");
+	loadNearest(s_armourFortTileImg, "UI/HUD/Armour_fortification_tile.png");
+	loadNearest(s_armourBarrierStartImg, "UI/HUD/Armour_barrier_start.png");
+	loadNearest(s_armourBarrierTileImg, "UI/HUD/Armour_barrier_tile.png");
+	loadNearest(s_armourHolyStartImg, "UI/HUD/Armour_holyblock_start.png");
+	loadNearest(s_armourHolyTileImg, "UI/HUD/Armour_holyblock_tile.png");
+	loadNearest(s_armourWardStartImg, "UI/HUD/Armour_ward_start.png");
+	loadNearest(s_armourWardTileImg, "UI/HUD/Armour_ward_tile.png");
 
 	s_healthSpritesLoaded = true;
 	ofLogNotice("UI") << "Loaded modular pixel-art health & armour UI sprites.";
@@ -384,10 +376,8 @@ static BookPageArea getBookPageArea(float bookX = 0.0f, float bookY = 0.0f, floa
 static void loadMainMenuBg() {
 	if (s_mainMenuBgLoaded && s_mainMenuBg.isAllocated()) return;
 	std::vector<std::string> paths = {
-		"UI/MainMenu.png",
-		"UI/MainMenu.PNG",
-		"data/UI/MainMenu.png",
-		"bin/data/UI/MainMenu.png"
+		"UI/Menu/MainMenu.png",
+		"UI/Menu/MainMenu.PNG"
 	};
 	for (const auto & p : paths) {
 		if (ofFile(p).exists() && s_mainMenuBg.load(p)) {
@@ -398,16 +388,14 @@ static void loadMainMenuBg() {
 			return;
 		}
 	}
-	ofLogWarning("UI") << "Could not find UI/MainMenu.png";
+	ofLogWarning("UI") << "Could not find UI/Menu/MainMenu.png";
 }
 
 static void loadGrimoireImg() {
 	if (s_grimoireImgLoaded && s_grimoireImg.isAllocated()) return;
 	std::vector<std::string> paths = {
-		"UI/Grimoire1.png",
-		"UI/Grimoire1.PNG",
-		"data/UI/Grimoire1.png",
-		"bin/data/UI/Grimoire1.png"
+		"UI/Menu/Grimoire1.png",
+		"UI/Menu/Grimoire1.PNG"
 	};
 	for (const auto & p : paths) {
 		if (ofFile(p).exists() && s_grimoireImg.load(p)) {
@@ -418,18 +406,16 @@ static void loadGrimoireImg() {
 			return;
 		}
 	}
-	ofLogWarning("UI") << "Could not find UI/Grimoire1.png";
+	ofLogWarning("UI") << "Could not find UI/Menu/Grimoire1.png";
 }
 
 static void loadMainMenuTitleImg() {
 	if (s_mainMenuTitleImgLoaded && s_mainMenuTitleImg.isAllocated()) return;
 	std::vector<std::string> paths = {
-		"UI/MageFIghtTitle.png",
-		"UI/MageFIghtTitle.PNG",
-		"UI/MageFightTitle.png",
-		"UI/MageFightTitle.PNG",
-		"data/UI/MageFIghtTitle.png",
-		"bin/data/UI/MageFIghtTitle.png"
+		"UI/Menu/MageFightTitle.png",
+		"UI/Menu/MageFightTitle.PNG",
+		"UI/Menu/MageFIghtTitle.png",
+		"UI/Menu/MageFIghtTitle.PNG"
 	};
 	for (const auto & p : paths) {
 		if (ofFile(p).exists() && s_mainMenuTitleImg.load(p)) {
@@ -977,11 +963,11 @@ void ofApp::reloadFonts() {
 	clearTextCaches();
 
 	// If Chinese, use the Chinese font. Otherwise use the standard English/Spanish font.
-	std::string fontPath = (g_currentLanguage == "zh") ? "UI/zpix.ttf" : "UI/m6x11plus.ttf";
+	std::string fontPath = (g_currentLanguage == "zh") ? "UI/Fonts/zpix.ttf" : "UI/Fonts/m6x11plus.ttf";
 
 	if (!ofFile(fontPath).exists()) {
 		ofLogWarning("Fonts") << "Font missing: " << fontPath << ". Falling back.";
-		fontPath = "UI/m6x11plus.ttf";
+		fontPath = "UI/Fonts/m6x11plus.ttf";
 	}
 
 	// Generate safe texture ranges directly from our language JSON file
@@ -1134,20 +1120,9 @@ static void writeLockstepTrace(bool isHost, int turn, const std::string & eventS
 // Forward declaration for helper used by persistCrashReason
 static std::string makeSavePath(const std::string & p);
 
-// Persist a short crash/reason message to disk for postmortem analysis
 static void persistCrashReason(const std::string & tag, const std::string & reason) {
-	try {
-		std::string path = makeSavePath("startmatch_crash.log");
-		std::ofstream f(path, std::ios::app);
-		if (f.is_open()) {
-			std::string timeStr = ofGetTimestampString("%Y-%m-%d %H:%M:%S");
-			f << "[" << timeStr << "] [" << tag << "] " << reason << "\n";
-			f.flush();
-			f.close();
-		}
-	} catch (...) {
-		ofLogWarning("CrashLog") << "Failed to persist crash reason.";
-	}
+	(void)tag;
+	(void)reason;
 }
 
 #ifdef _WIN32
@@ -2157,6 +2132,20 @@ static std::string makeSavePath(const std::string & p) {
 	return getSavesDirPath() + "/" + p;
 }
 
+static std::string getReplaysDirPath() {
+	std::string dir = getSavesDirPath() + "/Replays";
+	ofDirectory d(dir);
+	if (!d.exists()) d.create(true);
+	return dir;
+}
+
+static std::string getUserDataDirPath() {
+	std::string dir = getSavesDirPath() + "/Saves";
+	ofDirectory d(dir);
+	if (!d.exists()) d.create(true);
+	return dir;
+}
+
 void ofApp::playHandFeedbackSfx(float speed, float volumeMul) {
 	// Disabled: Footstep sounds should not play on cards.
 	return;
@@ -2308,7 +2297,7 @@ static float computeUniformBottomTextScale(const ofTrueTypeFont & font, const Ca
 	if (!font.isLoaded()) return 1.55f;
 
 	if (g_cardTemplateRecords.empty()) {
-		std::string mdPath = ofToDataPath("UI/cards.md", true);
+		std::string mdPath = ofToDataPath("UI/Cards/cards.md", true);
 		if (ofFile(mdPath).exists()) {
 			parseCardTemplateMarkdown(mdPath, g_cardTemplateRecords);
 		}
@@ -3386,24 +3375,18 @@ static std::string findCardTemplatePathForClass(int classTier) {
 	std::vector<std::string> classCandidates;
 	if (classTier == 1) {
 		classCandidates = {
-			"UI/Class1Bronze.PNG",
-			"UI/Class1Bronze.png",
-			"UI/CardTemplateBronze.PNG",
-			"UI/CardTemplateBronze.png"
+			"UI/Cards/Templates/Class1Bronze.PNG",
+			"UI/Cards/Templates/Class1Bronze.png"
 		};
 	} else if (classTier == 2) {
 		classCandidates = {
-			"UI/Class2Silver.PNG",
-			"UI/Class2Silver.png",
-			"UI/CardTemplateSilver.PNG",
-			"UI/CardTemplateSilver.png"
+			"UI/Cards/Templates/Class2Silver.PNG",
+			"UI/Cards/Templates/Class2Silver.png"
 		};
 	} else if (classTier == 3) {
 		classCandidates = {
-			"UI/Class3Gold.PNG",
-			"UI/Class3Gold.png",
-			"UI/CardTemplateGold.PNG",
-			"UI/CardTemplateGold.png"
+			"UI/Cards/Templates/Class3Gold.PNG",
+			"UI/Cards/Templates/Class3Gold.png"
 		};
 	}
 
@@ -3419,22 +3402,18 @@ static std::string findCardTemplatePath() {
 	if (!class1Path.empty()) return class1Path;
 
 	const std::vector<std::string> candidates = {
-		"UI/Class1Bronze.PNG",
-		"UI/Class1Bronze.png",
-		"UI/Class2Silver.PNG",
-		"UI/Class2Silver.png",
-		"UI/Class3Gold.PNG",
-		"UI/Class3Gold.png",
-		"UI/CardTemplateBronze.PNG",
-		"UI/CardTemplateSilver.PNG",
-		"UI/CardTemplateGold.PNG",
+		"UI/Cards/Templates/Class1Bronze.PNG",
+		"UI/Cards/Templates/Class1Bronze.png",
+		"UI/Cards/Templates/Class2Silver.PNG",
+		"UI/Cards/Templates/Class2Silver.png",
+		"UI/Cards/Templates/Class3Gold.PNG",
+		"UI/Cards/Templates/Class3Gold.png"
 	};
 	for (const auto & path : candidates) {
 		if (ofFile(path).exists()) return path;
 	}
-	return "UI/card_template_withrange.PNG";
+	return "UI/Cards/Templates/Class1Bronze.PNG";
 }
-
 static ofRectangle computeOpaqueBoundsNormalized(const ofImage & image, unsigned char alphaThreshold = 0, int paddingPx = 2) {
 	if (!image.isAllocated() || image.getWidth() <= 0 || image.getHeight() <= 0) {
 		return ofRectangle(0.0f, 0.0f, 1.0f, 1.0f);
@@ -4606,7 +4585,14 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 	std::unordered_map<std::string, ofImage> artCache;
 	auto storeIfLoaded = [&](const std::string & filename) {
 		// Try several candidate locations because runtime working dir/data path may vary
-		std::vector<std::string> candidates = { std::string("UI/") + filename, std::string("bin/data/UI/") + filename, std::string("data/UI/") + filename, filename };
+		std::vector<std::string> candidates = {
+			std::string("UI/Cards/Templates/") + filename,
+			std::string("UI/Cards/Icons/") + filename,
+			std::string("bin/data/UI/Cards/Templates/") + filename,
+			std::string("bin/data/UI/Cards/Icons/") + filename,
+			std::string("UI/") + filename,
+			filename
+		};
 		for (const auto & path : candidates) {
 			if (!ofFile(path).exists()) continue;
 			ofImage img;
@@ -4713,11 +4699,11 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 	ofFboSettings fboSettings;
 
 	// Check if cached atlas exists and verify content hash of all card text and assets
-	std::string spritePath = ofToDataPath("UI/card_sprite_generated.png", true);
-	std::string textPath = ofToDataPath("UI/card_text_generated.png", true);
-	std::string hashFilePath = ofToDataPath("UI/card_atlas.hash", true);
+	std::string spritePath = ofToDataPath("UI/Cards/Cache/card_sprite_generated.png", true);
+	std::string textPath = ofToDataPath("UI/Cards/Cache/card_text_generated.png", true);
+	std::string hashFilePath = ofToDataPath("UI/Cards/Cache/card_atlas.hash", true);
 
-	// Compute a fast 64-bit content hash of cards.md, cards.json, language files, and art directory
+	// Compute a fast 64-bit content hash of cards.md, language files, and art directory
 	auto computeCardSourceHash = [&]() -> uint64_t {
 		const uint64_t FNV_OFFSET = 14695981039346656037ULL ^ 0x4E4F54455854ULL; // Invalidate stale text cache
 		const uint64_t FNV_PRIME = 1099511628211ULL;
@@ -4736,7 +4722,7 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 
 		// 1. Hash text definitions & card stats
 		hashFile(markdownPath);
-		hashFile("UI/cards.md");
+		hashFile("UI/Cards/cards.md");
 		hashFile("Config/lang_en.json");
 		hashFile("Config/lang_es.json");
 		hashFile("Config/lang_zh.json");
@@ -4744,15 +4730,12 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 		hashFile("Config/lang_de.json");
 
 		// 2. Hash template frame paths
-		hashFile("UI/Class1Bronze.PNG");
-		hashFile("UI/Class1Bronze.png");
-		hashFile("UI/Class2Silver.PNG");
-		hashFile("UI/Class2Silver.png");
-		hashFile("UI/Class3Gold.PNG");
-		hashFile("UI/Class3Gold.png");
-		hashFile("UI/CardTemplateBronze.PNG");
-		hashFile("UI/CardTemplateSilver.PNG");
-		hashFile("UI/CardTemplateGold.PNG");
+		hashFile("UI/Cards/Templates/Class1Bronze.PNG");
+		hashFile("UI/Cards/Templates/Class1Bronze.png");
+		hashFile("UI/Cards/Templates/Class2Silver.PNG");
+		hashFile("UI/Cards/Templates/Class2Silver.png");
+		hashFile("UI/Cards/Templates/Class3Gold.PNG");
+		hashFile("UI/Cards/Templates/Class3Gold.png");
 		hashFile(actualTemplatePath);
 
 		// 3. Hash art directory contents and timestamps
@@ -5076,15 +5059,14 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 
 	// Save generated sprite sheets and update content hash
 	try {
-		std::string outPath = ofToDataPath("UI/card_sprite_generated.png", true);
+		std::filesystem::create_directories(std::filesystem::path(spritePath).parent_path());
 		if (outSpriteSheet.isAllocated()) {
-			outSpriteSheet.save(outPath);
-			ofLogNotice("Cards") << "Saved generated card art sheet to " << outPath;
+			outSpriteSheet.save(spritePath);
+			ofLogNotice("Cards") << "Saved generated card art sheet to " << spritePath;
 		}
-		std::string outTextPath = ofToDataPath("UI/card_text_generated.png", true);
 		if (outTextSheet.isAllocated()) {
-			outTextSheet.save(outTextPath);
-			ofLogNotice("Cards") << "Saved generated frame & text sheet to " << outTextPath;
+			outTextSheet.save(textPath);
+			ofLogNotice("Cards") << "Saved generated frame & text sheet to " << textPath;
 		}
 
 		// Store current hash so future runs load instantly until another change is made
@@ -8919,7 +8901,7 @@ void ofApp::setup() {
 	// --- SET APP ICON ---
 	if (!headless) {
 		ofPixels iconPixels;
-		if (ofLoadImage(iconPixels, "UI/icon.png")) {
+		if (ofLoadImage(iconPixels, "UI/Menu/icon.png")) {
 			// FORCE RGBA formatting, as Linux X11/Wayland strictly rejects RGB icons
 			iconPixels.setImageType(OF_IMAGE_COLOR_ALPHA);
 
@@ -8949,7 +8931,7 @@ void ofApp::setup() {
 		loadCardApGlowImg();
 		loadMinionBackgroundImg();
 		loadHealthSprites();
-		cardBackImage.load("UI/card_back.png");
+		cardBackImage.load("UI/Cards/card_back.png");
 		// Pixel-art UI assets: use nearest filtering to keep them crisp when scaled
 		if (cardBackImage.isAllocated()) {
 			cardBackImage.getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
@@ -8959,14 +8941,8 @@ void ofApp::setup() {
 		// Load Parallax Depth Mask for Targeting Banner
 		ofImage maskImg;
 		std::vector<std::string> maskPaths = {
-			"UI/Cards/Art/TargetingTypeAreaMask.png",
-			"UI/Cards/Art/TargetingTypeAreaMask.PNG",
-			"UI/TargetingTypeAreaMask.png",
-			"UI/TargetingTypeAreaMask.PNG",
-			"UI/TargetingMask.png",
-			"UI/Cards/Art/TargetingMask.png",
-			"bin/data/UI/Cards/Art/TargetingTypeAreaMask.png",
-			"data/UI/Cards/Art/TargetingTypeAreaMask.png"
+			"UI/Cards/Masks/TargetingTypeAreaMask.png",
+			"UI/Cards/Masks/TargetingTypeAreaMask.PNG"
 		};
 		for (const auto & mp : maskPaths) {
 			if (ofFile(mp).exists() && maskImg.load(mp)) {
@@ -9255,11 +9231,11 @@ void ofApp::setup() {
 		// Fast boot: 3D models will load progressively in update() while on the Main Menu
 
 		// --- 3. BOARD & SKYBOX ---
-		ofLoadImage(wallTexture, "Board/wall.png");
+		ofLoadImage(wallTexture, "Board/Tiles/wall.png");
 		wallTexture.setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
 
 		// Dark variant used when there's a wall to the north within 2 tiles
-		ofLoadImage(wallDarkTexture, "Board/wallDark.png");
+		ofLoadImage(wallDarkTexture, "Board/Tiles/wallDark.png");
 		wallDarkTexture.setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
 
 		// Load Board Tile Textures (Tile1.png to Tile4.png) — randomized per-tile
@@ -9269,7 +9245,7 @@ void ofApp::setup() {
 		// Loop from 1 to 4 (Tile1.png .. Tile4.png)
 		for (int i = 1; i <= 4; i++) {
 			ofTexture tex;
-			string filename = "Board/Tile" + ofToString(i) + ".png";
+			string filename = "Board/Tiles/Tile" + ofToString(i) + ".png";
 
 			if (ofLoadImage(tex, filename)) {
 				// DO NOT generate mipmaps for 2D pixel art tiles; breaks older Linux Mesa drivers
@@ -9292,7 +9268,7 @@ void ofApp::setup() {
 		keyTexturesBronze.clear();
 		keyAnimSequence.clear();
 		{
-			std::vector<std::string> goldFiles = { "Board/keys_1_1.png", "Board/keys_1_2.png", "Board/keys_1_3.png", "Board/keys_1_4.png", "Board/keys_1_5.png" };
+			std::vector<std::string> goldFiles = { "Board/Keys/keys_1_1.png", "Board/Keys/keys_1_2.png", "Board/Keys/keys_1_3.png", "Board/Keys/keys_1_4.png", "Board/Keys/keys_1_5.png" };
 			for (const auto & f : goldFiles) {
 				ofTexture t;
 				if (ofLoadImage(t, f)) {
@@ -9305,7 +9281,7 @@ void ofApp::setup() {
 				}
 			}
 
-			std::vector<std::string> silverFiles = { "Board/keys_2_1.png", "Board/keys_2_2.png", "Board/keys_2_3.png", "Board/keys_2_4.png", "Board/keys_2_5.png" };
+			std::vector<std::string> silverFiles = { "Board/Keys/keys_2_1.png", "Board/Keys/keys_2_2.png", "Board/Keys/keys_2_3.png", "Board/Keys/keys_2_4.png", "Board/Keys/keys_2_5.png" };
 			for (const auto & f : silverFiles) {
 				ofTexture t;
 				if (ofLoadImage(t, f)) {
@@ -9316,7 +9292,7 @@ void ofApp::setup() {
 				}
 			}
 
-			std::vector<std::string> bronzeFiles = { "Board/keys_3_1.png", "Board/keys_3_2.png", "Board/keys_3_3.png", "Board/keys_3_4.png", "Board/keys_3_5.png" };
+			std::vector<std::string> bronzeFiles = { "Board/Keys/keys_3_1.png", "Board/Keys/keys_3_2.png", "Board/Keys/keys_3_3.png", "Board/Keys/keys_3_4.png", "Board/Keys/keys_3_5.png" };
 			for (const auto & f : bronzeFiles) {
 				ofTexture t;
 				if (ofLoadImage(t, f)) {
@@ -9684,9 +9660,8 @@ void ofApp::setup() {
 	} // <-- Close the first !headless asset loading block here!
 
 	// --- 9. LOAD CARD DATA ---
-	// Note: Path points to Config/ folder
 	// CRITICAL FIX: The card definitions must still be loaded in headless mode!
-	loadCardData("UI/cards.md");
+	loadCardData("UI/Cards/cards.md");
 	{
 		const char * wEnv = std::getenv("MAGEFIGHT_WORKER_ID");
 		uint32_t wHash = wEnv ? (uint32_t)(std::atoi(wEnv) * 2654435761u) : 0u;
@@ -9807,11 +9782,11 @@ void ofApp::setup() {
 	applySettings();
 
 	if (!headless) {
-		// Load PNG cursors from UI folder
-		glfwArrow = createGLFWCursorFromPNG("UI/pointer.png", 0, 0); // pointer.png, hotspot top-left
-		glfwHandPoint = createGLFWCursorFromPNG("UI/link.png", 0, 0); // link.png, hotspot top-left
-		glfwHandOpen = createGLFWCursorFromPNG("UI/grab_hover.png", 6, 6); // grab_hover.png, hotspot center (24x24)
-		glfwHandClosed = createGLFWCursorFromPNG("UI/grab.png", 6, 6); // grab.png, hotspot center (24x24)
+		// Load PNG cursors from UI/Cursors folder
+		glfwArrow = createGLFWCursorFromPNG("UI/Cursors/pointer.png", 0, 0); // pointer.png, hotspot top-left
+		glfwHandPoint = createGLFWCursorFromPNG("UI/Cursors/link.png", 0, 0); // link.png, hotspot top-left
+		glfwHandOpen = createGLFWCursorFromPNG("UI/Cursors/grab_hover.png", 6, 6); // grab_hover.png, hotspot center (24x24)
+		glfwHandClosed = createGLFWCursorFromPNG("UI/Cursors/grab.png", 6, 6); // grab.png, hotspot center (24x24)
 
 		// Set initial cursor
 		if (ofGetWindowPtr() && ofGetWindowPtr()->getWindowContext()) {
@@ -10212,9 +10187,13 @@ void ofApp::updateStateMachine() {
 				simulationFrame++;
 				if (g_isGameOver) break;
 			}
+		} else if (isReplayMode && !s_replayPlaying) {
+			// Replay paused: freeze simulationFrame and accumulator
+			simulationAccumulator = 0.0f;
 		} else {
-			// Visual mode: smooth delta-time interpolation
-			deltaTime = std::min(deltaTime, SIMULATION_TIMESTEP * 4.0f);
+			// Visual mode: smooth delta-time interpolation (supports 1x / 2x / 4x replay speed)
+			float speedMul = isReplayMode ? std::clamp(s_replaySpeed, 1.0f, 4.0f) : 1.0f;
+			deltaTime = std::min(deltaTime, SIMULATION_TIMESTEP * 4.0f) * speedMul;
 			simulationAccumulator += deltaTime;
 			while (simulationAccumulator >= SIMULATION_TIMESTEP) {
 				simulationTick();
@@ -10327,7 +10306,7 @@ void ofApp::update() {
 
 	// --- DELAYED CARD REBUILD (Fixes Settings Menu Lag) ---
 	if (g_cardsNeedTranslationRebuild && ofGetElapsedTimef() - g_languageChangedTime > 0.5f) {
-		loadCardData("UI/cards.md");
+		loadCardData("UI/Cards/cards.md");
 		g_cardsNeedTranslationRebuild = false;
 	}
 
@@ -10513,46 +10492,7 @@ void ofApp::update() {
 		return;
 	}
 
-	// --- FULL MATCH LOG SAVING ---
-	static bool matchLogSaved = false;
-	if (g_isGameOver && !matchLogSaved) {
-		matchLogSaved = true;
-
-		std::string matchLog = "=== MATCH SUMMARY ===\n";
-		matchLog += "Timestamp: " + ofGetTimestampString("%Y-%m-%d %H:%M:%S") + "\n";
-		matchLog += "End Reason: " + std::string(g_isDraw ? "Draw" : "Victory") + "\n";
-		matchLog += "Seed: " + std::to_string(currentMapSeed) + "\n";
-		matchLog += "Turns: " + std::to_string(globalTurnCounter) + "\n";
-		matchLog += "Winner ID: " + std::to_string(g_winnerID) + "\n\n";
-		matchLog += "--- PLAYERS ---\n";
-
-		int maxPlayers = !g_lobbyPlayers.empty() ? (int)g_lobbyPlayers.size() : 2;
-		for (int i = 0; i < maxPlayers; i++) {
-			matchLog += "Player " + std::to_string(i) + ": " + getPlayerNameByID(i) + "\n";
-		}
-
-		matchLog += "\n--- EVENT LOG ---\n";
-		for (const auto & line : s_fullMatchLog) {
-			matchLog += line + "\n";
-		}
-		matchLog += "\n--- STATS ---\n";
-		for (int i = 0; i < maxPlayers; i++) {
-			matchLog += "Player " + std::to_string(i) + " Stats:\n";
-			matchLog += "  Max Dmg/Turn: " + std::to_string(matchStats[i].maxDamageInOneTurn) + "\n";
-			matchLog += "  Cards Played: " + std::to_string(matchStats[i].cardsPlayed) + "\n";
-			matchLog += "  Minions Spawned: " + std::to_string(matchStats[i].minionsSpawned) + "\n";
-			matchLog += "  Total Healing: " + std::to_string(matchStats[i].totalHealing) + "\n";
-		}
-		matchLog += "=====================\n";
-
-		std::string filename = getSavesDirPath() + "/match_log_" + ofGetTimestampString("%Y%m%d_%H%M%S") + ".txt";
-		ofFile f(filename, ofFile::WriteOnly);
-		f << matchLog;
-		f.close();
-		ofLogNotice("MatchLog") << "Saved full match log to " << filename;
-	} else if (!g_isGameOver) {
-		matchLogSaved = false;
-	}
+	// Automatic per-match text log dumping disabled to keep bin/ clean
 
 	// --- MATCH PROGRESSION & XP AWARDING (ALL MATCHES) ---
 	if (g_isGameOver && !progressionAwardedThisMatch && currentState != STATE_DESYNC) {
@@ -14485,6 +14425,7 @@ struct ParsedReplayInfo {
 };
 static std::vector<ParsedReplayInfo> s_parsedReplays;
 static int s_selectedReplayIdx = 0;
+static bool s_replayForceRescan = true;
 static ofRectangle s_replayWatchBtn, s_replayDeleteBtn, s_replayBackBtn;
 
 void ofApp::drawSaveBrowser() {
@@ -14495,19 +14436,20 @@ void ofApp::drawSaveBrowser() {
 	int mx = ofGetMouseX();
 	int my = ofGetMouseY();
 
-	// Scan folder for replays
-	static float s_lastReplayScanTime = 0.0f;
-	if (ofGetElapsedTimef() - s_lastReplayScanTime > 2.0f) {
+	// Scan Replays folder immediately on entry or every 2 seconds
+	static float s_lastReplayScanTime = -10.0f;
+	if (s_replayForceRescan || ofGetElapsedTimef() - s_lastReplayScanTime > 2.0f) {
+		s_replayForceRescan = false;
 		s_lastReplayScanTime = ofGetElapsedTimef();
 		s_parsedReplays.clear();
 		try {
 			namespace fs = std::filesystem;
-			fs::path dir = getSavesDirPath();
+			fs::path dir = getReplaysDirPath();
 			if (fs::exists(dir)) {
 				for (const auto & entry : fs::directory_iterator(dir)) {
 					if (!entry.is_regular_file()) continue;
 					std::string name = entry.path().filename().string();
-					if (name.size() > 5 && name.substr(name.size() - 5) == ".json" && name.find("replay") != std::string::npos) {
+					if (name.size() > 5 && name.substr(name.size() - 5) == ".json") {
 						ParsedReplayInfo info;
 						info.path = entry.path().string();
 						info.filename = name;
@@ -14515,8 +14457,10 @@ void ofApp::drawSaveBrowser() {
 						auto ftime = fs::last_write_time(entry.path());
 						auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
 						std::time_t tt = std::chrono::system_clock::to_time_t(sctp);
-						char buf[32];
-						std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", std::localtime(&tt));
+						char buf[32] = "Unknown";
+						if (std::tm * tmPtr = std::localtime(&tt)) {
+							std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", tmPtr);
+						}
 						info.dateStr = buf;
 
 						try {
@@ -18395,7 +18339,7 @@ static void loadFireAnimation() {
 	if (s_fireAnimLoaded) return;
 	for (int i = 1; i <= 14; ++i) {
 		ofImage img;
-		if (img.load("Board/fire_column_medium_" + std::to_string(i) + ".png")) {
+		if (img.load("Board/VFX/fire_column_medium_" + std::to_string(i) + ".png")) {
 			img.getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
 			s_fireAnimFrames.push_back(img);
 		}
@@ -24266,7 +24210,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 			// 3. Save Replay Button
 			if (gameOverReplayBtn.inside(x, y) && !replaySavedThisMatch) {
-				saveReplay("last_match_replay.json");
+				saveReplay("replay_" + ofGetTimestampString("%Y%m%d_%H%M%S") + ".json");
 				replaySavedThisMatch = true;
 				return;
 			}
@@ -24322,11 +24266,29 @@ void ofApp::mousePressed(int x, int y, int button) {
 		if (dismissed) return;
 	}
 
-	// If watching a replay, block ALL gameplay inputs!
-	if (isReplayMode && currentState == STATE_GAMEPLAY) {
-		if (button == OF_MOUSE_BUTTON_LEFT || button == OF_MOUSE_BUTTON_RIGHT) {
-			if (button == OF_MOUSE_BUTTON_LEFT && replayProgressBarRect.inside(x, y)) {
-				float pct = (x - replayProgressBarRect.x) / replayProgressBarRect.width;
+	// If watching a replay, handle replay UI controls and block manual gameplay inputs!
+	if (isReplayMode && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL)) {
+		if (button == OF_MOUSE_BUTTON_LEFT) {
+			if (s_replayPlayPauseBtn.inside(x, y)) {
+				s_replayPlaying = !s_replayPlaying;
+				return;
+			}
+			if (s_replaySpeedBtn.inside(x, y)) {
+				if (s_replaySpeed == 1.0f)
+					s_replaySpeed = 2.0f;
+				else if (s_replaySpeed == 2.0f)
+					s_replaySpeed = 4.0f;
+				else
+					s_replaySpeed = 1.0f;
+				return;
+			}
+			if (s_replayExitBtn.inside(x, y)) {
+				cleanupGame();
+				currentState = STATE_MAIN_MENU;
+				return;
+			}
+			if (replayProgressBarRect.inside(x, y)) {
+				float pct = (x - replayProgressBarRect.x) / std::max(1.0f, replayProgressBarRect.width);
 				pct = std::clamp(pct, 0.0f, 1.0f);
 				uint32_t targetFrame = (uint32_t)(pct * replayMaxFrame);
 
@@ -24353,10 +24315,9 @@ void ofApp::mousePressed(int x, int y, int button) {
 				animatingPlayerIndex = -1;
 				return;
 			}
-			// Allow pausing to exit the replay
-			if (pauseMenuResumeButton.inside(x, y)) { /* fall through to pause menu */
-			} else if (!isChatOpen)
-				return;
+		}
+		if ((button == OF_MOUSE_BUTTON_LEFT || button == OF_MOUSE_BUTTON_RIGHT) && !isChatOpen) {
+			return;
 		}
 	}
 
@@ -24487,8 +24448,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 	// ==============================================================================
 	// MAIN MENU NAVIGATION SYSTEM
 	// ==============================================================================
-	if (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_SINGLEPLAYER_MENU || currentState == STATE_SETTINGS || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION) {
-
+	if (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_SINGLEPLAYER_MENU || currentState == STATE_SETTINGS || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION || currentState == STATE_SAVE_BROWSER) {
 		bool clickedUI = false;
 
 		if (button == OF_MOUSE_BUTTON_LEFT) {
@@ -24699,6 +24659,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 					clickedUI = true;
 					saveBrowserReturnState = STATE_MAIN_MENU;
 					g_saveBrowserIsReplayMode = true;
+					s_replayForceRescan = true;
 					currentState = STATE_SAVE_BROWSER;
 					return;
 				} else if (mainMenuQuitButton.inside(x, y)) {
@@ -24750,13 +24711,13 @@ void ofApp::mousePressed(int x, int y, int button) {
 				}
 				if (s_replayWatchBtn.inside(x, y) && s_selectedReplayIdx >= 0 && s_selectedReplayIdx < (int)s_parsedReplays.size()) {
 					loadReplay(s_parsedReplays[s_selectedReplayIdx].filename);
-					currentState = STATE_GAMEPLAY;
 					return;
 				}
 				if (s_replayDeleteBtn.inside(x, y) && s_selectedReplayIdx >= 0 && s_selectedReplayIdx < (int)s_parsedReplays.size()) {
 					ofFile::removeFile(s_parsedReplays[s_selectedReplayIdx].path, false);
 					s_parsedReplays.erase(s_parsedReplays.begin() + s_selectedReplayIdx);
 					s_selectedReplayIdx = std::clamp(s_selectedReplayIdx, 0, std::max(0, (int)s_parsedReplays.size() - 1));
+					s_replayForceRescan = true;
 					return;
 				}
 			} else if (currentState == STATE_MULTIPLAYER_MENU) {
@@ -26410,46 +26371,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 		return;
 	}
 
-	// Replay Browser: list of replays to watch
 	if (currentState == STATE_SAVE_BROWSER) {
-		if (button == OF_MOUSE_BUTTON_LEFT) {
-			// Back
-			if (saveBrowserBackButton.inside(x, y)) {
-				networkPending.saveBrowserConfirmVisible = false;
-				networkPending.saveBrowserPendingIndex = -1;
-				currentState = saveBrowserReturnState;
-				return;
-			}
-
-			// If confirmation visible, handle confirm/cancel
-			if (networkPending.saveBrowserConfirmVisible) {
-				if (saveBrowserConfirmCancelButton.inside(x, y)) {
-					networkPending.saveBrowserConfirmVisible = false;
-					networkPending.saveBrowserPendingIndex = -1;
-					return;
-				}
-				if (saveBrowserConfirmLoadButton.inside(x, y)) {
-					int i = networkPending.saveBrowserPendingIndex;
-					if (i >= 0 && i < (int)saveFilePaths.size()) {
-						namespace fs = std::filesystem;
-						loadReplay(fs::path(saveFilePaths[i]).filename().string());
-						currentState = STATE_GAMEPLAY;
-					}
-					networkPending.saveBrowserConfirmVisible = false;
-					networkPending.saveBrowserPendingIndex = -1;
-					return;
-				}
-				return;
-			}
-			// Files
-			for (int i = 0; i < (int)saveFileRects.size(); ++i) {
-				if (saveFileRects[i].inside(x, y)) {
-					networkPending.saveBrowserPendingIndex = i;
-					networkPending.saveBrowserConfirmVisible = true;
-					return;
-				}
-			}
-		}
 		return;
 	}
 
@@ -27445,26 +27367,28 @@ void ofApp::mouseDragged(int x, int y, int button) {
 		}
 	}
 
+	if (button != OF_MOUSE_BUTTON_LEFT) return;
+
 	// Block dragging a new card while a previous card is still resolving or queued
 	if (isPlayerAnimating || endTurnLocked || cardPlayState != CARD_PLAY_STATE_IDLE || isProcessingEffect || isEarthquakeActive || !commandQueue.empty()) {
-		ofLogNotice("CardDrag") << "mouseDragged: Early return - busy state";
+		return;
+	}
+
+	// Only enter card-drag logic if a card was actually pressed or selected, or a unit is selected for movement
+	if (draggedCardIndex == -1 && pressedCardIndex == -1 && selectedCardIndex == -1 && playerAction != PIECE_SELECTED) {
 		return;
 	}
 
 	const float dragThreshold = kHandDragStartThresholdPx;
 	if (mouseDownPos.distance(ofVec2f(x, y)) > dragThreshold) {
-		ofLogNotice("CardDrag") << "mouseDragged: Distance threshold passed, pressedCardIndex=" << pressedCardIndex << " hoveredCardIndex=" << hoveredCardIndex;
-
-		if (draggedCardIndex == -1 && (selectedCardIndex != -1 || hoveredCardIndex != -1 || pressedCardIndex != -1)) {
+		if (draggedCardIndex == -1 && (pressedCardIndex != -1 || selectedCardIndex != -1)) {
 			if (players.empty() || currentPlayerIndex < 0) return;
 			Player & currentPlayer = players[currentPlayerIndex];
 			int numCards = static_cast<int>(currentPlayer.hand.size());
 			float handBaseCardWidth = kCardPixelWidth * kHandCardVisualScale * getHandCardVisualBoost(ofGetHeight());
 			float baseCardHeight = kCardPixelHeight * kHandCardVisualScale * getHandCardVisualBoost(ofGetHeight());
 
-			// Priority: pressedCardIndex > selectedCardIndex > hoveredCardIndex
-			int sourceIndex = (pressedCardIndex != -1) ? pressedCardIndex : (selectedCardIndex != -1) ? selectedCardIndex
-																									  : hoveredCardIndex;
+			int sourceIndex = (pressedCardIndex != -1) ? pressedCardIndex : selectedCardIndex;
 			if (sourceIndex < 0 || sourceIndex >= numCards) return;
 			Card & card = currentPlayer.hand[sourceIndex];
 			ofVec2f dragStartPos = card.targetPos; // default in-hand position (no hover lift)
@@ -27632,7 +27556,7 @@ void ofApp::mouseReleased(int x, int y, int button) {
 	if (g_isGameOver && currentState != STATE_PAUSED && currentState != STATE_SETTINGS) {
 		if (button == OF_MOUSE_BUTTON_LEFT) {
 			if (gameOverReplayBtn.inside(x, y) && !replaySavedThisMatch) {
-				saveReplay("last_match_replay.json");
+				saveReplay("replay_" + ofGetTimestampString("%Y%m%d_%H%M%S") + ".json");
 				replaySavedThisMatch = true;
 				return;
 			}
@@ -28610,10 +28534,13 @@ void ofApp::keyReleased(int key) {
 		case STATE_SETTINGS:
 			// If they leave via ESC before the timer finishes, force the card rebuild now!
 			if (g_cardsNeedTranslationRebuild) {
-				loadCardData("UI/cards.md");
+				loadCardData("UI/Cards/cards.md");
 				g_cardsNeedTranslationRebuild = false;
 			}
 			currentState = stateBeforeSettings;
+			break;
+		case STATE_SAVE_BROWSER:
+			currentState = saveBrowserReturnState;
 			break;
 		default:
 			break;
@@ -47381,6 +47308,11 @@ void ofApp::cleanupGame() {
 	opponentAvatarReady = false;
 	g_isGameOver = false;
 	g_drawOfferPlayerID = -1;
+	isReplayMode = false;
+	s_replayPlaying = true;
+	s_replaySpeed = 1.0f;
+	replayPlaybackQueue.clear();
+	replayPlaybackIndex = 0;
 	waitingForReconnect = false;
 	playerAction = NONE;
 	g_playerDefenses.clear();
@@ -48260,35 +48192,26 @@ void ofApp::applyActiveCardSet(bool useBalanced) {
 void ofApp::loadCardData(const std::string & filePath) {
 	std::string mdPath = filePath;
 	if (!ofFile(mdPath).exists() || mdPath.find(".json") != std::string::npos) {
-		mdPath = "UI/cards.md";
+		mdPath = "UI/Cards/cards.md";
 	}
 
 	loadCardSetFromMarkdown(mdPath, baseCardSet);
-	if (ofFile("UI/cards_balanced.md").exists()) {
-		loadCardSetFromMarkdown("UI/cards_balanced.md", balancedCardSet);
+	if (ofFile("UI/Cards/cards_balanced.md").exists()) {
+		loadCardSetFromMarkdown("UI/Cards/cards_balanced.md", balancedCardSet);
 	}
 
 	applyActiveCardSet(g_modifierExperimentalBalancing);
 
 	if (!headless) {
-		const std::string textAtlasPath = "UI/card_text_generated.png";
 		const std::string cardTemplatePath = findCardTemplatePath();
 		if (rebuildCardSpriteSheetFromTemplate(cardTemplatePath, mdPath, baseCardSet.allCards, titleFont, cardEffectFont, cardSpriteSheet, g_cardTextSpriteSheet)) {
 			cardSpriteSheet.getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
 			cardSpriteSheet.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 			if (g_cardTextSpriteSheet.isAllocated()) {
-				g_cardTextSpriteSheet.getTexture().generateMipmap();
-				g_cardTextSpriteSheet.getTexture().setTextureMinMagFilter(GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR);
+				g_cardTextSpriteSheet.getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
 				g_cardTextSpriteSheet.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
-
-				ofPixels textPix;
-				g_cardTextSpriteSheet.getTexture().readToPixels(textPix);
-				ofSaveImage(textPix, textAtlasPath);
 			}
-
-			const std::string fullSheetPath = ofToDataPath("UI/card_full_render_sheet.png", true);
-			exportFullCardRenderSheet(allCards, cardSpriteSheet, titleFont, cardEffectFont, fullSheetPath);
-			ofLogNotice("Cards") << "Generated card atlases from " << cardTemplatePath << " + " << mdPath;
+			ofLogNotice("Cards") << "Loaded/generated card atlases from " << cardTemplatePath << " + " << mdPath;
 		} else {
 			ofLogWarning("Cards") << "Template text generation failed; keeping base template image " << cardTemplatePath;
 		}
@@ -51780,7 +51703,7 @@ void ofApp::processNetworkPackets() {
 			writeLockstepTrace(steamManager.isHost(), turnNumber, "*** DESYNC DETECTED! Local: " + std::to_string(localSum) + " vs Remote: " + std::to_string(remoteSum) + " ***");
 
 			std::string roleStr = steamManager.isHost() ? "host" : "client";
-			std::string dumpName = "latest_desync_dump_" + roleStr + ".txt";
+			std::string dumpName = getUserDataDirPath() + "/latest_desync_dump_" + roleStr + ".txt";
 			std::string traceName = "lockstep_trace_" + roleStr + ".log";
 
 			std::string dumpStr = buildSnapshotString();
@@ -51808,7 +51731,7 @@ void ofApp::processNetworkPackets() {
 				}
 				matchLog += "=====================\n";
 
-				std::string logFilename = getSavesDirPath() + "/match_log_DESYNC_" + ofGetTimestampString("%Y%m%d_%H%M%S") + ".txt";
+				std::string logFilename = getUserDataDirPath() + "/match_log_DESYNC_" + ofGetTimestampString("%Y%m%d_%H%M%S") + ".txt";
 				ofFile f(logFilename, ofFile::WriteOnly);
 				f << matchLog;
 				f.close();
@@ -52651,6 +52574,7 @@ void ofApp::thinkDeepLearningAI() {
 }
 
 void ofApp::updateAI() {
+	if (isReplayMode) return;
 	if (players.empty() || currentPlayerIndex < 0 || currentPlayerIndex >= (int)players.size()) return;
 	if (endTurnLocked || g_isGameOver || currentState == STATE_DESYNC) return;
 	if (currentState != STATE_GAMEPLAY && currentState != STATE_DRAFTING) return;
@@ -58250,6 +58174,11 @@ void ofApp::saveReplay(const std::string & filename) {
 	j["seed"] = currentMapSeed;
 	j["player0"] = player0SteamName;
 	j["player1"] = player1SteamName;
+	j["winner"] = g_isDraw ? "Draw" : (g_winnerID >= 0 ? getPlayerNameByID(g_winnerID) : "Completed");
+	j["modFoW"] = g_modifierFogOfWar;
+	j["modCustomHP"] = g_modifierCustomMaxHP;
+	j["customHP"] = g_customStartingMaxHP;
+	j["modExpBal"] = g_modifierExperimentalBalancing;
 
 	ofJson cmds = ofJson::array();
 	for (const auto & rc : matchReplayLog) {
@@ -58272,34 +58201,44 @@ void ofApp::saveReplay(const std::string & filename) {
 	}
 	j["commands"] = cmds;
 
-	std::string path = getSavesDirPath() + "/" + filename;
+	std::string path = getReplaysDirPath() + "/" + filename;
 	ofSaveJson(path, j);
+	s_replayForceRescan = true;
 	ofLogNotice("Replay") << "Saved replay to " << path;
 }
 
 void ofApp::loadReplay(const std::string & filename) {
-	std::string path = getSavesDirPath() + "/" + filename;
+	std::string path = getReplaysDirPath() + "/" + filename;
 	ofJson j = ofLoadJson(path);
 	if (j.empty()) {
 		ofLogError("Replay") << "Failed to load replay: " << path;
 		return;
 	}
 
+	cleanupGame();
 	isReplayMode = true;
+	s_replayPlaying = true;
+	s_replaySpeed = 1.0f;
 	isMultiplayer = false; // Replays play back entirely offline
+	isVsAI = false;
+	isAIvsAI = false;
 
-	currentMapSeed = j.value("seed", 0);
+	currentMapSeed = j.value("seed", 0u);
 	player0SteamName = j.value("player0", "Player 1");
 	player1SteamName = j.value("player1", "Player 2");
+	g_modifierFogOfWar = j.value("modFoW", false);
+	g_modifierCustomMaxHP = j.value("modCustomHP", false);
+	g_customStartingMaxHP = j.value("customHP", 15);
+	g_modifierExperimentalBalancing = j.value("modExpBal", false);
 
 	replayPlaybackQueue.clear();
 	for (const auto & cj : j["commands"]) {
 		ReplayCommand rc;
-		rc.frame = cj.value("frame", 0);
-		rc.cmd.commandId = cj.value("cmdId", 0);
-		rc.cmd.turnNumber = cj.value("turn", 0);
+		rc.frame = cj.value("frame", 0u);
+		rc.cmd.commandId = cj.value("cmdId", 0u);
+		rc.cmd.turnNumber = cj.value("turn", 0u);
 		rc.cmd.commandType = cj.value("type", 0);
-		rc.cmd.playerID = cj.value("player", 0);
+		rc.cmd.playerID = cj.value("player", 0u);
 		rc.cmd.params[0] = cj.value("p0", 0);
 		rc.cmd.params[1] = cj.value("p1", 0);
 		rc.cmd.params[2] = cj.value("p2", 0);
@@ -58317,12 +58256,12 @@ void ofApp::loadReplay(const std::string & filename) {
 	}
 
 	replayPlaybackIndex = 0;
-	setupGame(); // Start the game with the forced seed
+	setupGame(); // Start the game cleanly in STATE_INITIATIVE_ROLL with the forced seed
 	addGameLog("Replay loaded! Watching...");
 }
 void ofApp::loadH2HStats() {
 	h2hStatsMap.clear();
-	std::string path = getSavesDirPath() + "/h2h_stats.json";
+	std::string path = getUserDataDirPath() + "/h2h_stats.json";
 	if (!ofFile(path).exists()) return;
 
 	try {
@@ -58351,7 +58290,7 @@ void ofApp::saveH2HStats() {
 		val["draws"] = rec.draws;
 		j[idKey] = val;
 	}
-	std::string path = getSavesDirPath() + "/h2h_stats.json";
+	std::string path = getUserDataDirPath() + "/h2h_stats.json";
 	try {
 		ofSaveJson(path, j);
 		ofLogNotice("H2H") << "Saved H2H stats to " << path;
