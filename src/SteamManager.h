@@ -109,8 +109,10 @@ public:
 
 	int getLocalXP();
 	int getLocalLevel();
-	int getXPRequiredForLevel(int level);
+	int getUserLevel(uint64_t steamID64);
+	void requestUserStats(uint64_t steamID64);
 	XPGainResult addXP(int amount);
+	int getXPRequiredForLevel(int level);
 
 private:
 	int m_cachedXP = -1;

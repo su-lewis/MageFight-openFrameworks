@@ -840,11 +840,29 @@ void SteamManager::saveLocalProgressionBackup(int xp, int level) {
 	} catch (...) { }
 }
 
+static std::unordered_map<uint64_t, int> s_userLevelCache;
+
+void SteamManager::requestUserStats(uint64_t steamID64) {
+	if (!m_bInitialized || !SteamUserStats() || steamID64 == 0) return;
+	SteamAPI_ISteamUserStats_RequestUserStats((intptr_t)SteamUserStats(), steamID64);
+}
+
+int SteamManager::getUserLevel(uint64_t steamID64) {
+	if (steamID64 == 0 || steamID64 == m_LocalID.ConvertToUint64()) {
+		return getLocalLevel();
+	}
+	auto it = s_userLevelCache.find(steamID64);
+	if (it != s_userLevelCache.end()) return it->second;
+	requestUserStats(steamID64);
+	return 1;
+}
+
 int SteamManager::getLocalXP() {
-	if (m_bInitialized && m_bStatsLoaded && SteamUserStats()) {
+	if (m_bInitialized && SteamUserStats()) {
 		int32_t xpVal = 0;
 		if (SteamAPI_ISteamUserStats_GetStatInt32((intptr_t)SteamUserStats(), "player_xp", &xpVal)) {
 			m_cachedXP = (int)xpVal;
+			saveLocalProgressionBackup(m_cachedXP, m_cachedLevel);
 			return m_cachedXP;
 		}
 	}
@@ -853,10 +871,11 @@ int SteamManager::getLocalXP() {
 }
 
 int SteamManager::getLocalLevel() {
-	if (m_bInitialized && m_bStatsLoaded && SteamUserStats()) {
+	if (m_bInitialized && SteamUserStats()) {
 		int32_t lvlVal = 1;
 		if (SteamAPI_ISteamUserStats_GetStatInt32((intptr_t)SteamUserStats(), "player_level", &lvlVal)) {
 			m_cachedLevel = std::max(1, (int)lvlVal);
+			saveLocalProgressionBackup(m_cachedXP, m_cachedLevel);
 			return m_cachedLevel;
 		}
 	}

@@ -1781,7 +1781,230 @@ static ofRectangle s_soloModExpBalBtn;
 static ofRectangle s_soloStartBtn;
 static std::vector<ofRectangle> s_soloLobbyPlayerRows;
 
+// --- MAP SELECTION FOR LOBBIES ---
+static int s_soloMapIndex = 0;
+static int s_onlineMapIndex = 0;
+static std::vector<std::string> s_availableMaps = { "Default" };
+static ofRectangle s_soloMapBtn;
+static ofRectangle s_soloMapLeftBtn;
+static ofRectangle s_soloMapRightBtn;
+static ofRectangle s_onlineMapBtn;
+static ofRectangle s_onlineMapLeftBtn;
+static ofRectangle s_onlineMapRightBtn;
+
+// --- REMATCH & GAME OVER BUTTONS ---
 static bool g_isDraw = false;
+static bool s_localRematchOffered = false;
+static bool s_remoteRematchOffered = false;
+static ofRectangle gameOverRematchBtn;
+static ofRectangle gameOverReturnLobbyBtn;
+
+// --- MAIN MENU NAVIGATION BUTTONS ---
+static ofRectangle s_mainMenuMapEditorBtn;
+static ofRectangle s_mainMenuCustomisationBtn;
+static ofRectangle s_mainMenuReplaysBtn;
+
+// --- REPLAY PLAYBACK CONTROLS ---
+static bool s_replayPlaying = true;
+static float s_replaySpeed = 1.0f; // 1x, 2x, 4x
+static ofRectangle s_replayPlayPauseBtn;
+static ofRectangle s_replaySpeedBtn;
+static ofRectangle s_replayExitBtn;
+
+// --- MAP EDITOR STATE & SHARED DATA ---
+static bool s_inMapEditor = false;
+static bool s_inMapEditorBook = false;
+
+enum MapEditorTool {
+	TOOL_WALL = 0,
+	TOOL_MAGIC_WALL = 1,
+	TOOL_TILE = 2,
+	TOOL_VOID = 3,
+	TOOL_SPAWN_P1 = 4,
+	TOOL_SPAWN_P2 = 5,
+	TOOL_SPAWN_P3 = 6,
+	TOOL_SPAWN_P4 = 7,
+	TOOL_KEY_C1 = 8,
+	TOOL_KEY_C2 = 9,
+	TOOL_KEY_C3 = 10
+};
+static MapEditorTool s_mapEditorTool = TOOL_WALL;
+static std::string s_mapEditorName = "Custom_Arena";
+static bool s_mapEditorTypingName = false;
+static std::string s_mapEditorErrorMsg = "";
+static float s_mapEditorErrorTime = 0.0f;
+
+struct MapEditorTile {
+	bool isVoid = false;
+	bool hasWall = false;
+	bool isMagicWall = false;
+	int spawnPlayer = -1; // 0..3
+	int keySet = 0; // 1=Gold, 2=Silver, 3=Bronze
+};
+static MapEditorTile s_mapGrid[BOARD_WIDTH][BOARD_HEIGHT];
+static bool s_mapGridInitialized = false;
+
+struct SavedArenaMeta {
+	std::string name;
+	std::string path;
+	std::string compactEncoding;
+	int width = BOARD_WIDTH;
+	int height = BOARD_HEIGHT;
+	int pSpawns[4] = { 0, 0, 0, 0 };
+	int keyCounts[3] = { 0, 0, 0 };
+};
+static std::vector<SavedArenaMeta> s_savedArenas;
+static int s_selectedArenaBookIdx = 0;
+static ofRectangle s_arenaBookNewBtn;
+static ofRectangle s_arenaBookOpenBtn;
+static ofRectangle s_arenaBookDeleteBtn;
+static ofRectangle s_arenaBookBackBtn;
+static std::vector<ofRectangle> s_arenaBookListRows;
+
+static ofRectangle s_mapToolBtns[11];
+static ofRectangle s_mapNameInputRect;
+static ofRectangle s_mapSaveBtn;
+static ofRectangle s_mapClearBtn;
+static ofRectangle s_mapExitBtn;
+
+static std::string s_activeCustomMapEncoding = "";
+
+static std::string encodeMapGridToCompactString(const MapEditorTile grid[BOARD_WIDTH][BOARD_HEIGHT]) {
+	std::string s = "";
+	s.reserve(BOARD_WIDTH * BOARD_HEIGHT);
+	for (int y = 0; y < BOARD_HEIGHT; ++y) {
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			const auto & c = grid[x][y];
+			if (c.spawnPlayer == 0)
+				s += 'A';
+			else if (c.spawnPlayer == 1)
+				s += 'B';
+			else if (c.spawnPlayer == 2)
+				s += 'C';
+			else if (c.spawnPlayer == 3)
+				s += 'D';
+			else if (c.keySet == 1)
+				s += '1';
+			else if (c.keySet == 2)
+				s += '2';
+			else if (c.keySet == 3)
+				s += '3';
+			else if (c.isVoid)
+				s += '.';
+			else if (c.isMagicWall)
+				s += 'M';
+			else if (c.hasWall)
+				s += 'W';
+			else
+				s += '_';
+		}
+	}
+	return s;
+}
+
+static void decodeCompactStringToMapGrid(const std::string & s, MapEditorTile grid[BOARD_WIDTH][BOARD_HEIGHT]) {
+	int idx = 0;
+	for (int y = 0; y < BOARD_HEIGHT; ++y) {
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			grid[x][y] = MapEditorTile();
+			if (idx < (int)s.size()) {
+				char ch = s[idx++];
+				if (ch == 'A')
+					grid[x][y].spawnPlayer = 0;
+				else if (ch == 'B')
+					grid[x][y].spawnPlayer = 1;
+				else if (ch == 'C')
+					grid[x][y].spawnPlayer = 2;
+				else if (ch == 'D')
+					grid[x][y].spawnPlayer = 3;
+				else if (ch == '1')
+					grid[x][y].keySet = 1;
+				else if (ch == '2')
+					grid[x][y].keySet = 2;
+				else if (ch == '3')
+					grid[x][y].keySet = 3;
+				else if (ch == '.')
+					grid[x][y].isVoid = true;
+				else if (ch == 'M') {
+					grid[x][y].hasWall = true;
+					grid[x][y].isMagicWall = true;
+				} else if (ch == 'W')
+					grid[x][y].hasWall = true;
+			}
+		}
+	}
+}
+
+static void refreshSavedArenasFromDisk() {
+	s_savedArenas.clear();
+	std::string dir = ofToDataPath("Config/Maps", true);
+	ofDirectory d(dir);
+	if (!d.exists()) d.create(true);
+	d.allowExt("json");
+	d.listDir();
+
+	for (size_t i = 0; i < d.size(); ++i) {
+		std::string path = d.getPath(i);
+		try {
+			ofJson j = ofLoadJson(path);
+			SavedArenaMeta meta;
+			meta.name = j.value("name", d.getName(i));
+			meta.path = path;
+			meta.compactEncoding = j.value("compact", "");
+
+			if (meta.compactEncoding.size() >= BOARD_WIDTH * BOARD_HEIGHT) {
+				MapEditorTile tempGrid[BOARD_WIDTH][BOARD_HEIGHT];
+				decodeCompactStringToMapGrid(meta.compactEncoding, tempGrid);
+				for (int y = 0; y < BOARD_HEIGHT; ++y) {
+					for (int x = 0; x < BOARD_WIDTH; ++x) {
+						if (tempGrid[x][y].spawnPlayer >= 0 && tempGrid[x][y].spawnPlayer < 4) {
+							meta.pSpawns[tempGrid[x][y].spawnPlayer]++;
+						}
+						if (tempGrid[x][y].keySet >= 1 && tempGrid[x][y].keySet <= 3) {
+							meta.keyCounts[tempGrid[x][y].keySet - 1]++;
+						}
+					}
+				}
+			}
+			s_savedArenas.push_back(meta);
+		} catch (...) { }
+	}
+
+	// Update available map names for solo and online lobbies
+	std::vector<std::string> updatedMaps = { "Default" };
+	for (const auto & a : s_savedArenas) {
+		if (a.name != "Default") updatedMaps.push_back(a.name);
+	}
+	s_availableMaps = updatedMaps;
+}
+
+static void initMapEditorGrid() {
+	if (s_mapGridInitialized) return;
+	for (int x = 0; x < BOARD_WIDTH; ++x) {
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
+			s_mapGrid[x][y] = MapEditorTile();
+		}
+	}
+	int defaultWalls[BOARD_WIDTH][BOARD_HEIGHT] = {
+		{ 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 1, 0, 0, 0, 0 }, { 0, 1, 1, 0, 1, 0, 1, 1, 0 },
+		{ 0, 1, 0, 0, 1, 0, 0, 1, 0 }, { 0, 1, 0, 0, 0, 0, 0, 1, 0 }, { 0, 0, 0, 0, 1, 0, 0, 0, 0 },
+		{ 0, 0, 0, 1, 0, 1, 0, 0, 0 }, { 0, 0, 0, 0, 1, 0, 0, 0, 0 }, { 0, 1, 0, 0, 0, 0, 0, 1, 0 },
+		{ 0, 1, 0, 0, 1, 0, 0, 1, 0 }, { 0, 1, 1, 0, 1, 0, 1, 1, 0 }, { 0, 0, 0, 0, 1, 0, 0, 0, 0 },
+		{ 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+	};
+	for (int x = 0; x < BOARD_WIDTH; ++x) {
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
+			s_mapGrid[x][y].hasWall = (defaultWalls[x][y] == 1);
+		}
+	}
+	s_mapGrid[0][BOARD_HEIGHT - 1].spawnPlayer = 0;
+	s_mapGrid[BOARD_WIDTH - 1][0].spawnPlayer = 1;
+	s_mapGrid[0][0].spawnPlayer = 2;
+	s_mapGrid[BOARD_WIDTH - 1][BOARD_HEIGHT - 1].spawnPlayer = 3;
+	s_mapGrid[6][4].keySet = 1;
+	s_mapGridInitialized = true;
+	refreshSavedArenasFromDisk();
+}
 
 static void reindexSoloLobbyPlayers() {
 	int humanNum = 1;
@@ -1836,6 +2059,25 @@ struct LobbyUpdatePacket {
 
 void broadcastLobbyState(SteamManager & steamManager) {
 	if (!steamManager.isHost()) return;
+
+	// Broadcast active map selection to peers via Chat packet
+	if (!s_availableMaps.empty() && s_onlineMapIndex < (int)s_availableMaps.size()) {
+		std::string curMapName = s_availableMaps[s_onlineMapIndex];
+		std::string mapEncoding = "";
+		for (const auto & a : s_savedArenas) {
+			if (a.name == curMapName) {
+				mapEncoding = a.compactEncoding;
+				break;
+			}
+		}
+		ChatMessagePacket mapPkt = {};
+		mapPkt.type = PKT_CHAT_MESSAGE;
+		mapPkt.playerID = 0;
+		std::string payload = "\aMAP_DATA:" + curMapName + ":" + mapEncoding;
+		strncpy(mapPkt.message, payload.c_str(), sizeof(mapPkt.message) - 1);
+		steamManager.sendPacket(&mapPkt, sizeof(mapPkt));
+	}
+
 	LobbyUpdatePacket lup = {};
 	lup.header.type = PKT_LOBBY_UPDATE;
 	lup.header.playerID = 0;
@@ -10033,7 +10275,7 @@ void ofApp::update() {
 	}
 
 	// --- SPELLBOOK PAGE TURN & ANIMATION UPDATE ---
-	if (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_SINGLEPLAYER_MENU || currentState == STATE_SETTINGS || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION) {
+	if (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_SINGLEPLAYER_MENU || currentState == STATE_SETTINGS || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION || currentState == STATE_SAVE_BROWSER) {
 		float dt = std::min((float)ofGetLastFrameTime(), 0.1f);
 
 		if (s_bookState == BOOK_CLOSED) {
@@ -11184,6 +11426,163 @@ void ofApp::draw() {
 	g_isSecondPass = false;
 
 	// =========================================================================
+	// MAP EDITOR RENDERER
+	// =========================================================================
+	if (s_inMapEditor) {
+		initMapEditorGrid();
+		ofBackground(24, 26, 32);
+
+		float uiScale = std::clamp(settingsUIScale * std::min((float)ofGetWidth() / 1920.0f, (float)ofGetHeight() / 1080.0f), 0.65f, 1.4f);
+		int mx = ofGetMouseX();
+		int my = ofGetMouseY();
+
+		// Top Toolbar Panel
+		float topH = 64.0f * uiScale;
+		ofSetColor(18, 19, 24, 250);
+		ofDrawRectangle(0, 0, ofGetWidth(), topH);
+		ofSetColor(60, 65, 80);
+		ofSetLineWidth(2.0f);
+		ofDrawLine(0, topH, ofGetWidth(), topH);
+
+		drawPixelTextBaseline(titleFont, "MAP EDITOR", 20 * uiScale, 42 * uiScale, 0.95f * uiScale, ofColor::gold);
+
+		// Map Name Input Field
+		float nameX = 220.0f * uiScale;
+		float nameW = 200.0f * uiScale;
+		s_mapNameInputRect.set(nameX, 14 * uiScale, nameW, 36 * uiScale);
+		ofSetColor(s_mapEditorTypingName ? ofColor(45, 50, 65) : ofColor(30, 32, 40));
+		ofDrawRectRounded(s_mapNameInputRect, 5.0f);
+		ofNoFill();
+		ofSetColor(s_mapEditorTypingName ? ofColor::gold : ofColor(90, 95, 110));
+		ofDrawRectRounded(s_mapNameInputRect, 5.0f);
+		ofFill();
+		std::string nameDisplay = s_mapEditorName + (s_mapEditorTypingName ? "_" : "");
+		drawPixelTextCentered(uiFont, nameDisplay, s_mapNameInputRect.getCenter().x, s_mapNameInputRect.getCenter().y, 0.9f * uiScale, ofColor::white);
+
+		// Save, Clear, Exit Buttons
+		float btnW = 96.0f * uiScale;
+		s_mapSaveBtn.set(nameX + nameW + 12 * uiScale, 14 * uiScale, btnW, 36 * uiScale);
+		s_mapClearBtn.set(s_mapSaveBtn.getRight() + 10 * uiScale, 14 * uiScale, btnW, 36 * uiScale);
+		s_mapExitBtn.set(ofGetWidth() - btnW - 20 * uiScale, 14 * uiScale, btnW, 36 * uiScale);
+
+		auto drawToolBtn = [&](ofRectangle & r, const std::string & label, ofColor col) {
+			bool hov = r.inside(mx, my);
+			ofSetColor(hov ? col.getLerped(ofColor::white, 0.25f) : col);
+			ofDrawRectRounded(r, 5.0f);
+			drawPixelTextCentered(uiFont, label, r.getCenter().x, r.getCenter().y, 0.9f * uiScale, ofColor::white);
+		};
+		drawToolBtn(s_mapSaveBtn, "Save", ofColor(35, 125, 45));
+		drawToolBtn(s_mapClearBtn, "Clear", ofColor(120, 80, 30));
+		drawToolBtn(s_mapExitBtn, "Exit", ofColor(135, 40, 40));
+
+		// Validation Error Message Toast
+		if (!s_mapEditorErrorMsg.empty() && (ofGetElapsedTimef() - s_mapEditorErrorTime < 4.0f)) {
+			float errW = uiFont.getStringBoundingBox(s_mapEditorErrorMsg, 0, 0).width + 30 * uiScale;
+			float errH = 34 * uiScale;
+			ofRectangle errRect(ofGetWidth() * 0.5f - errW * 0.5f, topH + 12 * uiScale, errW, errH);
+			ofSetColor(140, 25, 25, 235);
+			ofDrawRectRounded(errRect, 5.0f);
+			drawPixelTextCentered(uiFont, s_mapEditorErrorMsg, errRect.getCenter().x, errRect.getCenter().y, 0.9f * uiScale, ofColor::white);
+		}
+
+		// Palette Tool Strip (Left side)
+		float palX = 20.0f * uiScale;
+		float palY = topH + 20.0f * uiScale;
+		float palW = 160.0f * uiScale;
+		float toolH = 34.0f * uiScale;
+		float toolGap = 8.0f * uiScale;
+
+		struct ToolDef {
+			MapEditorTool tool;
+			std::string label;
+			ofColor col;
+		};
+		ToolDef tools[] = {
+			{ TOOL_WALL, "Wall", ofColor(100, 105, 115) },
+			{ TOOL_MAGIC_WALL, "Magic Wall", ofColor(140, 60, 200) },
+			{ TOOL_TILE, "Empty Tile", ofColor(70, 75, 85) },
+			{ TOOL_VOID, "Void (Cut)", ofColor(40, 40, 45) },
+			{ TOOL_SPAWN_P1, "Spawn P1", ofColor(240, 65, 65) },
+			{ TOOL_SPAWN_P2, "Spawn P2", ofColor(50, 220, 90) },
+			{ TOOL_SPAWN_P3, "Spawn P3", ofColor(55, 160, 255) },
+			{ TOOL_SPAWN_P4, "Spawn P4", ofColor(255, 215, 35) },
+			{ TOOL_KEY_C1, "Key C1", ofColor(205, 127, 50) },
+			{ TOOL_KEY_C2, "Key C2", ofColor(192, 192, 192) },
+			{ TOOL_KEY_C3, "Key C3", ofColor(255, 215, 0) }
+		};
+
+		drawPixelTextBaseline(uiFont, "PALETTE", palX + 4, palY + 14 * uiScale, 0.9f * uiScale, ofColor(140, 145, 160));
+		palY += 24 * uiScale;
+
+		for (int i = 0; i < 11; ++i) {
+			s_mapToolBtns[i].set(palX, palY + i * (toolH + toolGap), palW, toolH);
+			bool active = (s_mapEditorTool == tools[i].tool);
+			ofSetColor(active ? ofColor(60, 65, 80) : ofColor(28, 30, 38));
+			ofDrawRectRounded(s_mapToolBtns[i], 4.0f);
+			ofNoFill();
+			ofSetLineWidth(active ? 2.5f : 1.0f);
+			ofSetColor(active ? tools[i].col : ofColor(70, 75, 85));
+			ofDrawRectRounded(s_mapToolBtns[i], 4.0f);
+			ofFill();
+
+			ofSetColor(tools[i].col);
+			ofDrawCircle(s_mapToolBtns[i].x + 16 * uiScale, s_mapToolBtns[i].getCenter().y, 6 * uiScale);
+			drawPixelTextBaseline(uiFont, tools[i].label, s_mapToolBtns[i].x + 30 * uiScale, s_mapToolBtns[i].getCenter().y + 6 * uiScale, 0.85f * uiScale, ofColor::white);
+		}
+
+		// Centered Grid Canvas
+		float gridAreaX = palX + palW + 30.0f * uiScale;
+		float gridAreaY = topH + 20.0f * uiScale;
+		float gridAvailW = ofGetWidth() - gridAreaX - 30.0f * uiScale;
+		float gridAvailH = ofGetHeight() - gridAreaY - 30.0f * uiScale;
+
+		float tileSize = std::min(gridAvailW / (float)BOARD_WIDTH, gridAvailH / (float)BOARD_HEIGHT);
+		float gridDrawX = gridAreaX + (gridAvailW - tileSize * BOARD_WIDTH) * 0.5f;
+		float gridDrawY = gridAreaY + (gridAvailH - tileSize * BOARD_HEIGHT) * 0.5f;
+
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			for (int y = 0; y < BOARD_HEIGHT; ++y) {
+				float tx = gridDrawX + x * tileSize;
+				float ty = gridDrawY + y * tileSize;
+				ofRectangle tRect(tx, ty, tileSize - 1.0f, tileSize - 1.0f);
+
+				const auto & cell = s_mapGrid[x][y];
+				if (cell.isVoid) {
+					ofSetColor(12, 13, 16, 200);
+					ofDrawRectangle(tRect);
+				} else if (cell.hasWall) {
+					ofSetColor(cell.isMagicWall ? ofColor(135, 55, 195) : ofColor(85, 90, 100));
+					ofDrawRectangle(tRect);
+				} else {
+					ofSetColor(40, 44, 55);
+					ofDrawRectangle(tRect);
+				}
+
+				if (cell.spawnPlayer >= 0) {
+					ofSetColor(getPaletteColor(cell.spawnPlayer));
+					ofDrawCircle(tRect.getCenter().x, tRect.getCenter().y, tileSize * 0.28f);
+					std::string pStr = "P" + std::to_string(cell.spawnPlayer + 1);
+					drawPixelTextCentered(uiFont, pStr, tRect.getCenter().x, tRect.getCenter().y, 0.85f * uiScale, ofColor::black);
+				} else if (cell.keySet > 0) {
+					ofColor kCol = (cell.keySet == 1 ? ofColor::gold : (cell.keySet == 2 ? ofColor(192, 192, 192) : ofColor(205, 127, 50)));
+					ofSetColor(kCol);
+					ofDrawCircle(tRect.getCenter().x, tRect.getCenter().y, tileSize * 0.22f);
+				}
+
+				if (tRect.inside(mx, my)) {
+					ofNoFill();
+					ofSetLineWidth(2.0f);
+					ofSetColor(255, 255, 255, 180);
+					ofDrawRectangle(tRect);
+					ofFill();
+				}
+			}
+		}
+
+		return;
+	}
+
+	// =========================================================================
 	// RENDER PIPELINE LAMBDA
 	// =========================================================================
 	auto drawEverything = [&]() {
@@ -11196,7 +11595,6 @@ void ofApp::draw() {
 		case STATE_INITIATIVE_ROLL:
 		case STATE_DRAFTING:
 		case STATE_PAUSED:
-		case STATE_SAVE_BROWSER:
 			if (isMultiplayer && currentState == STATE_INITIATIVE_ROLL) {
 				static bool s_loggedDrawGame = false;
 				if (!s_loggedDrawGame) {
@@ -11217,7 +11615,11 @@ void ofApp::draw() {
 			}
 			if ((currentState == STATE_DRAFTING || (currentState == STATE_PAUSED && pausedFromState == STATE_DRAFTING)) && !draftOptions.empty()) drawDraftScreen();
 			if (currentState == STATE_PAUSED) drawPause = true;
-			if (currentState == STATE_SAVE_BROWSER) drawSaveBrowser();
+			break;
+
+		case STATE_SAVE_BROWSER:
+			draw2DMenuBackground();
+			drawSaveBrowser();
 			break;
 
 		case STATE_SETTINGS:
@@ -12334,71 +12736,162 @@ void ofApp::draw() {
 					curY += 80 * uiScaleL; // Space rows out to fill the 500px height nicely
 				}
 
-				// Action Buttons
-				float btnW = 240.0f * uiScaleL;
-				float btnH = 64.0f * uiScaleL;
-				float btnY = panel.getBottom() + 40.0f * uiScaleL;
+				// 4 Action Buttons: Rematch, Return to Lobby, Save Replay, Quit to Menu
+				float btnGap = 14.0f * uiScaleL;
+				float btnW = (panelW - (3.0f * btnGap)) / 4.0f;
+				float btnH = 58.0f * uiScaleL;
+				float btnY = panel.getBottom() + 32.0f * uiScaleL;
 
-				gameOverReturnBtn.set(cx - btnW - 15.0f * uiScaleL, btnY, btnW, btnH);
-				gameOverReplayBtn.set(cx + 15.0f * uiScaleL, btnY, btnW, btnH);
+				gameOverRematchBtn.set(panel.x, btnY, btnW, btnH);
+				gameOverReturnLobbyBtn.set(panel.x + (btnW + btnGap), btnY, btnW, btnH);
+				gameOverReplayBtn.set(panel.x + (btnW + btnGap) * 2.0f, btnY, btnW, btnH);
+				gameOverReturnBtn.set(panel.x + (btnW + btnGap) * 3.0f, btnY, btnW, btnH);
 
-				if (gameOverReturnBtn.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "go_menu";
-				ofSetColor(gameOverReturnBtn.inside(ofGetMouseX(), ofGetMouseY()) ? ofColor(70, 70, 90) : ofColor(40, 40, 50));
-				ofDrawRectRounded(gameOverReturnBtn, 12.0f * uiScaleL);
-				ofNoFill();
-				ofSetLineWidth(2.0f * uiScaleL);
-				ofSetColor(100, 100, 120);
-				ofDrawRectRounded(gameOverReturnBtn, 12.0f * uiScaleL);
-				ofFill();
-				drawPixelTextCentered(uiFont, _L("UI_PAUSE_QUIT", "Quit to Menu"), gameOverReturnBtn.getCenter().x, gameOverReturnBtn.getCenter().y, 1.0f * uiScaleL, ofColor::white);
+				// 1. Rematch Button (Turns green with a question mark when offered)
+				bool hovRematch = gameOverRematchBtn.inside(ofGetMouseX(), ofGetMouseY());
+				if (hovRematch) g_hoveredButtonId = "go_rematch";
 
-				if (gameOverReplayBtn.inside(ofGetMouseX(), ofGetMouseY()) && !replaySavedThisMatch) g_hoveredButtonId = "go_replay";
-				if (replaySavedThisMatch) {
-					ofSetColor(ofColor(40, 90, 40));
-					ofDrawRectRounded(gameOverReplayBtn, 12.0f * uiScaleL);
+				if (s_localRematchOffered) {
+					ofSetColor(35, 140, 45); // Solid green
+					ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
 					ofNoFill();
-					ofSetLineWidth(2.0f * uiScaleL);
-					ofSetColor(80, 150, 80);
-					ofDrawRectRounded(gameOverReplayBtn, 12.0f * uiScaleL);
+					ofSetLineWidth(2.5f * uiScaleL);
+					ofSetColor(120, 255, 140);
+					ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
 					ofFill();
-					drawPixelTextCentered(uiFont, _L("UI_REPLAY_SAVED", "Replay Saved!"), gameOverReplayBtn.getCenter().x, gameOverReplayBtn.getCenter().y, 1.0f * uiScaleL, ofColor(150, 255, 150));
+					drawPixelTextCentered(uiFont, "Rematch?", gameOverRematchBtn.getCenter().x, gameOverRematchBtn.getCenter().y, 1.05f * uiScaleL, ofColor::white, 2, ofColor::black);
+				} else if (s_remoteRematchOffered) {
+					ofSetColor(hovRematch ? ofColor(40, 160, 55) : ofColor(30, 115, 40));
+					ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
+					ofNoFill();
+					ofSetLineWidth(2.5f * uiScaleL);
+					ofSetColor(255, 230, 80);
+					ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
+					ofFill();
+					drawPixelTextCentered(uiFont, "Accept Rematch!", gameOverRematchBtn.getCenter().x, gameOverRematchBtn.getCenter().y, 0.95f * uiScaleL, ofColor::white, 2, ofColor::black);
 				} else {
-					ofSetColor(gameOverReplayBtn.inside(ofGetMouseX(), ofGetMouseY()) ? ofColor(70, 70, 90) : ofColor(40, 40, 50));
-					ofDrawRectRounded(gameOverReplayBtn, 12.0f * uiScaleL);
+					ofSetColor(hovRematch ? ofColor(70, 70, 90) : ofColor(40, 40, 50));
+					ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
 					ofNoFill();
 					ofSetLineWidth(2.0f * uiScaleL);
 					ofSetColor(100, 100, 120);
-					ofDrawRectRounded(gameOverReplayBtn, 12.0f * uiScaleL);
+					ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
 					ofFill();
-					drawPixelTextCentered(uiFont, _L("UI_SAVE_REPLAY", "Save Replay"), gameOverReplayBtn.getCenter().x, gameOverReplayBtn.getCenter().y, 1.0f * uiScaleL, ofColor::white);
+					drawPixelTextCentered(uiFont, "Rematch", gameOverRematchBtn.getCenter().x, gameOverRematchBtn.getCenter().y, 1.0f * uiScaleL, ofColor::white);
 				}
+
+				// 2. Return to Lobby Button
+				bool hovLobby = gameOverReturnLobbyBtn.inside(ofGetMouseX(), ofGetMouseY());
+				if (hovLobby) g_hoveredButtonId = "go_lobby";
+				ofSetColor(hovLobby ? ofColor(70, 70, 90) : ofColor(40, 40, 50));
+				ofDrawRectRounded(gameOverReturnLobbyBtn, 10.0f * uiScaleL);
+				ofNoFill();
+				ofSetLineWidth(2.0f * uiScaleL);
+				ofSetColor(100, 100, 120);
+				ofDrawRectRounded(gameOverReturnLobbyBtn, 10.0f * uiScaleL);
+				ofFill();
+				drawPixelTextCentered(uiFont, "Return to Lobby", gameOverReturnLobbyBtn.getCenter().x, gameOverReturnLobbyBtn.getCenter().y, 0.95f * uiScaleL, ofColor::white);
+
+				// 3. Save Replay Button
+				bool hovReplay = gameOverReplayBtn.inside(ofGetMouseX(), ofGetMouseY()) && !replaySavedThisMatch;
+				if (hovReplay) g_hoveredButtonId = "go_replay";
+				if (replaySavedThisMatch) {
+					ofSetColor(40, 90, 40);
+					ofDrawRectRounded(gameOverReplayBtn, 10.0f * uiScaleL);
+					ofNoFill();
+					ofSetLineWidth(2.0f * uiScaleL);
+					ofSetColor(80, 150, 80);
+					ofDrawRectRounded(gameOverReplayBtn, 10.0f * uiScaleL);
+					ofFill();
+					drawPixelTextCentered(uiFont, "Replay Saved!", gameOverReplayBtn.getCenter().x, gameOverReplayBtn.getCenter().y, 0.95f * uiScaleL, ofColor(150, 255, 150));
+				} else {
+					ofSetColor(hovReplay ? ofColor(70, 70, 90) : ofColor(40, 40, 50));
+					ofDrawRectRounded(gameOverReplayBtn, 10.0f * uiScaleL);
+					ofNoFill();
+					ofSetLineWidth(2.0f * uiScaleL);
+					ofSetColor(100, 100, 120);
+					ofDrawRectRounded(gameOverReplayBtn, 10.0f * uiScaleL);
+					ofFill();
+					drawPixelTextCentered(uiFont, "Save Replay", gameOverReplayBtn.getCenter().x, gameOverReplayBtn.getCenter().y, 0.95f * uiScaleL, ofColor::white);
+				}
+
+				// 4. Quit to Menu Button
+				bool hovQuit = gameOverReturnBtn.inside(ofGetMouseX(), ofGetMouseY());
+				if (hovQuit) g_hoveredButtonId = "go_menu";
+				ofSetColor(hovQuit ? ofColor(70, 70, 90) : ofColor(40, 40, 50));
+				ofDrawRectRounded(gameOverReturnBtn, 10.0f * uiScaleL);
+				ofNoFill();
+				ofSetLineWidth(2.0f * uiScaleL);
+				ofSetColor(100, 100, 120);
+				ofDrawRectRounded(gameOverReturnBtn, 10.0f * uiScaleL);
+				ofFill();
+				drawPixelTextCentered(uiFont, "Quit to Menu", gameOverReturnBtn.getCenter().x, gameOverReturnBtn.getCenter().y, 0.95f * uiScaleL, ofColor::white);
 				safePopStyle();
 			}
 
 			if (isReplayMode) {
-				float barW = ofGetWidth() * 0.8f;
-				float barH = 20 * scale;
-				float barX = (ofGetWidth() - barW) / 2.0f;
-				float barY = ofGetHeight() - barH - 20 * scale;
+				float panelW = ofGetWidth() * 0.88f;
+				float panelH = 54.0f * scale;
+				float panelX = (ofGetWidth() - panelW) * 0.5f;
+				float panelY = ofGetHeight() - panelH - 16.0f * scale;
 
 				ofPushStyle();
-				ofSetColor(0, 0, 0, 180);
-				ofDrawRectRounded(barX, barY, barW, barH, 5);
+				ofSetColor(18, 18, 24, 235);
+				ofDrawRectRounded(panelX, panelY, panelW, panelH, 10.0f * scale);
+				ofNoFill();
+				ofSetLineWidth(2.0f * scale);
+				ofSetColor(70, 75, 90, 200);
+				ofDrawRectRounded(panelX, panelY, panelW, panelH, 10.0f * scale);
+				ofFill();
+
+				// 1. Play / Pause Button
+				float ctrlBtnH = 34.0f * scale;
+				float ctrlBtnW = 48.0f * scale;
+				s_replayPlayPauseBtn.set(panelX + 12.0f * scale, panelY + (panelH - ctrlBtnH) * 0.5f, ctrlBtnW, ctrlBtnH);
+				ofSetColor(s_replayPlayPauseBtn.inside(ofGetMouseX(), ofGetMouseY()) ? ofColor(55, 60, 75) : ofColor(35, 38, 48));
+				ofDrawRectRounded(s_replayPlayPauseBtn, 5.0f * scale);
+				drawPixelTextCentered(uiFont, s_replayPlaying ? "||" : ">", s_replayPlayPauseBtn.getCenter().x, s_replayPlayPauseBtn.getCenter().y, 1.0f * scale, ofColor::white);
+
+				// 2. Speed Modifier Button (1x / 2x / 4x)
+				float speedBtnW = 60.0f * scale;
+				s_replaySpeedBtn.set(s_replayPlayPauseBtn.getRight() + 8.0f * scale, panelY + (panelH - ctrlBtnH) * 0.5f, speedBtnW, ctrlBtnH);
+				ofSetColor(s_replaySpeedBtn.inside(ofGetMouseX(), ofGetMouseY()) ? ofColor(55, 60, 75) : ofColor(35, 38, 48));
+				ofDrawRectRounded(s_replaySpeedBtn, 5.0f * scale);
+				std::string speedStr = (s_replaySpeed == 1.0f) ? "1x" : (s_replaySpeed == 2.0f ? "2x" : "4x");
+				drawPixelTextCentered(uiFont, speedStr, s_replaySpeedBtn.getCenter().x, s_replaySpeedBtn.getCenter().y, 0.95f * scale, ofColor::gold);
+
+				// 3. Exit / Stop Button
+				float exitBtnW = 64.0f * scale;
+				s_replayExitBtn.set(panelX + panelW - exitBtnW - 12.0f * scale, panelY + (panelH - ctrlBtnH) * 0.5f, exitBtnW, ctrlBtnH);
+				ofSetColor(s_replayExitBtn.inside(ofGetMouseX(), ofGetMouseY()) ? ofColor(90, 40, 40) : ofColor(60, 30, 30));
+				ofDrawRectRounded(s_replayExitBtn, 5.0f * scale);
+				drawPixelTextCentered(uiFont, "Exit", s_replayExitBtn.getCenter().x, s_replayExitBtn.getCenter().y, 0.95f * scale, ofColor::white);
+
+				// 4. Scrubber Timeline Bar
+				float barX = s_replaySpeedBtn.getRight() + 16.0f * scale;
+				float barW = s_replayExitBtn.x - barX - 16.0f * scale;
+				float barH = 14.0f * scale;
+				float barY = panelY + (panelH - barH) * 0.5f;
+				replayProgressBarRect.set(barX, barY, barW, barH);
+
+				ofSetColor(30, 30, 40, 255);
+				ofDrawRectRounded(replayProgressBarRect, 4.0f);
 
 				replayMaxFrame = replayPlaybackQueue.empty() ? 100 : replayPlaybackQueue.back().frame + 120;
 				replayMaxFrame = std::max(replayMaxFrame, simulationFrame);
-
 				float pct = (float)simulationFrame / (float)replayMaxFrame;
-				ofSetColor(255, 200, 0, 200);
-				ofDrawRectRounded(barX, barY, barW * pct, barH, 5);
+
+				ofSetColor(255, 205, 50, 220);
+				ofDrawRectRounded(barX, barY, barW * pct, barH, 4.0f);
 
 				ofSetColor(255);
 				ofDrawRectangle(barX + barW * pct - 2, barY - 2, 4, barH + 4);
 
 				int curSecs = simulationFrame / 60;
 				int maxSecs = replayMaxFrame / 60;
-				std::string timeStr = "Replay: " + std::to_string(curSecs) + "s / " + std::to_string(maxSecs) + "s";
-				drawPixelTextCentered(uiFont, timeStr, ofGetWidth() / 2, barY - 15 * scale, 1.0f, ofColor::white);
+				std::string timeStr = std::to_string(curSecs) + "s / " + std::to_string(maxSecs) + "s";
+				drawPixelTextBaseline(uiFont, timeStr, barX + barW * 0.5f - 40.0f * scale, barY - 4.0f * scale, 0.85f * scale, ofColor::white);
+
 				safePopStyle();
 			}
 
@@ -13136,8 +13629,176 @@ void ofApp::draw2DMenuBackground() {
 	}
 }
 
+static void drawMapThumbnail(float x, float y, float w, float h, const MapEditorTile grid[BOARD_WIDTH][BOARD_HEIGHT]) {
+	ofSetColor(20, 22, 28);
+	ofDrawRectRounded(x, y, w, h, 4.0f);
+	float tW = w / (float)BOARD_WIDTH;
+	float tH = h / (float)BOARD_HEIGHT;
+
+	for (int gy = 0; gy < BOARD_HEIGHT; ++gy) {
+		for (int gx = 0; gx < BOARD_WIDTH; ++gx) {
+			const auto & c = grid[gx][gy];
+			float tx = x + gx * tW;
+			float ty = y + gy * tH;
+			if (c.isVoid) {
+				ofSetColor(12, 13, 16);
+				ofDrawRectangle(tx, ty, tW, tH);
+			} else if (c.hasWall) {
+				ofSetColor(c.isMagicWall ? ofColor(140, 60, 200) : ofColor(90, 95, 105));
+				ofDrawRectangle(tx, ty, tW, tH);
+			} else {
+				ofSetColor(45, 50, 60);
+				ofDrawRectangle(tx, ty, tW, tH);
+			}
+
+			if (c.spawnPlayer >= 0) {
+				ofSetColor(getPaletteColor(c.spawnPlayer));
+				ofDrawCircle(tx + tW * 0.5f, ty + tH * 0.5f, std::min(tW, tH) * 0.35f);
+			} else if (c.keySet > 0) {
+				ofColor kCol = (c.keySet == 1 ? ofColor::gold : (c.keySet == 2 ? ofColor(192, 192, 192) : ofColor(205, 127, 50)));
+				ofSetColor(kCol);
+				ofDrawCircle(tx + tW * 0.5f, ty + tH * 0.5f, std::min(tW, tH) * 0.28f);
+			}
+		}
+	}
+}
+
+static void drawMapEditorBookPage(const ofTrueTypeFont & font) {
+	BookPageArea pa = getBookPageArea();
+	ofColor ink(25, 22, 20);
+	int mx = ofGetMouseX();
+	int my = ofGetMouseY();
+
+	// Left Page: Saved Arenas List
+	float leftX = pa.leftPage.x + 8.0f;
+	float leftW = pa.leftPage.width - 16.0f;
+	float lY = pa.leftPage.y + 24.0f;
+
+	drawBookSectionUnderline(font, "ARENA MANAGER", leftX, lY, kBookHeaderScale, kBookBodyScale, 160.0f, ink);
+	lY -= 10.0f;
+
+	// Create New Arena Button
+	float newBtnH = 36.0f;
+	s_arenaBookNewBtn.set(leftX, lY, leftW, newBtnH);
+	bool hovNew = s_arenaBookNewBtn.inside(mx, my);
+	if (hovNew) g_hoveredButtonId = "arena_new";
+	ofSetColor(hovNew ? ofColor(30, 125, 45, 60) : ofColor(30, 125, 45, 30));
+	ofDrawRectRounded(s_arenaBookNewBtn, 4.0f);
+	ofNoFill();
+	ofSetLineWidth(1.8f);
+	ofSetColor(ink);
+	ofDrawRectRounded(s_arenaBookNewBtn, 4.0f);
+	ofFill();
+	drawPixelTextCentered(font, "+ Create New Arena", s_arenaBookNewBtn.getCenter().x, s_arenaBookNewBtn.getCenter().y, 1.05f, ink);
+	lY += (newBtnH + 18.0f);
+
+	s_arenaBookListRows.clear();
+	if (s_savedArenas.empty()) {
+		drawPixelTextBaseline(font, "No custom arenas saved yet.", leftX + 6.0f, lY + 16.0f, kBookBodyScale, ofColor(105, 100, 95));
+	} else {
+		float rowH = 34.0f;
+		float maxListY = pa.leftPage.getBottom() - 10.0f;
+		for (size_t i = 0; i < s_savedArenas.size(); ++i) {
+			if (lY + rowH > maxListY) break;
+			ofRectangle r(leftX, lY, leftW, rowH);
+			s_arenaBookListRows.push_back(r);
+
+			bool isSel = ((int)i == s_selectedArenaBookIdx);
+			bool hov = r.inside(mx, my);
+
+			ofSetColor(isSel ? ofColor(120, 40, 20, 35) : (hov ? ofColor(40, 30, 25, 25) : ofColor(40, 30, 25, 12)));
+			ofDrawRectRounded(r, 4.0f);
+			ofNoFill();
+			ofSetLineWidth(isSel ? 1.8f : 1.0f);
+			ofSetColor(ink, isSel ? 220 : 90);
+			ofDrawRectRounded(r, 4.0f);
+			ofFill();
+
+			drawPixelTextBaseline(font, s_savedArenas[i].name, leftX + 8.0f, lY + rowH * 0.68f, kBookBodyScale, isSel ? ofColor(135, 35, 20) : ink);
+			lY += (rowH + 6.0f);
+		}
+	}
+
+	// Right Page: Selected Arena Details, Thumbnail & Actions
+	float rightX = pa.rightPage.x + 8.0f;
+	float rightW = pa.rightPage.width - 16.0f;
+	float rY = pa.rightPage.y + 24.0f;
+
+	drawBookSectionUnderline(font, "ARENA DETAILS", rightX, rY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
+	rY -= 8.0f;
+
+	if (s_selectedArenaBookIdx >= 0 && s_selectedArenaBookIdx < (int)s_savedArenas.size()) {
+		const auto & arena = s_savedArenas[s_selectedArenaBookIdx];
+
+		drawPixelTextBaseline(font, arena.name, rightX + 8.0f, rY + 16.0f, kBookSubheaderScale, ofColor(135, 35, 20));
+		rY += 28.0f;
+
+		// Thumbnail Preview Canvas
+		float thumbW = rightW - 16.0f;
+		float thumbH = thumbW * ((float)BOARD_HEIGHT / (float)BOARD_WIDTH);
+		float thumbX = rightX + 8.0f;
+		float thumbY = rY + 6.0f;
+
+		MapEditorTile thumbGrid[BOARD_WIDTH][BOARD_HEIGHT];
+		decodeCompactStringToMapGrid(arena.compactEncoding, thumbGrid);
+		drawMapThumbnail(thumbX, thumbY, thumbW, thumbH, thumbGrid);
+		rY += (thumbH + 18.0f);
+
+		std::string spawnStats = "Spawns: P1 (" + std::to_string(arena.pSpawns[0]) + ")  P2 (" + std::to_string(arena.pSpawns[1]) + ")  P3 (" + std::to_string(arena.pSpawns[2]) + ")  P4 (" + std::to_string(arena.pSpawns[3]) + ")";
+		drawPixelTextBaseline(font, spawnStats, rightX + 8.0f, rY + 14.0f, 0.85f, ink);
+		rY += 22.0f;
+
+		std::string keyStats = "Keys: Gold (" + std::to_string(arena.keyCounts[0]) + ")  Silver (" + std::to_string(arena.keyCounts[1]) + ")  Bronze (" + std::to_string(arena.keyCounts[2]) + ")";
+		drawPixelTextBaseline(font, keyStats, rightX + 8.0f, rY + 14.0f, 0.85f, ofColor(105, 100, 95));
+		rY += 34.0f;
+
+		// Action Buttons
+		float actW = (rightW - 24.0f) * 0.5f;
+		float actH = 36.0f;
+		s_arenaBookOpenBtn.set(rightX + 8.0f, rY, actW, actH);
+		s_arenaBookDeleteBtn.set(rightX + actW + 16.0f, rY, actW, actH);
+
+		bool hovOpen = s_arenaBookOpenBtn.inside(mx, my);
+		ofSetColor(hovOpen ? ofColor(30, 120, 45, 60) : ofColor(30, 120, 45, 30));
+		ofDrawRectRounded(s_arenaBookOpenBtn, 4.0f);
+		ofNoFill();
+		ofSetLineWidth(1.6f);
+		ofSetColor(ink);
+		ofDrawRectRounded(s_arenaBookOpenBtn, 4.0f);
+		ofFill();
+		drawPixelTextCentered(font, "Open in Editor", s_arenaBookOpenBtn.getCenter().x, s_arenaBookOpenBtn.getCenter().y, 1.0f, ink);
+
+		bool hovDel = s_arenaBookDeleteBtn.inside(mx, my);
+		ofSetColor(hovDel ? ofColor(140, 40, 40, 60) : ofColor(140, 40, 40, 25));
+		ofDrawRectRounded(s_arenaBookDeleteBtn, 4.0f);
+		ofNoFill();
+		ofSetLineWidth(1.6f);
+		ofSetColor(ink, 140);
+		ofDrawRectRounded(s_arenaBookDeleteBtn, 4.0f);
+		ofFill();
+		drawPixelTextCentered(font, "Delete", s_arenaBookDeleteBtn.getCenter().x, s_arenaBookDeleteBtn.getCenter().y, 1.0f, ofColor(160, 40, 40));
+	}
+
+	// Back Button
+	float backH = 34.0f;
+	s_arenaBookBackBtn.set(rightX + rightW - 110.0f, pa.rightPage.getBottom() - backH - 4.0f, 100.0f, backH);
+	bool hovBack = s_arenaBookBackBtn.inside(mx, my);
+	ofSetColor(hovBack ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 20));
+	ofDrawRectRounded(s_arenaBookBackBtn, 4.0f);
+	ofNoFill();
+	ofSetLineWidth(1.5f);
+	ofSetColor(ink);
+	ofDrawRectRounded(s_arenaBookBackBtn, 4.0f);
+	ofFill();
+	drawPixelTextCentered(font, "< Menu", s_arenaBookBackBtn.getCenter().x, s_arenaBookBackBtn.getCenter().y, kBookBodyScale, ink);
+}
+
 void ofApp::drawMainMenu() {
 	if (s_bookState != BOOK_IDLE_OPEN) return;
+	if (s_inMapEditorBook) {
+		drawMapEditorBookPage(uiFont);
+		return;
+	}
 
 	BookPageArea pa = getBookPageArea();
 	ofColor ink(25, 22, 20);
@@ -13148,46 +13809,78 @@ void ofApp::drawMainMenu() {
 		loadMainMenuTitleImg();
 	}
 
-	// Left Page: Full-page Title Image
+	// =========================================================================
+	// LEFT PAGE: TITLE IMAGE + RANK & ELO BADGE + BUILD DATE / VERSION
+	// =========================================================================
+	float titleAreaTop = pa.leftPage.y + 12.0f;
+	float titleMaxH = pa.leftPage.height * 0.62f;
+
 	if (s_mainMenuTitleImg.isAllocated()) {
 		float imgW = s_mainMenuTitleImg.getWidth();
 		float imgH = s_mainMenuTitleImg.getHeight();
-		float padX = 8.0f;
-		float padY = 4.0f;
-		float maxW = std::max(40.0f, pa.leftPage.width - padX * 2.0f);
-		float maxH = std::max(40.0f, pa.leftPage.height - padY * 2.0f);
+		float maxW = std::max(40.0f, pa.leftPage.width - 24.0f);
 
-		float titleScale = std::min(maxW / std::max(1.0f, imgW), maxH / std::max(1.0f, imgH));
+		float titleScale = std::min(maxW / std::max(1.0f, imgW), titleMaxH / std::max(1.0f, imgH));
 		float drawTitleW = std::round(imgW * titleScale);
 		float drawTitleH = std::round(imgH * titleScale);
 		float drawTitleX = std::round(pa.leftPage.getCenter().x - drawTitleW * 0.5f);
-		float drawTitleY = std::round(pa.leftPage.getCenter().y - drawTitleH * 0.5f);
+		float drawTitleY = std::round(titleAreaTop + (titleMaxH - drawTitleH) * 0.5f);
 
 		ofSetColor(255, 255, 255, 255);
 		s_mainMenuTitleImg.draw(drawTitleX, drawTitleY, drawTitleW, drawTitleH);
 	} else {
-		drawPixelTextCentered(uiFont, "MAGEFIGHT", pa.leftPage.getCenter().x, pa.leftPage.getCenter().y, 2.0f, ink);
+		drawPixelTextCentered(uiFont, "MAGEFIGHT", pa.leftPage.getCenter().x, titleAreaTop + titleMaxH * 0.5f, 2.0f, ink);
 	}
 
-	// Right Page: Navigation Buttons (centered vertically)
+	// Rank & ELO Badge Plaque
+	float badgeY = titleAreaTop + titleMaxH + 16.0f;
+	float badgeW = pa.leftPage.width - 32.0f;
+	float badgeH = 46.0f;
+	float badgeX = std::round(pa.leftPage.getCenter().x - badgeW * 0.5f);
+	ofRectangle rankPlaque(badgeX, badgeY, badgeW, badgeH);
+
+	ofSetColor(40, 30, 25, 18);
+	ofDrawRectRounded(rankPlaque, 6.0f);
+	ofNoFill();
+	ofSetLineWidth(1.5f);
+	ofSetColor(ink, 110);
+	ofDrawRectRounded(rankPlaque, 6.0f);
+	ofFill();
+
+	int localElo = steamManager.getLocalElo();
+	int displayElo = (localElo > 0) ? localElo : 1000;
+	auto rank = getMageRank(displayElo);
+	int localLvl = steamManager.getLocalLevel();
+
+	std::string rankStr = "Lv." + std::to_string(localLvl) + "  " + rank.first;
+	std::string eloStr = std::to_string(displayElo) + " ELO";
+	drawPixelTextCentered(uiFont, rankStr, rankPlaque.getCenter().x, rankPlaque.y + 19.0f, 0.95f, ink);
+	drawPixelTextCentered(uiFont, eloStr, rankPlaque.getCenter().x, rankPlaque.y + 36.0f, 0.85f, ofColor(135, 45, 20));
+
+	// Version & Build Date Footer
+	float footerY = pa.leftPage.getBottom() - 10.0f;
+	std::string versionStr = "v1.0.0  •  Dec 01, 2026";
+	drawPixelTextCentered(uiFont, versionStr, pa.leftPage.getCenter().x, footerY, 0.75f, ofColor(105, 100, 95));
+
+	// =========================================================================
+	// RIGHT PAGE: CLEAN, SPACIOUS DEDICATED MENU (DUPLICATES REMOVED)
+	// =========================================================================
 	float rightX = pa.rightPage.x + 16.0f;
 	float rightW = pa.rightPage.width - 32.0f;
-	float btnH = std::clamp(pa.rightPage.height * 0.115f, 40.0f, 58.0f);
-	float btnGap = std::clamp(pa.rightPage.height * 0.025f, 10.0f, 16.0f);
-	float buttonsTotalH = (5.0f * btnH) + (4.0f * btnGap);
+	float btnH = std::clamp(pa.rightPage.height * 0.14f, 48.0f, 64.0f);
+	float btnGap = std::clamp(pa.rightPage.height * 0.045f, 16.0f, 26.0f);
+	float buttonsTotalH = (4.0f * btnH) + (3.0f * btnGap);
 	float curY = std::round(pa.rightPage.getCenter().y - (buttonsTotalH * 0.5f));
 
-	mainMenuOnlineButton.set(rightX, curY, rightW, btnH);
+	s_mainMenuMapEditorBtn.set(rightX, curY, rightW, btnH);
 	curY += (btnH + btnGap);
-	mainMenuSingleplayerButton.set(rightX, curY, rightW, btnH);
+	s_mainMenuCustomisationBtn.set(rightX, curY, rightW, btnH);
 	curY += (btnH + btnGap);
-	mainMenuEncyclopediaButton.set(rightX, curY, rightW, btnH);
-	curY += (btnH + btnGap);
-	mainMenuSettingsButton.set(rightX, curY, rightW, btnH);
+	s_mainMenuReplaysBtn.set(rightX, curY, rightW, btnH);
 	curY += (btnH + btnGap);
 	mainMenuQuitButton.set(rightX, curY, rightW, btnH);
 
-	float btnTextScale = std::clamp(btnH / 46.0f, 0.90f, 1.20f);
+	float btnTextScale = std::clamp(btnH / 44.0f, 1.0f, 1.30f);
 	auto drawBookButton = [&](ofRectangle & r, const std::string & label, const char * btnId) {
 		bool hov = r.inside(mx, my);
 		if (hov) g_hoveredButtonId = btnId;
@@ -13203,10 +13896,9 @@ void ofApp::drawMainMenu() {
 		drawPixelTextCentered(uiFont, label, r.getCenter().x, r.getCenter().y, btnTextScale, ink);
 	};
 
-	drawBookButton(mainMenuOnlineButton, "Online", "mm_online");
-	drawBookButton(mainMenuSingleplayerButton, "Local", "mm_single");
-	drawBookButton(mainMenuEncyclopediaButton, "Rules & Cards", "mm_ency");
-	drawBookButton(mainMenuSettingsButton, "Settings", "mm_settings");
+	drawBookButton(s_mainMenuMapEditorBtn, "Map Editor", "mm_map_editor");
+	drawBookButton(s_mainMenuCustomisationBtn, "Customisation", "mm_custom");
+	drawBookButton(s_mainMenuReplaysBtn, "Replays", "mm_replays");
 	drawBookButton(mainMenuQuitButton, "Quit Game", "mm_quit");
 }
 //--------------------------------------------------------------
@@ -13402,7 +14094,6 @@ void ofApp::drawSettingsMenu() {
 		{ "Left Click", "Play cards / Move unit" },
 		{ "Enter", "Chat window" },
 		{ "Esc", "Pause Menu" },
-		{ "E", "End Turn" },
 		{ "F", "Draw Cards" },
 		{ "Wheel", "Zoom / Scroll" },
 		{ "Mid Mouse", "Pan 3D Camera" },
@@ -13582,12 +14273,37 @@ void ofApp::drawSingleplayerMenu() {
 		rY += 8.0f;
 	}
 
-	// 3. Modifiers
-	rY += 18.0f;
-	drawBookSectionUnderline(uiFont, "MODIFIERS", rightX, rY, kBookSubheaderScale, kBookBodyScale, 110.0f, ink);
+	// 3. Map Selector & Modifiers
+	rY += 14.0f;
+	drawBookSectionUnderline(uiFont, "MAP & MODIFIERS", rightX, rY, kBookSubheaderScale, kBookBodyScale, 150.0f, ink);
 	rY -= 14.0f;
 
 	float modBtnH = 28.0f;
+
+	// Map: < Default >
+	s_soloMapBtn.set(rightX, rY, rightW, modBtnH);
+	ofSetColor(40, 30, 25, 18);
+	ofDrawRectRounded(s_soloMapBtn, 3.0f);
+	ofNoFill();
+	ofSetLineWidth(1.0f);
+	ofSetColor(ink, 140);
+	ofDrawRectRounded(s_soloMapBtn, 3.0f);
+	ofFill();
+
+	s_soloMapLeftBtn.set(rightX + 2.0f, rY + 2.0f, 22.0f, modBtnH - 4.0f);
+	s_soloMapRightBtn.set(rightX + rightW - 24.0f, rY + 2.0f, 22.0f, modBtnH - 4.0f);
+	bool hovMapL = s_soloMapLeftBtn.inside(mx, my);
+	bool hovMapR = s_soloMapRightBtn.inside(mx, my);
+	if (hovMapL) g_hoveredButtonId = "solo_map_l";
+	if (hovMapR) g_hoveredButtonId = "solo_map_r";
+
+	drawPixelTextCentered(uiFont, "<", s_soloMapLeftBtn.getCenter().x, s_soloMapLeftBtn.getCenter().y, kBookBodyScale, hovMapL ? ofColor(120, 40, 20) : ink);
+	drawPixelTextCentered(uiFont, ">", s_soloMapRightBtn.getCenter().x, s_soloMapRightBtn.getCenter().y, kBookBodyScale, hovMapR ? ofColor(120, 40, 20) : ink);
+	std::string mapLabel = "Map: " + s_availableMaps[std::clamp(s_soloMapIndex, 0, (int)s_availableMaps.size() - 1)];
+	drawPixelTextCentered(uiFont, mapLabel, s_soloMapBtn.getCenter().x, s_soloMapBtn.getCenter().y, kBookBodyScale, ink);
+
+	rY += (modBtnH + 6.0f);
+
 	float halfModW = (rightW - 8.0f) * 0.5f;
 	s_soloModFoWBtn.set(rightX, rY, halfModW, modBtnH);
 	s_soloModCustomHpBtn.set(rightX + halfModW + 8.0f, rY, halfModW, modBtnH);
@@ -13654,199 +14370,269 @@ void ofApp::drawSingleplayerMenu() {
 	drawPixelTextCentered(uiFont, "Start Game", s_soloStartBtn.getCenter().x, s_soloStartBtn.getCenter().y, kBookSubheaderScale, ink);
 }
 
+static int s_customWizardModelIdx = 0;
+static int s_customMinionTypeIdx = 0;
+static int s_customMinionSkinIdx = 0;
+static const std::vector<std::string> s_wizardModels = { "Classic Wizard", "Archmage Robes", "Dark Sorcerer" };
+static const std::vector<std::string> s_minionTypes = { "Skeleton", "Golem", "Wolf", "Demon", "Hellhound" };
+static const std::vector<std::string> s_minionSkins = { "Default", "Golden Accent", "Shadow Core" };
+
+static ofRectangle s_customWizLeftBtn, s_customWizRightBtn;
+static ofRectangle s_customMinTypeLeftBtn, s_customMinTypeRightBtn;
+static ofRectangle s_customMinSkinLeftBtn, s_customMinSkinRightBtn;
+static ofRectangle s_customBackBtn;
+
 void ofApp::drawCustomisationState() {
-	draw2DMenuBackground();
-	drawMainMenu();
-	ofSetColor(0, 0, 0, 240);
-	ofDrawRectangle(0, 0, ofGetWidth(), ofGetHeight());
+	if (s_bookState != BOOK_IDLE_OPEN) return;
 
-	float uiScale = std::clamp(settingsUIScale * std::min((float)ofGetWidth() / 1920.0f, (float)ofGetHeight() / 1080.0f), 0.65f, 1.75f);
-	float cx = ofGetWidth() / 2.0f;
+	BookPageArea pa = getBookPageArea();
+	ofColor ink(25, 22, 20);
+	int mx = ofGetMouseX();
+	int my = ofGetMouseY();
 
-	drawPixelTextCentered(titleFont, "CUSTOMISATION", cx, 50 * uiScale, 1.2f * uiScale, ofColor::gold, 4, ofColor::black);
+	// Left Page: Wizard Customisation & Progression
+	float leftX = pa.leftPage.x + 8.0f;
+	float leftW = pa.leftPage.width - 16.0f;
+	float lY = pa.leftPage.y + 24.0f;
 
-	// --- LEVEL & XP DISPLAY AT TOP ---
+	drawBookSectionUnderline(uiFont, "CUSTOMISATION", leftX, lY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
+	lY -= 10.0f;
+
 	int curLvl = steamManager.getLocalLevel();
 	int curXP = steamManager.getLocalXP();
 	int nextReq = steamManager.getXPRequiredForLevel(curLvl);
 	float xpPct = (nextReq > 0) ? std::clamp((float)curXP / (float)nextReq, 0.0f, 1.0f) : 1.0f;
 
-	float xpBarW = 380.0f * uiScale;
-	float xpBarH = 12.0f * uiScale;
-	float xpBarX = cx - xpBarW * 0.5f;
-	float xpBarY = 100.0f * uiScale;
+	std::string xpText = "Level " + std::to_string(curLvl) + "  (" + std::to_string(curXP) + "/" + std::to_string(nextReq) + " XP)";
+	drawPixelTextBaseline(uiFont, xpText, leftX + 4.0f, lY + 14.0f, kBookBodyScale, ink);
+	lY += 20.0f;
 
-	// Progress bar container & border
-	ofSetColor(20, 20, 30, 230);
-	ofDrawRectRounded(xpBarX - 3.0f, xpBarY - 3.0f, xpBarW + 6.0f, xpBarH + 6.0f, 6.0f * uiScale);
-	ofSetColor(50, 50, 65);
-	ofDrawRectRounded(xpBarX, xpBarY, xpBarW, xpBarH, 4.0f * uiScale);
+	ofSetColor(40, 30, 25, 45);
+	ofDrawRectRounded(leftX + 4.0f, lY, leftW - 8.0f, 8.0f, 3.0f);
+	ofSetColor(50, 130, 210, 210);
+	if ((leftW - 8.0f) * xpPct > 1.0f) ofDrawRectRounded(leftX + 4.0f, lY, (leftW - 8.0f) * xpPct, 8.0f, 3.0f);
+	lY += 32.0f;
 
-	// Animated blue fill
-	ofSetColor(70, 180, 255);
-	ofDrawRectRounded(xpBarX, xpBarY, xpBarW * xpPct, xpBarH, 4.0f * uiScale);
+	drawBookSectionUnderline(uiFont, "WIZARD MODEL", leftX, lY, kBookSubheaderScale, kBookBodyScale, 135.0f, ink);
+	lY -= 12.0f;
 
-	// Level & XP counter text
-	std::string xpText = "Level " + std::to_string(curLvl) + "  •  " + std::to_string(curXP) + " / " + std::to_string(nextReq) + " XP";
-	drawPixelTextCentered(uiFont, xpText, cx, xpBarY - 10.0f * uiScale, 0.85f * uiScale, ofColor(255, 230, 120), 2, ofColor::black);
-	// ---------------------------------
+	float selectorH = 32.0f;
+	s_customWizLeftBtn.set(leftX + 4.0f, lY, 26.0f, selectorH);
+	s_customWizRightBtn.set(leftX + leftW - 30.0f, lY, 26.0f, selectorH);
 
-	drawPixelTextCentered(uiFont, "Coming Soon...", cx, ofGetHeight() / 2.0f, 1.0f * uiScale, ofColor::white);
+	ofSetColor(40, 30, 25, 20);
+	ofDrawRectRounded(leftX + 4.0f, lY, leftW - 8.0f, selectorH, 4.0f);
+	drawPixelTextCentered(uiFont, "<", s_customWizLeftBtn.getCenter().x, s_customWizLeftBtn.getCenter().y, 1.1f, ink);
+	drawPixelTextCentered(uiFont, ">", s_customWizRightBtn.getCenter().x, s_customWizRightBtn.getCenter().y, 1.1f, ink);
+	drawPixelTextCentered(uiFont, s_wizardModels[s_customWizardModelIdx], leftX + leftW * 0.5f, lY + selectorH * 0.5f, kBookBodyScale, ink);
+	lY += selectorH + 16.0f;
 
-	// Explicitly assign the hitbox here so it perfectly matches the Encyclopedia back button
-	customisationBtnBack.set(cx - (ofGetWidth() * 0.45f), 20 * uiScale, 160 * uiScale, 60 * uiScale);
-	bool backHover = customisationBtnBack.inside(ofGetMouseX(), ofGetMouseY());
-	drawMenuPlaqueButton(customisationBtnBack, "Back", backHover);
+	std::string wizUnlock = (s_customWizardModelIdx == 0) ? "Status: Equipped" : (s_customWizardModelIdx == 1 ? "Unlocks at Level 10" : "Unlocks at Level 25");
+	drawPixelTextBaseline(uiFont, wizUnlock, leftX + 8.0f, lY, kBookBodyScale, (s_customWizardModelIdx == 0 || curLvl >= 10) ? ofColor(25, 120, 35) : ofColor(130, 50, 30));
+
+	// Right Page: Minion Models & Spell Effects
+	float rightX = pa.rightPage.x + 8.0f;
+	float rightW = pa.rightPage.width - 16.0f;
+	float rY = pa.rightPage.y + 24.0f;
+
+	drawBookSectionUnderline(uiFont, "MINION MODELS", rightX, rY, kBookSubheaderScale, kBookBodyScale, 140.0f, ink);
+	rY -= 12.0f;
+
+	s_customMinTypeLeftBtn.set(rightX + 4.0f, rY, 26.0f, selectorH);
+	s_customMinTypeRightBtn.set(rightX + rightW - 30.0f, rY, 26.0f, selectorH);
+	ofSetColor(40, 30, 25, 20);
+	ofDrawRectRounded(rightX + 4.0f, rY, rightW - 8.0f, selectorH, 4.0f);
+	drawPixelTextCentered(uiFont, "<", s_customMinTypeLeftBtn.getCenter().x, s_customMinTypeLeftBtn.getCenter().y, 1.1f, ink);
+	drawPixelTextCentered(uiFont, ">", s_customMinTypeRightBtn.getCenter().x, s_customMinTypeRightBtn.getCenter().y, 1.1f, ink);
+	drawPixelTextCentered(uiFont, s_minionTypes[s_customMinionTypeIdx], rightX + rightW * 0.5f, rY + selectorH * 0.5f, kBookBodyScale, ink);
+	rY += selectorH + 10.0f;
+
+	s_customMinSkinLeftBtn.set(rightX + 4.0f, rY, 26.0f, selectorH);
+	s_customMinSkinRightBtn.set(rightX + rightW - 30.0f, rY, 26.0f, selectorH);
+	ofSetColor(40, 30, 25, 20);
+	ofDrawRectRounded(rightX + 4.0f, rY, rightW - 8.0f, selectorH, 4.0f);
+	drawPixelTextCentered(uiFont, "<", s_customMinSkinLeftBtn.getCenter().x, s_customMinSkinLeftBtn.getCenter().y, 1.1f, ink);
+	drawPixelTextCentered(uiFont, ">", s_customMinSkinRightBtn.getCenter().x, s_customMinSkinRightBtn.getCenter().y, 1.1f, ink);
+	drawPixelTextCentered(uiFont, "Skin: " + s_minionSkins[s_customMinionSkinIdx], rightX + rightW * 0.5f, rY + selectorH * 0.5f, kBookBodyScale, ink);
+	rY += selectorH + 34.0f;
+
+	drawBookSectionUnderline(uiFont, "SPELL EFFECTS", rightX, rY, kBookSubheaderScale, kBookBodyScale, 130.0f, ink);
+	rY -= 8.0f;
+	drawPixelTextBaseline(uiFont, "Custom Spell VFX coming in next update.", rightX + 8.0f, rY + 12.0f, kBookBodyScale, ofColor(105, 100, 95));
+
+	// Back Button
+	float backH = 34.0f;
+	s_customBackBtn.set(rightX + rightW - 110.0f, pa.rightPage.getBottom() - backH - 4.0f, 100.0f, backH);
+	bool hovBack = s_customBackBtn.inside(mx, my);
+	ofSetColor(hovBack ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 20));
+	ofDrawRectRounded(s_customBackBtn, 4.0f);
+	ofNoFill();
+	ofSetLineWidth(1.5f);
+	ofSetColor(ink);
+	ofDrawRectRounded(s_customBackBtn, 4.0f);
+	ofFill();
+	drawPixelTextCentered(uiFont, "< Menu", s_customBackBtn.getCenter().x, s_customBackBtn.getCenter().y, kBookBodyScale, ink);
 }
 
+struct ParsedReplayInfo {
+	std::string path;
+	std::string filename;
+	std::string dateStr;
+	std::string p0;
+	std::string p1;
+	std::string winner;
+	uint32_t seed = 0;
+};
+static std::vector<ParsedReplayInfo> s_parsedReplays;
+static int s_selectedReplayIdx = 0;
+static ofRectangle s_replayWatchBtn, s_replayDeleteBtn, s_replayBackBtn;
+
 void ofApp::drawSaveBrowser() {
-	ofSetColor(ofColor::white);
-	string title = "Watch Replay";
-	ofRectangle titleBox = titleFont.getStringBoundingBox(title, 0, 0);
-	SafeDrawText(titleFont, title, ofGetWidth() / 2 - titleBox.getWidth() / 2, ofGetHeight() * 0.12);
+	if (s_bookState != BOOK_IDLE_OPEN) return;
 
-	// Gather replay files from the game root directory
-	saveFilePaths.clear();
-	try {
-		namespace fs = std::filesystem;
-		fs::path dir = getSavesDirPath();
-		std::vector<std::pair<std::filesystem::file_time_type, fs::path>> files;
-		if (fs::exists(dir)) {
-			for (const auto & entry : fs::directory_iterator(dir)) {
-				if (!entry.is_regular_file()) continue;
-				std::string name = entry.path().filename().string();
-				if (name.size() > 5 && name.substr(name.size() - 5) == ".json" && name.find("replay") != std::string::npos) {
-					files.emplace_back(fs::last_write_time(entry.path()), entry.path());
-				}
-			}
-		}
-		std::sort(files.begin(), files.end(), [](const auto & a, const auto & b) {
-			if (a.first != b.first) return a.first > b.first;
-			return a.second.string() < b.second.string();
-		});
-		saveFilePaths.reserve(files.size());
-		for (const auto & file : files) {
-			saveFilePaths.push_back(file.second.string());
-		}
-	} catch (...) {
-		// ignore
-	}
+	BookPageArea pa = getBookPageArea();
+	ofColor ink(25, 22, 20);
+	int mx = ofGetMouseX();
+	int my = ofGetMouseY();
 
-	float centerX = ofGetWidth() / 2.0f;
-	float startY = ofGetHeight() * 0.2f;
-	float btnW = std::min(800.0f, ofGetWidth() * 0.7f);
-	float btnH = 56.0f;
-	float gap = 12.0f;
-
-	saveFileRects.clear();
-	for (size_t i = 0; i < saveFilePaths.size(); ++i) {
-		ofRectangle r(centerX - btnW / 2, startY + i * (btnH + gap), btnW, btnH);
-		saveFileRects.push_back(r);
-		// Draw
-		bool hovered = (saveBrowserHoveredIndex == (int)i);
-		bool pending = (networkPending.saveBrowserPendingIndex == (int)i);
-		if (hovered || r.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "save_file_" + ofToString(i);
-		// If pending selection, highlight it (lighter + white outline)
-		if (pending) {
-			ofSetColor(ofColor(240, 240, 240));
-			ofDrawRectRounded(r, 10);
-			ofPath p;
-			p.rectRounded(r, 10);
-			p.setFilled(false);
-			p.setStrokeWidth(3.0f);
-			p.setStrokeColor(ofColor::white);
-			p.draw();
-		} else {
-			ofSetColor(hovered ? ofColor::lightGray : ofColor::white);
-			ofDrawRectRounded(r, 10);
-			ofPath p;
-			p.rectRounded(r, 10);
-			p.setFilled(false);
-			p.setStrokeWidth(2.0f);
-			p.setStrokeColor(ofColor::black);
-			p.draw();
-		}
-
-		// Compose display text with timestamp (show filename only)
-		std::string display;
+	// Scan folder for replays
+	static float s_lastReplayScanTime = 0.0f;
+	if (ofGetElapsedTimef() - s_lastReplayScanTime > 2.0f) {
+		s_lastReplayScanTime = ofGetElapsedTimef();
+		s_parsedReplays.clear();
 		try {
 			namespace fs = std::filesystem;
-			fs::path p(saveFilePaths[i]);
-			display = p.filename().string();
-			auto ftime = fs::last_write_time(p);
-			auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-				ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
-			std::time_t tt = std::chrono::system_clock::to_time_t(sctp);
-			char buf[64];
-			std::strftime(buf, sizeof(buf), "%F %T", std::localtime(&tt));
-			display += " (";
-			display += buf;
-			display += ")";
-		} catch (...) {
-			display = saveFilePaths[i];
+			fs::path dir = getSavesDirPath();
+			if (fs::exists(dir)) {
+				for (const auto & entry : fs::directory_iterator(dir)) {
+					if (!entry.is_regular_file()) continue;
+					std::string name = entry.path().filename().string();
+					if (name.size() > 5 && name.substr(name.size() - 5) == ".json" && name.find("replay") != std::string::npos) {
+						ParsedReplayInfo info;
+						info.path = entry.path().string();
+						info.filename = name;
+
+						auto ftime = fs::last_write_time(entry.path());
+						auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+						std::time_t tt = std::chrono::system_clock::to_time_t(sctp);
+						char buf[32];
+						std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", std::localtime(&tt));
+						info.dateStr = buf;
+
+						try {
+							ofJson j = ofLoadJson(info.path);
+							info.p0 = j.value("player0", "Player 1");
+							info.p1 = j.value("player1", "Player 2");
+							info.winner = j.value("winner", "Completed");
+							info.seed = j.value("seed", 0);
+						} catch (...) {
+							info.p0 = "Player 1";
+							info.p1 = "Player 2";
+							info.winner = "Completed";
+						}
+						s_parsedReplays.push_back(info);
+					}
+				}
+			}
+		} catch (...) { }
+	}
+
+	// Left Page: List of Saved Replays
+	float leftX = pa.leftPage.x + 8.0f;
+	float leftW = pa.leftPage.width - 16.0f;
+	float lY = pa.leftPage.y + 24.0f;
+
+	drawBookSectionUnderline(uiFont, "SAVED REPLAYS", leftX, lY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
+	lY -= 12.0f;
+
+	saveFileRects.clear();
+	if (s_parsedReplays.empty()) {
+		drawPixelTextBaseline(uiFont, "No saved replays found.", leftX + 8.0f, lY + 16.0f, kBookBodyScale, ofColor(105, 100, 95));
+	} else {
+		float rowH = 46.0f;
+		float maxListY = pa.leftPage.getBottom() - 10.0f;
+		for (size_t i = 0; i < s_parsedReplays.size(); ++i) {
+			if (lY + rowH > maxListY) break;
+			ofRectangle r(leftX, lY, leftW, rowH);
+			saveFileRects.push_back(r);
+
+			bool isSel = ((int)i == s_selectedReplayIdx);
+			bool hov = r.inside(mx, my);
+
+			ofSetColor(isSel ? ofColor(120, 40, 20, 35) : (hov ? ofColor(40, 30, 25, 25) : ofColor(40, 30, 25, 10)));
+			ofDrawRectRounded(r, 4.0f);
+			ofNoFill();
+			ofSetLineWidth(isSel ? 1.8f : 1.0f);
+			ofSetColor(ink, isSel ? 220 : 90);
+			ofDrawRectRounded(r, 4.0f);
+			ofFill();
+
+			std::string matchStr = s_parsedReplays[i].p0 + " vs " + s_parsedReplays[i].p1;
+			drawPixelTextBaseline(uiFont, matchStr, leftX + 8.0f, lY + 18.0f, kBookBodyScale, isSel ? ofColor(130, 35, 15) : ink);
+			drawPixelTextBaseline(uiFont, s_parsedReplays[i].dateStr, leftX + 8.0f, lY + 36.0f, 0.80f, ofColor(105, 100, 95));
+
+			lY += (rowH + 6.0f);
 		}
-
-		ofSetColor(ofColor::black);
-		ofRectangle tb = uiFont.getStringBoundingBox(display, 0, 0);
-		SafeDrawText(uiFont, display, r.getCenter().x - tb.getWidth() / 2, r.getCenter().y + tb.getHeight() / 2);
 	}
 
-	// Back button
-	saveBrowserBackButton.set(centerX - 180, ofGetHeight() - 120, 360, 64);
-	bool backHovered = (saveBrowserHoveredIndex == -2);
-	if (backHovered || saveBrowserBackButton.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "save_back";
-	ofSetColor(backHovered ? ofColor::lightGray : ofColor::white);
-	ofDrawRectRounded(saveBrowserBackButton, 12);
-	ofSetColor(ofColor::black);
-	ofRectangle bb = uiFont.getStringBoundingBox("Back", 0, 0);
-	SafeDrawText(uiFont, "Back", saveBrowserBackButton.getCenter().x - bb.getWidth() / 2, saveBrowserBackButton.getCenter().y + bb.getHeight() / 2);
+	// Right Page: Selected Replay Details & Actions
+	float rightX = pa.rightPage.x + 8.0f;
+	float rightW = pa.rightPage.width - 16.0f;
+	float rY = pa.rightPage.y + 24.0f;
 
-	// Confirmation overlay
-	if (networkPending.saveBrowserConfirmVisible && networkPending.saveBrowserPendingIndex >= 0 && networkPending.saveBrowserPendingIndex < (int)saveFilePaths.size()) {
-		ofSetColor(0, 0, 0, 180);
-		ofDrawRectangle(0, 0, ofGetWidth(), ofGetHeight());
+	drawBookSectionUnderline(uiFont, "MATCH DETAILS", rightX, rY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
+	rY -= 8.0f;
 
-		// Highlight selected file area by drawing a larger light box in center
-		ofRectangle selRect = saveFileRects[networkPending.saveBrowserPendingIndex];
-		ofRectangle highlight = selRect;
-		highlight.scaleFromCenter(1.05);
-		ofSetColor(255);
-		ofDrawRectRounded(highlight, 12);
-		ofPath p;
-		p.rectRounded(highlight, 12);
-		p.setFilled(false);
-		p.setStrokeWidth(4.0f);
-		p.setStrokeColor(ofColor::white);
-		p.draw();
+	if (s_selectedReplayIdx >= 0 && s_selectedReplayIdx < (int)s_parsedReplays.size()) {
+		const auto & rep = s_parsedReplays[s_selectedReplayIdx];
 
-		// Confirmation box
-		namespace fs = std::filesystem;
-		string msg = "Load replay: " + fs::path(saveFilePaths[networkPending.saveBrowserPendingIndex]).filename().string() + "?";
-		ofRectangle mBox = uiFont.getStringBoundingBox(msg, 0, 0);
-		ofRectangle confirmBox(ofGetWidth() / 2 - 360, ofGetHeight() / 2 - 80, 720, 160);
-		ofSetColor(ofColor::white);
-		ofDrawRectRounded(confirmBox, 10);
-		ofSetColor(ofColor::black);
-		SafeDrawText(uiFont, msg, confirmBox.getCenter().x - mBox.getWidth() / 2, confirmBox.getCenter().y - 8);
+		drawPixelTextBaseline(uiFont, "Date: " + rep.dateStr, rightX + 8.0f, rY + 16.0f, kBookBodyScale, ink);
+		rY += 28.0f;
+		drawPixelTextBaseline(uiFont, "Duel: " + rep.p0 + " vs " + rep.p1, rightX + 8.0f, rY + 16.0f, kBookBodyScale, ink);
+		rY += 28.0f;
+		drawPixelTextBaseline(uiFont, "Outcome: " + rep.winner, rightX + 8.0f, rY + 16.0f, kBookBodyScale, ofColor(25, 120, 35));
+		rY += 28.0f;
+		drawPixelTextBaseline(uiFont, "Seed: " + std::to_string(rep.seed), rightX + 8.0f, rY + 16.0f, kBookBodyScale, ofColor(105, 100, 95));
+		rY += 48.0f;
 
-		// Confirm / Cancel buttons
-		saveBrowserConfirmLoadButton.set(confirmBox.getCenter().x - 160 - 12, confirmBox.getCenter().y + 18, 160, 44);
-		if (saveBrowserConfirmLoadButton.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "save_load";
-		saveBrowserConfirmCancelButton.set(confirmBox.getCenter().x + 12, confirmBox.getCenter().y + 18, 160, 44);
-		if (saveBrowserConfirmCancelButton.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "save_cancel";
+		// Watch & Delete Buttons
+		float actBtnH = 38.0f;
+		s_replayWatchBtn.set(rightX + 8.0f, rY, rightW - 16.0f, actBtnH);
+		bool hovWatch = s_replayWatchBtn.inside(mx, my);
+		ofSetColor(hovWatch ? ofColor(30, 130, 45, 60) : ofColor(30, 130, 45, 30));
+		ofDrawRectRounded(s_replayWatchBtn, 4.0f);
+		ofNoFill();
+		ofSetLineWidth(1.8f);
+		ofSetColor(ink);
+		ofDrawRectRounded(s_replayWatchBtn, 4.0f);
+		ofFill();
+		drawPixelTextCentered(uiFont, "Watch Replay", s_replayWatchBtn.getCenter().x, s_replayWatchBtn.getCenter().y, 1.1f, ink);
 
-		ofSetColor(ofColor::lightGray);
-		ofDrawRectRounded(saveBrowserConfirmLoadButton, 8);
-		ofSetColor(ofColor::black);
-		ofRectangle lb = uiFont.getStringBoundingBox("Watch", 0, 0);
-		SafeDrawText(uiFont, "Watch", saveBrowserConfirmLoadButton.getCenter().x - lb.getWidth() / 2, saveBrowserConfirmLoadButton.getCenter().y + lb.getHeight() / 2);
-
-		ofSetColor(ofColor::white);
-		ofDrawRectRounded(saveBrowserConfirmCancelButton, 8);
-		ofSetColor(ofColor::black);
-		ofRectangle cb = uiFont.getStringBoundingBox("Cancel", 0, 0);
-		SafeDrawText(uiFont, "Cancel", saveBrowserConfirmCancelButton.getCenter().x - cb.getWidth() / 2, saveBrowserConfirmCancelButton.getCenter().y + cb.getHeight() / 2);
+		rY += actBtnH + 12.0f;
+		s_replayDeleteBtn.set(rightX + 8.0f, rY, rightW - 16.0f, actBtnH);
+		bool hovDel = s_replayDeleteBtn.inside(mx, my);
+		ofSetColor(hovDel ? ofColor(150, 40, 40, 60) : ofColor(150, 40, 40, 25));
+		ofDrawRectRounded(s_replayDeleteBtn, 4.0f);
+		ofNoFill();
+		ofSetLineWidth(1.5f);
+		ofSetColor(ink, 140);
+		ofDrawRectRounded(s_replayDeleteBtn, 4.0f);
+		ofFill();
+		drawPixelTextCentered(uiFont, "Delete Replay", s_replayDeleteBtn.getCenter().x, s_replayDeleteBtn.getCenter().y, 1.05f, ofColor(160, 40, 40));
 	}
+
+	// Back Button
+	float backH = 34.0f;
+	s_replayBackBtn.set(rightX + rightW - 110.0f, pa.rightPage.getBottom() - backH - 4.0f, 100.0f, backH);
+	bool hovBack = s_replayBackBtn.inside(mx, my);
+	ofSetColor(hovBack ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 20));
+	ofDrawRectRounded(s_replayBackBtn, 4.0f);
+	ofNoFill();
+	ofSetLineWidth(1.5f);
+	ofSetColor(ink);
+	ofDrawRectRounded(s_replayBackBtn, 4.0f);
+	ofFill();
+	drawPixelTextCentered(uiFont, "< Menu", s_replayBackBtn.getCenter().x, s_replayBackBtn.getCenter().y, kBookBodyScale, ink);
 }
 
 void ofApp::drawLobby() {
@@ -14049,75 +14835,135 @@ void ofApp::drawMultiplayerMenu() {
 	int my = ofGetMouseY();
 
 	// =========================================================================
-	// LEFT PAGE: PROFILE, HOST/REFRESH & OPEN MATCHES
+	// LEFT PAGE: PROFILE, BIG HOST BUTTON & OPEN MATCHES
 	// =========================================================================
 	float leftX = pa.leftPage.x + 8.0f;
 	float leftW = pa.leftPage.width - 16.0f;
 	float lY = pa.leftPage.y + 24.0f;
 
 	drawBookSectionUnderline(uiFont, "ONLINE VERSUS", leftX, lY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
+	lY -= 12.0f;
 
+	// Styled Profile Card with Level, Rank, ELO & XP Bar
 	int curLvl = steamManager.getLocalLevel();
+	int curXP = steamManager.getLocalXP();
+	int nextReq = steamManager.getXPRequiredForLevel(curLvl);
+	float xpPct = (nextReq > 0) ? std::clamp((float)curXP / (float)nextReq, 0.0f, 1.0f) : 1.0f;
 	int curElo = steamManager.getLocalElo();
-	auto rank = getMageRank(curElo > 0 ? curElo : 1000);
-	std::string profileTxt = "Lv." + std::to_string(curLvl) + " " + rank.first + " (" + std::to_string(curElo > 0 ? curElo : 1000) + " ELO)";
-	drawPixelTextBaseline(uiFont, profileTxt, leftX, lY, kBookBodyScale, ink);
-	lY += 14.0f;
+	int displayElo = (curElo > 0) ? curElo : 1000;
+	auto rank = getMageRank(displayElo);
 
-	// Host & Refresh Buttons
-	float btnH = 36.0f;
-	float halfW = (leftW - 12.0f) * 0.5f;
-	mpHostButton.set(leftX, lY, halfW, btnH);
-	mpRefreshButton.set(leftX + halfW + 12.0f, lY, halfW, btnH);
+	ofRectangle profileCard(leftX, lY, leftW, 42.0f);
+	ofSetColor(40, 30, 25, 16);
+	ofDrawRectRounded(profileCard, 5.0f);
+	ofNoFill();
+	ofSetLineWidth(1.0f);
+	ofSetColor(ink, 100);
+	ofDrawRectRounded(profileCard, 5.0f);
+	ofFill();
 
-	bool hovHost = !g_inLobby && mpHostButton.inside(mx, my);
-	bool hovRef = !g_inLobby && mpRefreshButton.inside(mx, my);
+	std::string leftProf = "Lv." + std::to_string(curLvl) + "  " + rank.first;
+	std::string rightElo = std::to_string(displayElo) + " ELO";
+	float eloW = uiFont.getStringBoundingBox(rightElo, 0, 0).width;
+	drawPixelTextBaseline(uiFont, leftProf, leftX + 8.0f, lY + 21.0f, kBookBodyScale, ink);
+	drawPixelTextBaseline(uiFont, rightElo, leftX + leftW - eloW - 8.0f, lY + 21.0f, kBookBodyScale, ofColor(115, 50, 25));
+
+	// Sleek XP progress bar inside bottom of profile card
+	float xpBarX = leftX + 8.0f;
+	float xpBarY = lY + 30.0f;
+	float xpBarW = leftW - 16.0f;
+	ofSetColor(40, 30, 25, 45);
+	ofDrawRectRounded(xpBarX, xpBarY, xpBarW, 5.0f, 2.0f);
+	ofSetColor(50, 125, 195, 200);
+	if (xpBarW * xpPct > 1.0f) ofDrawRectRounded(xpBarX, xpBarY, xpBarW * xpPct, 5.0f, 2.0f);
+
+	lY += 54.0f;
+
+	// Big Full-Width Host a Game Button (matches Solo button sizing)
+	float hostBtnH = std::clamp(pa.leftPage.height * 0.13f, 44.0f, 56.0f);
+	mpHostButton.set(leftX, lY, leftW, hostBtnH);
+
+	bool steamOnline = steamManager.isConnected();
+	bool canHost = steamOnline && !g_inLobby && !g_isConnectingToLobby;
+	bool hovHost = canHost && mpHostButton.inside(mx, my);
 	if (hovHost) g_hoveredButtonId = "mp_host";
+
+	if (!steamOnline || g_inLobby) {
+		ofSetColor(90, 85, 80, 22);
+		ofDrawRectRounded(mpHostButton, 6.0f);
+		ofNoFill();
+		ofSetLineWidth(2.0f);
+		ofSetColor(125, 120, 115, 140);
+		ofDrawRectRounded(mpHostButton, 6.0f);
+		ofFill();
+	} else {
+		ofSetColor(hovHost ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 18));
+		ofDrawRectRounded(mpHostButton, 6.0f);
+		ofNoFill();
+		ofSetLineWidth(2.5f);
+		ofSetColor(ink);
+		ofDrawRectRounded(mpHostButton, 6.0f);
+		ofFill();
+	}
+
+	std::string hostLabel = !steamOnline ? "Steam Offline" : (g_inLobby ? "In Lobby" : "Host a Game");
+	drawPixelTextCentered(uiFont, hostLabel, mpHostButton.getCenter().x, mpHostButton.getCenter().y, 1.1f, canHost ? ink : ofColor(130, 125, 120));
+	lY += (hostBtnH + 34.0f);
+
+	// Open Matches Header + Compact Right-Aligned Refresh Button
+	float refW = 86.0f;
+	float refH = 26.0f;
+	mpRefreshButton.set(leftX + leftW - refW, lY - 22.0f, refW, refH);
+	bool canRef = steamOnline && !g_inLobby;
+	bool hovRef = canRef && mpRefreshButton.inside(mx, my);
 	if (hovRef) g_hoveredButtonId = "mp_refresh";
 
-	ofSetColor(hovHost ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 18));
-	ofDrawRectRounded(mpHostButton, 4.0f);
-	ofNoFill();
-	ofSetLineWidth(1.5f);
-	ofSetColor(ink, g_inLobby ? 120 : 255);
-	ofDrawRectRounded(mpHostButton, 4.0f);
-	ofFill();
-	drawPixelTextCentered(uiFont, g_inLobby ? "In Lobby" : "Host Game", mpHostButton.getCenter().x, mpHostButton.getCenter().y, kBookBodyScale, g_inLobby ? ofColor(90, 85, 80) : ink);
-
-	ofSetColor(hovRef ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 18));
+	ofSetColor(hovRef ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 15));
 	ofDrawRectRounded(mpRefreshButton, 4.0f);
 	ofNoFill();
-	ofSetLineWidth(1.5f);
-	ofSetColor(ink, g_inLobby ? 120 : 255);
+	ofSetLineWidth(1.0f);
+	ofSetColor(ink, canRef ? 150 : 70);
 	ofDrawRectRounded(mpRefreshButton, 4.0f);
 	ofFill();
-	drawPixelTextCentered(uiFont, "Refresh", mpRefreshButton.getCenter().x, mpRefreshButton.getCenter().y, kBookBodyScale, g_inLobby ? ofColor(90, 85, 80) : ink);
-	lY += (btnH + 36.0f);
+	drawPixelTextCentered(uiFont, "Refresh", mpRefreshButton.getCenter().x, mpRefreshButton.getCenter().y, kBookBodyScale, canRef ? ink : ofColor(130, 125, 120));
 
-	drawBookSectionUnderline(uiFont, "OPEN MATCHES", leftX, lY, kBookSubheaderScale, kBookBodyScale, 130.0f, ink);
+	drawBookSectionUnderline(uiFont, "OPEN MATCHES", leftX, lY, kBookSubheaderScale, kBookBodyScale, leftW - refW - 10.0f, ink);
+	lY -= 10.0f;
 
 	auto lobbies = steamManager.getLobbyList();
 	mpLobbyButtons.clear();
-	if (lobbies.empty()) {
-		drawPixelTextBaseline(uiFont, "No matches found. Host one above!", leftX, lY, kBookBodyScale, ofColor(70, 65, 60));
+	if (g_isConnectingToLobby) {
+		ofRectangle connBox(leftX, lY, leftW, 34.0f);
+		ofSetColor(40, 30, 25, 22);
+		ofDrawRectRounded(connBox, 4.0f);
+		drawPixelTextCentered(uiFont, "Connecting to match...", connBox.getCenter().x, connBox.getCenter().y, kBookBodyScale, ofColor(115, 50, 25));
+	} else if (!steamOnline) {
+		drawPixelTextBaseline(uiFont, "Connect to Steam to browse lobbies.", leftX, lY + 14.0f, kBookBodyScale, ofColor(90, 85, 80));
+	} else if (lobbies.empty()) {
+		drawPixelTextBaseline(uiFont, "No open matches found. Host one above!", leftX, lY + 14.0f, kBookBodyScale, ofColor(70, 65, 60));
 	} else {
-		for (size_t i = 0; i < lobbies.size() && i < 5; ++i) {
-			ofRectangle lRect(leftX, lY, leftW, 30.0f);
+		float maxListY = pa.leftPage.getBottom() - 6.0f;
+		float rowH = 30.0f;
+		for (size_t i = 0; i < lobbies.size(); ++i) {
+			if (lY + rowH > maxListY) break;
+			ofRectangle lRect(leftX, lY, leftW, rowH);
 			mpLobbyButtons.push_back(lRect);
 			bool hov = !g_inLobby && lRect.inside(mx, my);
 			if (hov) g_hoveredButtonId = "mp_lobby_" + std::to_string(i);
 
-			ofSetColor(hov ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 18));
+			ofSetColor(hov ? ofColor(40, 30, 25, 42) : ofColor(40, 30, 25, 15));
 			ofDrawRectRounded(lRect, 4.0f);
 			ofNoFill();
-			ofSetLineWidth(1.0f);
-			ofSetColor(ink, 120);
+			ofSetLineWidth(hov ? 1.5f : 1.0f);
+			ofSetColor(ink, hov ? 220 : 110);
 			ofDrawRectRounded(lRect, 4.0f);
 			ofFill();
 
-			std::string lTxt = lobbies[i].name + " (" + std::to_string(lobbies[i].numPlayers) + "/4)";
-			drawPixelTextCentered(uiFont, lTxt, lRect.getCenter().x, lRect.getCenter().y, kBookBodyScale, ink);
-			lY += 34.0f;
+			std::string countStr = std::to_string(lobbies[i].numPlayers) + "/4  " + (lobbies[i].numPlayers >= 4 ? "Watch" : "Join");
+			float countW = uiFont.getStringBoundingBox(countStr, 0, 0).width;
+			drawPixelTextBaseline(uiFont, lobbies[i].name, leftX + 8.0f, lY + rowH * 0.72f, kBookBodyScale, ink);
+			drawPixelTextBaseline(uiFont, countStr, leftX + leftW - countW - 8.0f, lY + rowH * 0.72f, kBookBodyScale, hov ? ofColor(25, 120, 35) : ofColor(70, 65, 60));
+			lY += (rowH + 5.0f);
 		}
 	}
 
@@ -14131,19 +14977,42 @@ void ofApp::drawMultiplayerMenu() {
 	if (!g_inLobby) {
 		// --- DEFAULT: GLOBAL LEADERBOARD ---
 		drawBookSectionUnderline(uiFont, "GLOBAL LEADERBOARD", rightX, rY, kBookHeaderScale, kBookBodyScale, 190.0f, ink);
+		rY -= 12.0f;
 
 		auto leaderboard = steamManager.getLeaderboardEntries();
 		if (leaderboard.empty()) {
-			drawPixelTextBaseline(uiFont, "Loading rankings...", rightX, rY, kBookBodyScale, ofColor(70, 65, 60));
+			drawPixelTextBaseline(uiFont, "Loading rankings...", rightX, rY + 14.0f, kBookBodyScale, ofColor(70, 65, 60));
 		} else {
-			for (size_t i = 0; i < leaderboard.size() && i < 9; ++i) {
-				const auto & entry = leaderboard[i];
-				std::string rankStr = "#" + std::to_string(entry.rank) + " " + entry.name;
-				std::string scoreStr = std::to_string(entry.score);
+			std::string localName = steamManager.getLocalPlayerName();
+			drawPixelTextBaseline(uiFont, "MAGE", rightX + 8.0f, rY + 14.0f, 0.85f, ofColor(90, 85, 80));
+			float hdrEloW = uiFont.getStringBoundingBox("ELO", 0, 0).width * 0.85f;
+			drawPixelTextBaseline(uiFont, "ELO", rightX + rightW - hdrEloW - 8.0f, rY + 14.0f, 0.85f, ofColor(90, 85, 80));
+			rY += 22.0f;
 
-				drawPixelTextBaseline(uiFont, rankStr, rightX, rY, kBookBodyScale, ink);
-				drawPixelTextBaseline(uiFont, scoreStr, rightX + rightW - 65.0f, rY, kBookBodyScale, ink);
-				rY += 24.0f;
+			float maxBoardY = pa.rightPage.getBottom() - 6.0f;
+			float rowH = 26.0f;
+			for (size_t i = 0; i < leaderboard.size(); ++i) {
+				if (rY + rowH > maxBoardY) break;
+				const auto & entry = leaderboard[i];
+				bool isMe = (!localName.empty() && entry.name == localName);
+
+				ofRectangle rowR(rightX, rY, rightW, rowH);
+				ofSetColor(isMe ? ofColor(120, 40, 20, 30) : (i % 2 == 0 ? ofColor(40, 30, 25, 18) : ofColor(40, 30, 25, 8)));
+				ofDrawRectRounded(rowR, 3.0f);
+
+				ofColor nameCol = ink;
+				if (isMe)
+					nameCol = ofColor(135, 35, 20);
+				else if (entry.rank == 1)
+					nameCol = ofColor(150, 105, 15);
+
+				std::string rankStr = "#" + std::to_string(entry.rank) + "  " + entry.name;
+				std::string scoreStr = std::to_string(entry.score);
+				float scoreW = uiFont.getStringBoundingBox(scoreStr, 0, 0).width;
+
+				drawPixelTextBaseline(uiFont, rankStr, rightX + 8.0f, rY + rowH * 0.72f, kBookBodyScale, nameCol);
+				drawPixelTextBaseline(uiFont, scoreStr, rightX + rightW - scoreW - 8.0f, rY + rowH * 0.72f, kBookBodyScale, nameCol);
+				rY += (rowH + 4.0f);
 			}
 		}
 	} else {
@@ -14199,8 +15068,33 @@ void ofApp::drawMultiplayerMenu() {
 			rY += 6.0f;
 		}
 
-		// 2. MODIFIERS (Above Chat)
+		// 2. MAP & MODIFIERS (Above Chat)
 		float modBtnH = 26.0f;
+
+		// Map: < Default >
+		s_onlineMapBtn.set(rightX, rY, rightW, modBtnH);
+		ofSetColor(40, 30, 25, 18);
+		ofDrawRectRounded(s_onlineMapBtn, 3.0f);
+		ofNoFill();
+		ofSetLineWidth(1.0f);
+		ofSetColor(ink, 140);
+		ofDrawRectRounded(s_onlineMapBtn, 3.0f);
+		ofFill();
+
+		s_onlineMapLeftBtn.set(rightX + 2.0f, rY + 2.0f, 22.0f, modBtnH - 4.0f);
+		s_onlineMapRightBtn.set(rightX + rightW - 24.0f, rY + 2.0f, 22.0f, modBtnH - 4.0f);
+		bool hovOnlineMapL = isLobbyHost && s_onlineMapLeftBtn.inside(mx, my);
+		bool hovOnlineMapR = isLobbyHost && s_onlineMapRightBtn.inside(mx, my);
+		if (hovOnlineMapL) g_hoveredButtonId = "online_map_l";
+		if (hovOnlineMapR) g_hoveredButtonId = "online_map_r";
+
+		drawPixelTextCentered(uiFont, "<", s_onlineMapLeftBtn.getCenter().x, s_onlineMapLeftBtn.getCenter().y, kBookBodyScale, hovOnlineMapL ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
+		drawPixelTextCentered(uiFont, ">", s_onlineMapRightBtn.getCenter().x, s_onlineMapRightBtn.getCenter().y, kBookBodyScale, hovOnlineMapR ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
+		std::string onlineMapLabel = "Map: " + s_availableMaps[std::clamp(s_onlineMapIndex, 0, (int)s_availableMaps.size() - 1)];
+		drawPixelTextCentered(uiFont, onlineMapLabel, s_onlineMapBtn.getCenter().x, s_onlineMapBtn.getCenter().y, kBookBodyScale, ink);
+
+		rY += (modBtnH + 6.0f);
+
 		float halfModW = (rightW - 8.0f) * 0.5f;
 		s_bookLobbyModFoW.set(rightX, rY, halfModW, modBtnH);
 
@@ -15097,33 +15991,51 @@ void ofApp::setupGame() {
 	cam.setPosition(cameraCurrentPos);
 	cam.lookAt(cameraCurrentLookAt);
 
-	// --- BOARD WALLS SETUP ---
-	board[2][2].hasWall = true;
-	board[2][1].hasWall = true;
-	board[3][1].hasWall = true;
-	board[4][1].hasWall = true;
-	board[10][2].hasWall = true;
-	board[10][1].hasWall = true;
-	board[9][1].hasWall = true;
-	board[8][1].hasWall = true;
-	board[2][6].hasWall = true;
-	board[2][7].hasWall = true;
-	board[3][7].hasWall = true;
-	board[4][7].hasWall = true;
-	board[10][6].hasWall = true;
-	board[10][7].hasWall = true;
-	board[9][7].hasWall = true;
-	board[8][7].hasWall = true;
-	board[1][4].hasWall = true;
-	board[2][4].hasWall = true;
-	board[3][4].hasWall = true;
-	board[11][4].hasWall = true;
-	board[10][4].hasWall = true;
-	board[9][4].hasWall = true;
-	board[6][3].hasWall = true;
-	board[5][4].hasWall = true;
-	board[6][5].hasWall = true;
-	board[7][4].hasWall = true;
+	// --- MAP INITIALIZATION (DEFAULT OR CUSTOM COMPACT) ---
+	bool usingCustomMap = (!s_activeCustomMapEncoding.empty() && s_activeCustomMapEncoding.size() >= BOARD_WIDTH * BOARD_HEIGHT);
+	MapEditorTile customGrid[BOARD_WIDTH][BOARD_HEIGHT];
+	if (usingCustomMap) {
+		decodeCompactStringToMapGrid(s_activeCustomMapEncoding, customGrid);
+		floatingKeyInstances.clear();
+
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
+			for (int x = 0; x < BOARD_WIDTH; ++x) {
+				board[x][y].hasWall = customGrid[x][y].hasWall || customGrid[x][y].isVoid;
+				board[x][y].isMagicWall = customGrid[x][y].isMagicWall;
+
+				if (customGrid[x][y].keySet >= 1 && customGrid[x][y].keySet <= 3) {
+					floatingKeyInstances.push_back({ glm::ivec2(x, y), customGrid[x][y].keySet });
+				}
+			}
+		}
+	} else {
+		board[2][2].hasWall = true;
+		board[2][1].hasWall = true;
+		board[3][1].hasWall = true;
+		board[4][1].hasWall = true;
+		board[10][2].hasWall = true;
+		board[10][1].hasWall = true;
+		board[9][1].hasWall = true;
+		board[8][1].hasWall = true;
+		board[2][6].hasWall = true;
+		board[2][7].hasWall = true;
+		board[3][7].hasWall = true;
+		board[4][7].hasWall = true;
+		board[10][6].hasWall = true;
+		board[10][7].hasWall = true;
+		board[9][7].hasWall = true;
+		board[8][7].hasWall = true;
+		board[1][4].hasWall = true;
+		board[2][4].hasWall = true;
+		board[3][4].hasWall = true;
+		board[11][4].hasWall = true;
+		board[10][4].hasWall = true;
+		board[9][4].hasWall = true;
+		board[6][3].hasWall = true;
+		board[5][4].hasWall = true;
+		board[6][5].hasWall = true;
+		board[7][4].hasWall = true;
+	}
 
 	if (!headless) {
 		buildLevelMesh();
@@ -15132,9 +16044,22 @@ void ofApp::setupGame() {
 
 	applyActiveCardSet(g_modifierExperimentalBalancing);
 
-	// --- PLAYER CREATION ---
+	// --- PLAYER CREATION & SPAWN POINT RESOLUTION ---
 	int startingHP = g_modifierCustomMaxHP ? std::clamp(g_customStartingMaxHP, 1, 99) : 15;
 	players.clear();
+
+	std::vector<glm::ivec2> spawnPools[4];
+	if (usingCustomMap) {
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
+			for (int x = 0; x < BOARD_WIDTH; ++x) {
+				int sp = customGrid[x][y].spawnPlayer;
+				if (sp >= 0 && sp < 4) {
+					spawnPools[sp].push_back({ x, y });
+				}
+			}
+		}
+	}
+
 	if (!g_lobbyPlayers.empty()) {
 		int numLobbyPlayers = (int)g_lobbyPlayers.size();
 		for (size_t i = 0; i < g_lobbyPlayers.size(); i++) {
@@ -15145,33 +16070,36 @@ void ofApp::setupGame() {
 			p.summonedOnTurnCycle = -1;
 			p.deck.clear();
 
-			// Corner Placement: 2-Player matches place P1 at Top-Right (opposite corner)
-			if (numLobbyPlayers <= 2) {
+			int pNum = (int)p.playerID;
+			if (usingCustomMap && pNum >= 0 && pNum < 4 && !spawnPools[pNum].empty()) {
+				// Deterministically randomize which candidate spawn point is chosen using currentMapSeed
+				uint32_t spawnSeed = currentMapSeed ^ ((uint32_t)pNum * 2654435761u);
+				std::mt19937 spawnRng(spawnSeed);
+				int pick = std::uniform_int_distribution<int>(0, (int)spawnPools[pNum].size() - 1)(spawnRng);
+				p.x = spawnPools[pNum][pick].x;
+				p.y = spawnPools[pNum][pick].y;
+			} else if (numLobbyPlayers <= 2) {
 				if (p.playerID == 0) {
 					p.x = 0;
 					p.y = BOARD_HEIGHT - 1;
-				} // Bottom Left
-				else {
+				} else {
 					p.x = BOARD_WIDTH - 1;
 					p.y = 0;
-				} // Top Right
+				}
 			} else {
 				if (p.playerID == 0) {
 					p.x = 0;
 					p.y = BOARD_HEIGHT - 1;
-				} // Bottom Left
-				else if (p.playerID == 1) {
+				} else if (p.playerID == 1) {
 					p.x = 0;
 					p.y = 0;
-				} // Top Left
-				else if (p.playerID == 2) {
+				} else if (p.playerID == 2) {
 					p.x = BOARD_WIDTH - 1;
 					p.y = 0;
-				} // Top Right
-				else if (p.playerID == 3) {
+				} else if (p.playerID == 3) {
 					p.x = BOARD_WIDTH - 1;
 					p.y = BOARD_HEIGHT - 1;
-				} // Bottom Right
+				}
 			}
 
 			p.visualPos = gridToWorld(p.x, p.y);
@@ -22684,31 +23612,7 @@ cursor_check_done:;
 			}
 		}
 		// --- DYNAMIC CARD TOOLTIP LOGIC ---
-		if (hoveredCardIndex != -1) {
-			Card & c = currentPlayer.hand[hoveredCardIndex];
-
-			if (c.type == CARD_MASTER_FIST) {
-				int dmg = c.baseDamage;
-				for (const auto & pileCard : currentPlayer.discardPile) {
-					if (pileCard.isHandRelated) dmg += c.masterFistBasePerCard;
-				}
-				if (c.masterFistCountsAllZones) {
-					for (const auto & deckCard : currentPlayer.deck) {
-						if (deckCard.isHandRelated) dmg += c.masterFistBasePerCard;
-					}
-					for (int hi = 0; hi < (int)currentPlayer.hand.size(); ++hi) {
-						if (hi != hoveredCardIndex && currentPlayer.hand[hi].isHandRelated) dmg += c.masterFistBasePerCard;
-					}
-				}
-				if (currentPlayer.flurryOfFistsStacks > 0) {
-					dmg *= (1 + currentPlayer.flurryOfFistsStacks);
-				}
-
-				isShowingTooltip = true;
-				tooltipPos = glm::vec2(x, y - 40);
-				tooltipText = "Current Damage: " + ofToString(dmg) + " Phys";
-			}
-		}
+		// (Master Fist hover damage tooltip removed)
 
 		for (size_t i = 0; i < currentPlayer.hand.size(); i++) {
 			// Only enlarge cards when WE are hovering them, not when opponent hovers
@@ -23323,14 +24227,56 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 	if (g_isGameOver && currentState != STATE_PAUSED && currentState != STATE_SETTINGS) {
 		if (button == OF_MOUSE_BUTTON_LEFT) {
+			// 1. Rematch Button
+			if (gameOverRematchBtn.inside(x, y)) {
+				if (!isMultiplayer) {
+					cleanupGame();
+					setupGame();
+					return;
+				} else {
+					s_localRematchOffered = true;
+					InputCommandPacket cmd = {};
+					cmd.type = PKT_INPUT_COMMAND;
+					cmd.playerID = myLocalPlayerID;
+					cmd.turnNumber = globalTurnCounter;
+					cmd.commandType = CMD_PSEUDO_ACTION;
+					strncpy(cmd.stringData, "OfferRematch", sizeof(cmd.stringData) - 1);
+					cmd.stringData[sizeof(cmd.stringData) - 1] = '\0';
+					sendInputCommand(cmd, true);
+					return;
+				}
+			}
+
+			// 2. Return to Lobby Button
+			if (gameOverReturnLobbyBtn.inside(x, y)) {
+				g_isGameOver = false;
+				isReplayMode = false;
+				s_localRematchOffered = false;
+				s_remoteRematchOffered = false;
+				bool wasMp = isMultiplayer;
+				cleanupGame();
+				if (wasMp) {
+					g_inLobby = true;
+					currentState = STATE_MULTIPLAYER_MENU;
+				} else {
+					currentState = STATE_SINGLEPLAYER_MENU;
+				}
+				return;
+			}
+
+			// 3. Save Replay Button
 			if (gameOverReplayBtn.inside(x, y) && !replaySavedThisMatch) {
 				saveReplay("last_match_replay.json");
 				replaySavedThisMatch = true;
 				return;
 			}
 
+			// 4. Quit to Menu Button
 			if (gameOverReturnBtn.inside(x, y)) {
 				g_isGameOver = false;
+				isReplayMode = false;
+				s_localRematchOffered = false;
+				s_remoteRematchOffered = false;
 				if (isMultiplayer) {
 					steamManager.leaveLobby();
 					isMultiplayer = false;
@@ -23350,6 +24296,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 				}
 				cleanupGame();
 				currentState = STATE_MAIN_MENU;
+				return;
 			}
 		}
 		return; // Block all other input
@@ -23570,24 +24517,246 @@ void ofApp::mousePressed(int x, int y, int button) {
 				}
 			}
 
+			// --- MAP EDITOR MOUSE HANDLING ---
+			if (s_inMapEditor) {
+				if (s_mapExitBtn.inside(x, y)) {
+					s_inMapEditor = false;
+					s_mapEditorTypingName = false;
+					refreshSavedArenasFromDisk();
+					return;
+				}
+				if (s_mapNameInputRect.inside(x, y)) {
+					s_mapEditorTypingName = true;
+					return;
+				} else {
+					s_mapEditorTypingName = false;
+				}
+
+				// Tool Palette Selection
+				MapEditorTool toolOrder[] = {
+					TOOL_WALL, TOOL_MAGIC_WALL, TOOL_TILE, TOOL_VOID,
+					TOOL_SPAWN_P1, TOOL_SPAWN_P2, TOOL_SPAWN_P3, TOOL_SPAWN_P4,
+					TOOL_KEY_C1, TOOL_KEY_C2, TOOL_KEY_C3
+				};
+				for (int i = 0; i < 11; ++i) {
+					if (s_mapToolBtns[i].inside(x, y)) {
+						s_mapEditorTool = toolOrder[i];
+						return;
+					}
+				}
+
+				if (s_mapClearBtn.inside(x, y)) {
+					for (int gx = 0; gx < BOARD_WIDTH; ++gx)
+						for (int gy = 0; gy < BOARD_HEIGHT; ++gy)
+							s_mapGrid[gx][gy] = MapEditorTile();
+					return;
+				}
+
+				if (s_mapSaveBtn.inside(x, y)) {
+					// Validate: Map MUST have at least 1 spawn point for P1, P2, P3, and P4
+					int spawnCounts[4] = { 0, 0, 0, 0 };
+					for (int gy = 0; gy < BOARD_HEIGHT; ++gy) {
+						for (int gx = 0; gx < BOARD_WIDTH; ++gx) {
+							int sp = s_mapGrid[gx][gy].spawnPlayer;
+							if (sp >= 0 && sp < 4 && !s_mapGrid[gx][gy].isVoid && !s_mapGrid[gx][gy].hasWall) {
+								spawnCounts[sp]++;
+							}
+						}
+					}
+
+					bool missingSpawns = false;
+					std::string missingList = "";
+					for (int p = 0; p < 4; ++p) {
+						if (spawnCounts[p] <= 0) {
+							missingSpawns = true;
+							if (!missingList.empty()) missingList += ", ";
+							missingList += "P" + std::to_string(p + 1);
+						}
+					}
+
+					if (missingSpawns) {
+						s_mapEditorErrorMsg = "Cannot save: Missing spawn points for " + missingList + "!";
+						s_mapEditorErrorTime = ofGetElapsedTimef();
+						return;
+					}
+
+					std::string dir = ofToDataPath("Config/Maps", true);
+					ofDirectory d(dir);
+					if (!d.exists()) d.create(true);
+
+					std::string compactStr = encodeMapGridToCompactString(s_mapGrid);
+					ofJson mj;
+					mj["name"] = s_mapEditorName;
+					mj["compact"] = compactStr;
+					ofSaveJson(dir + "/" + s_mapEditorName + ".json", mj);
+
+					s_activeCustomMapEncoding = compactStr;
+					s_mapEditorErrorMsg = "Arena saved successfully!";
+					s_mapEditorErrorTime = ofGetElapsedTimef();
+					refreshSavedArenasFromDisk();
+					return;
+				}
+
+				// Click on Map Grid Tile
+				float uiScale = std::clamp(settingsUIScale * std::min((float)ofGetWidth() / 1920.0f, (float)ofGetHeight() / 1080.0f), 0.65f, 1.4f);
+				float palW = 160.0f * uiScale;
+				float gridAreaX = (20.0f * uiScale) + palW + 30.0f * uiScale;
+				float gridAreaY = (64.0f * uiScale) + 20.0f * uiScale;
+				float gridAvailW = ofGetWidth() - gridAreaX - 30.0f * uiScale;
+				float gridAvailH = ofGetHeight() - gridAreaY - 30.0f * uiScale;
+				float tileSize = std::min(gridAvailW / (float)BOARD_WIDTH, gridAvailH / (float)BOARD_HEIGHT);
+				float gridDrawX = gridAreaX + (gridAvailW - tileSize * BOARD_WIDTH) * 0.5f;
+				float gridDrawY = gridAreaY + (gridAvailH - tileSize * BOARD_HEIGHT) * 0.5f;
+
+				int cellX = (int)((x - gridDrawX) / tileSize);
+				int cellY = (int)((y - gridDrawY) / tileSize);
+				if (cellX >= 0 && cellX < BOARD_WIDTH && cellY >= 0 && cellY < BOARD_HEIGHT) {
+					auto & cell = s_mapGrid[cellX][cellY];
+					if (s_mapEditorTool == TOOL_VOID) {
+						cell = MapEditorTile();
+						cell.isVoid = true;
+					} else if (s_mapEditorTool == TOOL_TILE) {
+						cell.isVoid = false;
+						cell.hasWall = false;
+						cell.isMagicWall = false;
+					} else if (s_mapEditorTool == TOOL_WALL) {
+						cell.isVoid = false;
+						cell.hasWall = !cell.hasWall;
+						cell.isMagicWall = false;
+					} else if (s_mapEditorTool == TOOL_MAGIC_WALL) {
+						cell.isVoid = false;
+						cell.hasWall = true;
+						cell.isMagicWall = !cell.isMagicWall;
+					} else if (s_mapEditorTool >= TOOL_SPAWN_P1 && s_mapEditorTool <= TOOL_SPAWN_P4) {
+						int pNum = s_mapEditorTool - TOOL_SPAWN_P1;
+						cell.isVoid = false;
+						cell.hasWall = false;
+						cell.spawnPlayer = (cell.spawnPlayer == pNum) ? -1 : pNum;
+					} else if (s_mapEditorTool >= TOOL_KEY_C1 && s_mapEditorTool <= TOOL_KEY_C3) {
+						int kNum = (s_mapEditorTool == TOOL_KEY_C1 ? 3 : (s_mapEditorTool == TOOL_KEY_C2 ? 2 : 1));
+						cell.isVoid = false;
+						cell.keySet = (cell.keySet == kNum) ? 0 : kNum;
+					}
+					return;
+				}
+				return;
+			}
+
 			// --- MAIN MENU PAGE BUTTONS ---
 			if (currentState == STATE_MAIN_MENU && s_bookState == BOOK_IDLE_OPEN) {
-				if (mainMenuOnlineButton.inside(x, y)) {
+				if (s_inMapEditorBook) {
+					if (s_arenaBookBackBtn.inside(x, y)) {
+						clickedUI = true;
+						s_inMapEditorBook = false;
+						return;
+					}
+					if (s_arenaBookNewBtn.inside(x, y)) {
+						clickedUI = true;
+						initMapEditorGrid();
+						for (int gx = 0; gx < BOARD_WIDTH; ++gx)
+							for (int gy = 0; gy < BOARD_HEIGHT; ++gy)
+								s_mapGrid[gx][gy] = MapEditorTile();
+						s_mapEditorName = "Custom_Arena";
+						s_inMapEditor = true;
+						return;
+					}
+					for (size_t ri = 0; ri < s_arenaBookListRows.size(); ++ri) {
+						if (s_arenaBookListRows[ri].inside(x, y)) {
+							clickedUI = true;
+							s_selectedArenaBookIdx = (int)ri;
+							return;
+						}
+					}
+					if (s_arenaBookOpenBtn.inside(x, y) && s_selectedArenaBookIdx >= 0 && s_selectedArenaBookIdx < (int)s_savedArenas.size()) {
+						clickedUI = true;
+						initMapEditorGrid();
+						decodeCompactStringToMapGrid(s_savedArenas[s_selectedArenaBookIdx].compactEncoding, s_mapGrid);
+						s_mapEditorName = s_savedArenas[s_selectedArenaBookIdx].name;
+						s_inMapEditor = true;
+						return;
+					}
+					if (s_arenaBookDeleteBtn.inside(x, y) && s_selectedArenaBookIdx >= 0 && s_selectedArenaBookIdx < (int)s_savedArenas.size()) {
+						clickedUI = true;
+						ofFile::removeFile(s_savedArenas[s_selectedArenaBookIdx].path, false);
+						refreshSavedArenasFromDisk();
+						s_selectedArenaBookIdx = std::clamp(s_selectedArenaBookIdx, 0, std::max(0, (int)s_savedArenas.size() - 1));
+						return;
+					}
+					return;
+				}
+
+				if (s_mainMenuMapEditorBtn.inside(x, y)) {
 					clickedUI = true;
-					navigateToMenu(-1, STATE_MULTIPLAYER_MENU);
-				} else if (mainMenuSingleplayerButton.inside(x, y)) {
+					initMapEditorGrid();
+					refreshSavedArenasFromDisk();
+					s_inMapEditorBook = true;
+					return;
+				} else if (s_mainMenuCustomisationBtn.inside(x, y)) {
 					clickedUI = true;
-					navigateToMenu(1, STATE_SINGLEPLAYER_MENU);
-				} else if (mainMenuEncyclopediaButton.inside(x, y)) {
+					currentState = STATE_CUSTOMISATION;
+					return;
+				} else if (s_mainMenuReplaysBtn.inside(x, y)) {
 					clickedUI = true;
-					navigateToMenu(2, STATE_ENCYCLOPEDIA);
-				} else if (mainMenuSettingsButton.inside(x, y)) {
-					clickedUI = true;
-					stateBeforeSettings = STATE_MAIN_MENU;
-					navigateToMenu(-2, STATE_SETTINGS); // Triggers page turn animation
+					saveBrowserReturnState = STATE_MAIN_MENU;
+					g_saveBrowserIsReplayMode = true;
+					currentState = STATE_SAVE_BROWSER;
+					return;
 				} else if (mainMenuQuitButton.inside(x, y)) {
 					clickedUI = true;
 					ofExit();
+					return;
+				}
+			} else if (currentState == STATE_CUSTOMISATION) {
+				if (s_customBackBtn.inside(x, y)) {
+					clickedUI = true;
+					currentState = STATE_MAIN_MENU;
+					return;
+				}
+				if (s_customWizLeftBtn.inside(x, y)) {
+					s_customWizardModelIdx = (s_customWizardModelIdx - 1 + s_wizardModels.size()) % s_wizardModels.size();
+					return;
+				}
+				if (s_customWizRightBtn.inside(x, y)) {
+					s_customWizardModelIdx = (s_customWizardModelIdx + 1) % s_wizardModels.size();
+					return;
+				}
+				if (s_customMinTypeLeftBtn.inside(x, y)) {
+					s_customMinionTypeIdx = (s_customMinionTypeIdx - 1 + s_minionTypes.size()) % s_minionTypes.size();
+					return;
+				}
+				if (s_customMinTypeRightBtn.inside(x, y)) {
+					s_customMinionTypeIdx = (s_customMinionTypeIdx + 1) % s_minionTypes.size();
+					return;
+				}
+				if (s_customMinSkinLeftBtn.inside(x, y)) {
+					s_customMinionSkinIdx = (s_customMinionSkinIdx - 1 + s_minionSkins.size()) % s_minionSkins.size();
+					return;
+				}
+				if (s_customMinSkinRightBtn.inside(x, y)) {
+					s_customMinionSkinIdx = (s_customMinionSkinIdx + 1) % s_minionSkins.size();
+					return;
+				}
+			} else if (currentState == STATE_SAVE_BROWSER) {
+				if (s_replayBackBtn.inside(x, y)) {
+					clickedUI = true;
+					currentState = saveBrowserReturnState;
+					return;
+				}
+				for (size_t i = 0; i < saveFileRects.size(); ++i) {
+					if (saveFileRects[i].inside(x, y)) {
+						s_selectedReplayIdx = (int)i;
+						return;
+					}
+				}
+				if (s_replayWatchBtn.inside(x, y) && s_selectedReplayIdx >= 0 && s_selectedReplayIdx < (int)s_parsedReplays.size()) {
+					loadReplay(s_parsedReplays[s_selectedReplayIdx].filename);
+					currentState = STATE_GAMEPLAY;
+					return;
+				}
+				if (s_replayDeleteBtn.inside(x, y) && s_selectedReplayIdx >= 0 && s_selectedReplayIdx < (int)s_parsedReplays.size()) {
+					ofFile::removeFile(s_parsedReplays[s_selectedReplayIdx].path, false);
+					s_parsedReplays.erase(s_parsedReplays.begin() + s_selectedReplayIdx);
+					s_selectedReplayIdx = std::clamp(s_selectedReplayIdx, 0, std::max(0, (int)s_parsedReplays.size() - 1));
 					return;
 				}
 			} else if (currentState == STATE_MULTIPLAYER_MENU) {
@@ -23637,6 +24806,19 @@ void ofApp::mousePressed(int x, int y, int button) {
 						g_lobbyPlayers.clear();
 						isChatOpen = false;
 						isChatMinimized = true;
+						return;
+					}
+
+					// Map Selector Steppers in Online Lobby
+					if (s_onlineMapLeftBtn.inside(x, y) || s_onlineMapRightBtn.inside(x, y)) {
+						clickedUI = true;
+						if (isHostUser && !s_availableMaps.empty()) {
+							if (s_onlineMapLeftBtn.inside(x, y)) {
+								s_onlineMapIndex = (s_onlineMapIndex - 1 + (int)s_availableMaps.size()) % (int)s_availableMaps.size();
+							} else {
+								s_onlineMapIndex = (s_onlineMapIndex + 1) % (int)s_availableMaps.size();
+							}
+						}
 						return;
 					}
 
@@ -23744,6 +24926,16 @@ void ofApp::mousePressed(int x, int y, int button) {
 					if (isHostUser && (s_bookLobbyStartBtn.inside(x, y) || s_bookLobbyForceStartBtn.inside(x, y))) {
 						clickedUI = true;
 
+						s_activeCustomMapEncoding = "";
+						if (!s_availableMaps.empty() && s_onlineMapIndex < (int)s_availableMaps.size() && s_availableMaps[s_onlineMapIndex] != "Default") {
+							for (const auto & a : s_savedArenas) {
+								if (a.name == s_availableMaps[s_onlineMapIndex]) {
+									s_activeCustomMapEncoding = a.compactEncoding;
+									break;
+								}
+							}
+						}
+
 						bool startAlreadyQueued = false;
 						for (const auto & qCmd : commandQueue) {
 							if (qCmd.commandType == CMD_PSEUDO_ACTION && strcmp(qCmd.stringData, "StartMatch") == 0) {
@@ -23828,7 +25020,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						clickedUI = true;
 						steamManager.refreshLobbies();
 						steamManager.fetchLeaderboard();
-					} else if (mpHostButton.inside(x, y)) {
+					} else if (mpHostButton.inside(x, y) && steamManager.isConnected()) {
 						clickedUI = true;
 						g_isSpectator = false;
 						isMultiplayer = false;
@@ -23947,6 +25139,20 @@ void ofApp::mousePressed(int x, int y, int button) {
 					return;
 				}
 
+				// Map Selector Steppers in Solo Lobby
+				if (s_soloMapLeftBtn.inside(x, y) || s_soloMapRightBtn.inside(x, y)) {
+					clickedUI = true;
+					if (!s_availableMaps.empty()) {
+						if (s_soloMapLeftBtn.inside(x, y)) {
+							s_soloMapIndex = (s_soloMapIndex - 1 + (int)s_availableMaps.size()) % (int)s_availableMaps.size();
+						} else {
+							s_soloMapIndex = (s_soloMapIndex + 1) % (int)s_availableMaps.size();
+						}
+					}
+					return;
+				}
+
+				// Offline Modifiers
 				if (s_soloModFoWBtn.inside(x, y)) {
 					clickedUI = true;
 					s_soloModFoW = !s_soloModFoW;
@@ -23979,6 +25185,16 @@ void ofApp::mousePressed(int x, int y, int button) {
 					g_customStartingMaxHP = s_soloCustomStartingMaxHP;
 					g_modifierExperimentalBalancing = s_soloModExpBal;
 					applyActiveCardSet(g_modifierExperimentalBalancing);
+
+					s_activeCustomMapEncoding = "";
+					if (!s_availableMaps.empty() && s_soloMapIndex < (int)s_availableMaps.size() && s_availableMaps[s_soloMapIndex] != "Default") {
+						for (const auto & a : s_savedArenas) {
+							if (a.name == s_availableMaps[s_soloMapIndex]) {
+								s_activeCustomMapEncoding = a.compactEncoding;
+								break;
+							}
+						}
+					}
 
 					isMultiplayer = false;
 					g_inLobby = false;
@@ -24342,20 +25558,12 @@ void ofApp::mousePressed(int x, int y, int button) {
 		}
 	}
 
-	// Cancel Hosting/Connecting button (Overrides standard Multiplayer Menu clicks!)
-	if (currentState == STATE_MULTIPLAYER_MENU && button == OF_MOUSE_BUTTON_LEFT) {
-		if (g_isHostingLobby || g_isConnectingToLobby) {
+	// Cancel Connecting overlay when not yet inside the in-book lobby
+	if (currentState == STATE_MULTIPLAYER_MENU && !g_inLobby && button == OF_MOUSE_BUTTON_LEFT) {
+		if (g_isConnectingToLobby) {
 			ofRectangle cancelBtn(ofGetWidth() / 2.0f - 100.0f, ofGetHeight() / 2.0f + 80.0f, 200.0f, 50.0f);
 			if (cancelBtn.inside(x, y)) {
-				if (g_isHostingLobby) {
-					std::string webhookURL = "https://discord.com/api/webhooks/1519839989427343360/LTkynjahdzF4CN4Rn7H36rEx9K5jWFcVDkhlsSFBh2uCNExstlepSzIIy7hJSKgrh1eP";
-					std::string playerName = steamManager.getLocalPlayerName();
-					if (playerName.empty()) playerName = "A Mage";
-					sendDiscordWebhook(webhookURL, "**" + playerName + "** has stopped hosting a match.");
-				}
-
 				steamManager.leaveLobby();
-				g_isHostingLobby = false;
 				g_isConnectingToLobby = false;
 			}
 			return; // Consume click
@@ -26130,6 +27338,25 @@ void ofApp::mouseDragged(int x, int y, int button) {
 	mouseMoved(x, y);
 
 	if (isReplayMode && currentState == STATE_GAMEPLAY && button == OF_MOUSE_BUTTON_LEFT) {
+		if (s_replayPlayPauseBtn.inside(x, y)) {
+			s_replayPlaying = !s_replayPlaying;
+			return;
+		}
+		if (s_replaySpeedBtn.inside(x, y)) {
+			if (s_replaySpeed == 1.0f)
+				s_replaySpeed = 2.0f;
+			else if (s_replaySpeed == 2.0f)
+				s_replaySpeed = 4.0f;
+			else
+				s_replaySpeed = 1.0f;
+			return;
+		}
+		if (s_replayExitBtn.inside(x, y)) {
+			isReplayMode = false;
+			cleanupGame();
+			currentState = STATE_MAIN_MENU;
+			return;
+		}
 		if (replayProgressBarRect.inside(x, y)) {
 			float pct = (x - replayProgressBarRect.x) / replayProgressBarRect.width;
 			pct = std::clamp(pct, 0.0f, 1.0f);
@@ -26785,6 +28012,17 @@ void ofApp::mouseScrolled(int x, int y, float scrollX, float scrollY) {
 }
 //--------------------------------------------------------------
 void ofApp::keyPressed(int key) {
+	if (s_inMapEditor && s_mapEditorTypingName) {
+		if (key == OF_KEY_RETURN || key == OF_KEY_ESC) {
+			s_mapEditorTypingName = false;
+		} else if (key == OF_KEY_BACKSPACE) {
+			if (!s_mapEditorName.empty()) s_mapEditorName.pop_back();
+		} else if (key >= 32 && key <= 126 && s_mapEditorName.size() < 24) {
+			s_mapEditorName += (char)key;
+		}
+		return;
+	}
+
 	if (s_bookState == BOOK_CLOSED) {
 		s_animOpen.play();
 		s_bookState = BOOK_OPENING;
@@ -27221,67 +28459,7 @@ void ofApp::keyPressed(int key) {
 		return;
 	}
 
-	// Quick End Turn hotkey: 'E' -> act like clicking End Turn
-	if ((key == 'e' || key == 'E') && currentState == STATE_GAMEPLAY) {
-		if (isChatOpen || isCardSpawnerOpen) return;
-
-		// Strictly block the 'E' key if it is the AI's turn or Opponent's turn!
-		if (!isMyTurn()) return;
-		if (endTurnLocked) return;
-
-		// Do not allow ending turn while actively aiming a target or interacting with a modal choice menu
-		if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_MENU || cardInteractionState == CARD_INTERACTION_STATE_STATUS) {
-			queueFloatingTextVisual(glm::vec3(endTurnButtonRect.getCenter().x, endTurnButtonRect.getCenter().y, 0.0f), "Finish targeting first", ofColor::yellow);
-			return;
-		}
-		// Ghost form check similar to mouse click
-		bool needsReloc = false;
-		CHECK_NEEDS_RELOCATE_INLINE(currentPlayerIndex, needsReloc);
-		if (needsReloc) {
-			bool canEscape = false;
-			int effAP = currentAP;
-			for (const auto & c : players[currentPlayerIndex].hand) {
-				int cCost = getEffectiveCardCostForPlayer(players[currentPlayerIndex], c);
-				if (cCost <= effAP) {
-					if (c.type == CARD_SPRINT)
-						effAP += 2;
-					else if (c.apGain > cCost)
-						effAP += (c.apGain - cCost);
-				}
-			}
-			if (effAP > 0) canEscape = true;
-
-			if (canEscape) {
-				queueFloatingTextVisual(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "Move out of wall/unit!", ofColor::red);
-				return;
-			} else {
-				InputCommandPacket cmd = {};
-				cmd.type = PKT_INPUT_COMMAND;
-				cmd.playerID = myLocalPlayerID;
-				cmd.commandId = 0;
-				cmd.turnNumber = globalTurnCounter;
-				cmd.commandType = CMD_PSEUDO_ACTION;
-				cmd.params[0] = currentPlayerIndex;
-				strncpy(cmd.stringData, "TriggerGhostRelocate", sizeof(cmd.stringData) - 1);
-				sendInputCommand(cmd, true);
-				return;
-			}
-		}
-		endTurnLocked = true;
-		if (isMultiplayer) {
-			InputCommandPacket cmd = {};
-			cmd.type = PKT_INPUT_COMMAND;
-			cmd.playerID = myLocalPlayerID;
-			cmd.seq = 0;
-			cmd.commandId = 0;
-			cmd.turnNumber = globalTurnCounter;
-			cmd.commandType = CMD_END_TURN;
-			sendInputCommand(cmd, true);
-		} else {
-			requestStartNewTurn();
-		}
-		return;
-	}
+	// End Turn hotkey removed
 
 	// Handle Encyclopedia scrolling
 	if (isCardEncyclopediaOpen) {
@@ -30897,8 +32075,9 @@ void ofApp::simulationTick() {
 	}
 	inSimulationTick = true;
 
-	// If watching a replay, inject the recorded commands at the exact frame they happened!
+	// If watching a replay, respect pause and inject commands
 	if (isReplayMode) {
+		if (!s_replayPlaying) return;
 		while (replayPlaybackIndex < replayPlaybackQueue.size() && replayPlaybackQueue[replayPlaybackIndex].frame <= simulationFrame) {
 			queueInputCommand(replayPlaybackQueue[replayPlaybackIndex].cmd);
 			replayPlaybackIndex++;
@@ -33353,6 +34532,32 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 
 			queueVisualDiceRoll(pos, numDice, sides, raw, total, PURPOSE_DEBUG, pIdx, duration);
 			ofLogNotice("Debug") << "Deterministic Debug Roll: " << numDice << "d" << sides << " = " << total;
+			break;
+		}
+
+		if (actionName == "OfferRematch") {
+			if (cmd.playerID == (uint32_t)myLocalPlayerID) {
+				s_localRematchOffered = true;
+			} else {
+				s_remoteRematchOffered = true;
+			}
+			addGameLog(getPlayerNameByID(cmd.playerID) + " offered a rematch!");
+
+			if (s_localRematchOffered && s_remoteRematchOffered) {
+				s_localRematchOffered = false;
+				s_remoteRematchOffered = false;
+				if (isHost()) {
+					uint32_t nextSeed = (uint32_t)ofGetSystemTimeMillis() ^ (uint32_t)(ofRandom(0, 1) * 0xFFFFFFFF);
+					InputCommandPacket startCmd = {};
+					startCmd.type = PKT_INPUT_COMMAND;
+					startCmd.playerID = myLocalPlayerID;
+					startCmd.commandType = CMD_PSEUDO_ACTION;
+					startCmd.params[0] = (int)nextSeed;
+					strncpy(startCmd.stringData, "StartMatch", sizeof(startCmd.stringData) - 1);
+					startCmd.stringData[sizeof(startCmd.stringData) - 1] = '\0';
+					sendInputCommand(startCmd, true);
+				}
+			}
 			break;
 		}
 
@@ -46028,6 +47233,8 @@ void ofApp::debugSkipDraftRandomCards() {
 }
 //--------------------------------------------------------------
 void ofApp::cleanupGame() {
+	s_localRematchOffered = false;
+	s_remoteRematchOffered = false;
 	s_pendingRemoteChecksums.clear();
 	s_pendingLocalChecksums.clear();
 
@@ -47094,11 +48301,11 @@ void ofApp::loadCardData(const std::string & filePath) {
 
 void ofApp::saveSettings() {
 	ofJson json;
+	json["settingsVersion"] = 2; // Incremented settings format
 	json["inWorldHPMode"] = settingsInWorldHPMode;
 	json["masterVolume"] = settingsMasterVolume;
 	json["menuVolume"] = settingsMenuVolume;
 	json["sfxVolume"] = settingsSfxVolume;
-	// Removed musicMuted/musicLoop from settings persistence
 	json["showFPS"] = settingsShowFPS;
 	json["cameraSensitivity"] = settingsCameraSensitivity;
 	json["invertCameraY"] = settingsInvertCameraY;
@@ -47108,11 +48315,8 @@ void ofApp::saveSettings() {
 	json["framerateSliderValue"] = settingsFramerateSliderValue;
 	json["currentResolutionIndex"] = currentResolutionIndex;
 	json["windowModeState"] = g_windowModeState;
-
-	// --- Save Language Preference ---
 	json["languageIndex"] = g_currentLanguageIndex;
 
-	// Key bindings
 	ofJson kb = ofJson::array();
 	for (const auto & p : settingsKeyBindings) {
 		ofJson obj;
@@ -47156,17 +48360,40 @@ void ofApp::updateAudioVolumes() {
 
 void ofApp::loadSettings() {
 	std::string path = "Config/settings.json";
+
+	// Forced standard baseline defaults for all players:
+	// VSync: ON, Window: Fullscreen (1), In-World HP: Always (0), Master: 100%, Music: 50%, SFX: 100%
+	settingsUseVSync = true;
+	g_windowModeState = 1;
+	isFullscreen = true;
+	settingsInWorldHPMode = 0;
+	settingsMasterVolume = 1.0f;
+	settingsMenuVolume = 0.5f;
+	settingsSfxVolume = 1.0f;
+
 	if (!ofFile(path).exists()) {
-		ofLogNotice("Settings") << "No settings file found; using defaults.";
+		ofLogNotice("Settings") << "No settings file found; writing forced baseline defaults.";
+		saveSettings();
+		updateAudioVolumes();
 		return;
 	}
+
 	try {
 		ofJson json = ofLoadJson(path);
+		int version = json.value("settingsVersion", 0);
+
+		// Overwrite old configurations once to apply the requested baseline
+		if (version < 2) {
+			ofLogNotice("Settings") << "Migrating settings to version 2 baseline defaults.";
+			saveSettings();
+			updateAudioVolumes();
+			return;
+		}
+
 		settingsInWorldHPMode = json.value("inWorldHPMode", settingsInWorldHPMode);
 		settingsMasterVolume = json.value("masterVolume", settingsMasterVolume);
 		settingsMenuVolume = json.value("menuVolume", settingsMenuVolume);
 		settingsSfxVolume = json.value("sfxVolume", settingsSfxVolume);
-		// Removed musicMuted/musicLoop from settings load
 		settingsShowFPS = json.value("showFPS", settingsShowFPS);
 		settingsCameraSensitivity = json.value("cameraSensitivity", settingsCameraSensitivity);
 		settingsInvertCameraY = json.value("invertCameraY", settingsInvertCameraY);
@@ -47174,12 +48401,10 @@ void ofApp::loadSettings() {
 		g_settingsUIScale = settingsUIScale;
 		settingsUseVSync = json.value("useVSync", settingsUseVSync);
 		settingsShowHints = json.value("showHints", settingsShowHints);
-
 		settingsFramerateSliderValue = json.value("framerateSliderValue", settingsFramerateSliderValue);
 
-		// Map loaded legacy float back to exact preset index
 		int loadedFPS = (settingsFramerateSliderValue >= 0.999f) ? 0 : (15 + (int)std::round(settingsFramerateSliderValue * 285.0f));
-		s_currentFpsIndex = 1; // Default 60
+		s_currentFpsIndex = 1;
 		for (size_t i = 0; i < s_fpsPresets.size(); ++i) {
 			if (s_fpsPresets[i] == loadedFPS || (loadedFPS >= 240 && s_fpsPresets[i] == 0)) {
 				s_currentFpsIndex = (int)i;
@@ -47190,13 +48415,10 @@ void ofApp::loadSettings() {
 		currentResolutionIndex = json.value("currentResolutionIndex", currentResolutionIndex);
 		g_windowModeState = json.value("windowModeState", g_windowModeState);
 
-		// --- Load Language Preference ---
 		g_currentLanguageIndex = json.value("languageIndex", 0);
 		if (g_currentLanguageIndex < 0 || g_currentLanguageIndex >= (int)g_availableLanguageCodes.size()) g_currentLanguageIndex = 0;
 		loadLanguage(g_availableLanguageCodes[g_currentLanguageIndex]);
-		// --------------------------------
 
-		// Key bindings
 		if (json.contains("keyBindings") && json["keyBindings"].is_array()) {
 			settingsKeyBindings.clear();
 			for (const auto & obj : json["keyBindings"]) {
@@ -47206,16 +48428,12 @@ void ofApp::loadSettings() {
 			}
 		}
 
-		// Apply audio immediately
 		updateAudioVolumes();
-
-		// FIX: Removed applySettings() from here!
-		// Doing it here crashes the game because availableResolutions is empty at this stage of startup.
-		// The game already safely calls applySettings() at the end of setup() naturally!
-
 		ofLogNotice("Settings") << "Loaded settings from " << path;
 	} catch (...) {
-		ofLogError("Settings") << "Failed to load settings from " << path;
+		ofLogError("Settings") << "Failed to load settings from " << path << "; re-saving defaults.";
+		saveSettings();
+		updateAudioVolumes();
 	}
 }
 
@@ -50324,6 +51542,32 @@ void ofApp::processNetworkPackets() {
 
 				// CRITICAL FIX: If this is our own message echoed back by the server, drop it so it doesn't double!
 				if (header->playerID == myLocalPlayerID && myLocalPlayerID != 255) {
+					continue;
+				}
+
+				// Handle map synchronization from host
+				if (strncmp(pkt->message, "\aMAP_DATA:", 10) == 0) {
+					std::string rest = std::string(pkt->message + 10);
+					size_t colon = rest.find(':');
+					if (colon != std::string::npos) {
+						std::string mapName = rest.substr(0, colon);
+						std::string encoding = rest.substr(colon + 1);
+						s_activeCustomMapEncoding = encoding;
+
+						// Ensure map is in client's available map list
+						bool found = false;
+						for (size_t mi = 0; mi < s_availableMaps.size(); ++mi) {
+							if (s_availableMaps[mi] == mapName) {
+								s_onlineMapIndex = (int)mi;
+								found = true;
+								break;
+							}
+						}
+						if (!found) {
+							s_availableMaps.push_back(mapName);
+							s_onlineMapIndex = (int)s_availableMaps.size() - 1;
+						}
+					}
 					continue;
 				}
 
