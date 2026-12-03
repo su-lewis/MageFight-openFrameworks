@@ -2031,35 +2031,35 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 	ofJson levels = ofJson::array();
 
 	// Act I: The Apprentice Trials (1..5)
-	levels.push_back(makeLevelJson(1, 1, "Brawler's Trial", "Brother Marcus, Martial Adept",
-		"Learn AP budgeting, movement, and melee combat. Race keys if needed and use Block against his Hand combos.",
+	levels.push_back(makeLevelJson(1, 1, "Training Grounds", "Kickmaster Frank",
+		"Learn movement, melee combat, AP management. Collect keys to gain cards.",
 		"Campaign_01", 33, 15, 15, 0, 0, false,
 		{ 1, 1, 2, 2, 3, 3, 4, 7, 28, 45, 65, 33 },
-		"Marcus starts with 20 HP, +1 Luck, and +2 AP on Turn 1.",
+		"Kickmaster Frank starts with +2 Luck.",
 		20, 1, 2, false, { 1, 2, 3, 4, 28, 45, 45, 65, 33, 33 }, {}));
 
-	levels.push_back(makeLevelJson(2, 1, "Siege of the Bridge", "Mason Vane, Siege Architect",
-		"Learn wall placement, Fortify, Giant Magic Hand, and Demolition to control choke points.",
+	levels.push_back(makeLevelJson(2, 1, "Grime Grove", "Jason Mold",
+		"Learn wall placement, chaining, pushing and pulling to control choke points.",
 		"Campaign_02", 60, 15, 15, 0, 0, false,
 		{ 25, 25, 47, 47, 50, 13, 57, 39, 54, 60 },
-		"Vane starts with 20 HP and 2 pre-built Stone Wall Units guarding his flanks.",
+		"Jason Mold starts with his brother Wall Unit on the board.",
 		20, 0, 0, false, { 25, 47, 47, 50, 13, 57, 57, 39, 60, 60 }, { { 10, 11, 1, 1, 5 }, { 10, 12, 1, 1, 5 } }));
 
-	levels.push_back(makeLevelJson(3, 1, "The Iron Shell", "Warden Oakhaven, Iron Shell",
-		"Break high Defence with Piercing (Stab/Shoot Arrow), Dispel timing, and avoid Tortoise Shell Spikes.",
+	levels.push_back(makeLevelJson(3, 1, "The Iron Lung", "Warden Ironsides",
+		"Break high Defences with its Piercing weakness while avoiding Tortoise Shell Spikes.",
 		"Campaign_03", 46, 15, 15, 0, 0, false,
 		{ 3, 3, 5, 5, 14, 21, 59, 43, 39, 66, 46 },
-		"Oakhaven starts with 22 HP and +2 Turn 1 AP to bunker immediately.",
+		"Warden Ironsides starts with Blocking Boon in their deck.",
 		22, 0, 2, false, { 3, 5, 5, 14, 21, 43, 39, 66, 46, 46 }, {}));
 
-	levels.push_back(makeLevelJson(4, 1, "Phantom Hunt", "Vespera, Shadow Stalker",
-		"Counter Ghost wall-phasing with Holy damage (Smite / Burst of Light) and watch your deck top.",
+	levels.push_back(makeLevelJson(4, 1, "Spectre Alley", "Ira Shadowwalker",
+		"Counter Ghost wall-phasing with Holy damage and watch out for deck disruption.",
 		"Campaign_04", 56, 15, 15, 0, 0, false,
 		{ 15, 65, 8, 8, 48, 48, 27, 26, 14, 56 },
-		"Fog of War is enabled! Vespera starts with +2 AP on Turn 1.",
+		"Fog of War is enabled!",
 		18, 0, 2, true, { 15, 65, 8, 48, 27, 26, 56, 56 }, {}));
 
-	levels.push_back(makeLevelJson(5, 1, "Act I Boss: The Vitalist", "Prior Solis, Vitalist",
+	levels.push_back(makeLevelJson(5, 1, "Act I Boss: The Transhumanist", "Prior Solis, Vitalist",
 		"ACT I BOSS: Rush keys and deal burst damage before Solis scales past 30 Max HP with Constitution Boon!",
 		"Campaign_05", 63, 15, 15, 0, 0, false,
 		{ 43, 43, 58, 58, 29, 42, 21, 68, 66, 64, 63 },
@@ -49075,6 +49075,12 @@ void ofApp::cleanupGame() {
 	waitingForClientHandshake = false;
 	hostWaitingForClientsReadyStartTime = 0.0f;
 	g_lobbyPlayers.clear();
+	s_isCampaignMode = false;
+	s_campaignMatchResultProcessed = false;
+	s_campaignRewardDraftActive = false;
+	s_campaignRewardPicksLeft = 0;
+	s_campaignRewardOptions.clear();
+	s_campaignRewardSelectedIdx = -1;
 	s_isCampaignMode = false;
 	s_campaignMatchResultProcessed = false;
 	s_campaignRewardDraftActive = false;

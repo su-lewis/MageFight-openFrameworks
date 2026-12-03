@@ -3,7 +3,9 @@ Design, Art Direction & Audio
 
     Original Concept & Ruleset: ComplexGame
 
-    Card Art Curation: ComplexGame
+    Card Art Image: alice.ig1
+
+    Card Art Image Curation: ComplexGame
 
     Music: Peace out Pat
 
@@ -23,7 +25,9 @@ Unit Models
 
     Assistant: "Battlemage Wizard" (https://skfb.ly/prpzo) by Axinovium — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
 
-    Demon: "Demonic Horned Horror Knight" (https://skfb.ly/pFrnS) by Pigcraft — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+    Tormentor: "Demonic Horned Horror Knight" (https://skfb.ly/pFrnS) by Pigcraft — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+    Demon: "Under world Demon" (https://skfb.ly/ptPT7) by patromes is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
 
     Faerie: "Emerald Crystal Sorceress" (https://sketchfab.com/3d-models/emerald-crystal-sorceress-5fb5b19ff7b5446c8afdc3441a4d6e69)
 
@@ -56,3 +60,13 @@ Unit Models
     Wall Unit Base: "Tree Golem" (https://skfb.ly/ptLpW) by patromes — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
 
     Wolf: "Werewolf with fur" (https://skfb.ly/o7BpI) by gilles.schaeck — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+    Tank: "1920s Tin Toy Tanks Type B" (https://skfb.ly/oKvU8) by Mad_Lobster_Workshop is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
+
+    Monk: https://mcsteeg.itch.io/psx-villager-man-character
+
+    Apprentice: "Young Mage" (https://skfb.ly/pupUG) by Brian Trepanier is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
+
+    Kobold King: https://sketchfab.com/3d-models/kobold-lord-f0034db60aee43f092679a87be999345
+
+    
