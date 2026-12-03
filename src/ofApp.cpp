@@ -19732,21 +19732,27 @@ void ofApp::drawGame() {
 				}
 			}
 
-			// MAGIC WALL EFFECT GLOW
+			// MAGIC WALL EFFECT GLOW (traces WallUnit silhouette at slightly larger scale)
 			if (player.isMagicWallUnit) {
-				float pulseAlpha = 90.0f + 60.0f * sin(ofGetElapsedTimef() * 2.0f + player.x * 0.7f + player.y * 0.5f);
+				float pulseAlpha = 95.0f + 55.0f * sin(ofGetElapsedTimef() * 2.0f + player.x * 0.7f + player.y * 0.5f);
 				int alpha = static_cast<int>(ofClamp(pulseAlpha, 0.0f, 255.0f));
+				float centerY = hasVerts ? ((meshMax.y - meshMin.y) * 0.5f) : 0.0f;
+
+				ofDisableLighting();
+				glDepthMask(GL_FALSE);
 				ofEnableBlendMode(OF_BLENDMODE_ADD);
-				ofSetColor(148, 0, 211, alpha);
+				ofSetColor(155, 25, 240, alpha);
 				glEnable(GL_POLYGON_OFFSET_FILL);
 				glPolygonOffset(-1.0f, -1.0f);
 
 				ofPushMatrix();
-				ofMultMatrix(currentModel->getModelMatrix());
+				ofTranslate(0.0f, centerY, 0.0f);
+				ofScale(1.06f, 1.05f, 1.06f);
+				ofTranslate(0.0f, -centerY, 0.0f);
 				for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 					ofPushMatrix();
 					ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
-					glBindTexture(GL_TEXTURE_2D, 0); // Glow shouldn't use texture
+					glBindTexture(GL_TEXTURE_2D, 0);
 					glDisable(GL_TEXTURE_2D);
 					drawCachedModelMeshFaces(currentModel, mi);
 					glEnable(GL_TEXTURE_2D);
@@ -19755,7 +19761,9 @@ void ofApp::drawGame() {
 				ofPopMatrix();
 
 				glDisable(GL_POLYGON_OFFSET_FILL);
-				ofSetColor(unitTint);
+				glDepthMask(GL_TRUE);
+				ofEnableLighting();
+				ofSetColor(255);
 				safeEnableAlphaBlending();
 			}
 
@@ -23004,7 +23012,7 @@ void ofApp::drawGame() {
 	string optionalBtnText = "Done";
 	if (cardInteractionState == CARD_INTERACTION_STATE_PLACING) {
 		if (interactingCardType == CARD_CALL_FOR_KOBOLDS && koboldsRemainingToPlace > 0) isOptionalInteraction = true;
-		if (interactingCardType == CARD_CALL_FOR_WOLVES && wolfSummonStage > 0) isOptionalInteraction = true;
+		if (interactingCardType == CARD_CALL_FOR_WOLVES && wolfSummonStage == 2) isOptionalInteraction = true;
 	} else if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING) {
 		if (interactingCardType == CARD_FORM_OF_TORTOISE || interactingCardType == CARD_BLOCKING_BOON) isOptionalInteraction = true;
 	}
@@ -35072,8 +35080,13 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			wolfSummonCount++;
 
 			if (wolfSummonStage == 1) {
-				wolfSummonStage = 99; // Waiting for coinflip result
+				wolfSummonStage = 99; // Locked while waiting for coinflip result
+				cardInteractionState = CARD_INTERACTION_STATE_IDLE;
+				clearHighlights();
+				calculateTargetHighlights();
+				advanceCardState(CARD_PLAY_STATE_EFFECT_SEQUENCE);
 
+				beginEffectSequence();
 				std::vector<int> rawFlip;
 				int flip = resolveDiceRollDetailed(1, 2, rawFlip);
 				currentEffectSequence.blackboard[0] = flip;
@@ -36033,9 +36046,19 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			int cardsToRemove = currentEffectSequence.blackboard[1];
 			ofLogNotice("Psionic") << "Removing " << cardsToRemove << " cards from " << psionicWaveTargetIndices.size() << " targets.";
 
+			if (psionicWaveTargetIndices.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+				spawnFloatingText(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "No Targets in Radius", ofColor::gray);
+			}
+
+			int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+			int animSlotOffset = 0;
 			for (int pIndex : psionicWaveTargetIndices) {
 				Player * target = getPlayer(pIndex);
 				if (!target) continue;
+
+				int targetOwner = target->isMinion ? target->ownerID : target->playerID;
+				bool hideBurnedCard = g_modifierFogOfWar && (localTeam != 255) && (targetOwner != localTeam);
+				ofRectangle dRect = getUnitDeckScreenRect(pIndex);
 
 				int removedCount = 0;
 				for (int k = 0; k < cardsToRemove; ++k) {
@@ -36043,14 +36066,17 @@ bool ofApp::processEffectOp(EffectOp & op) {
 						Card c = target->deck.back();
 						target->deck.pop_back();
 
-						if (isMultiplayer) {
+						if (!hideBurnedCard && !headless) {
 							RemovedCardAnimation anim;
 							anim.card = c;
-							anim.startPos = glm::vec2(ofGetWidth() / 2.0f + (removedCount * 40.0f - 80.0f), ofGetHeight() / 2.0f - 50.0f);
-							anim.startTime = ofGetElapsedTimef() + (removedCount * 0.15f);
-							anim.currentScale = 1.8f;
+							anim.flyStartPos = dRect.getCenter();
+							anim.flyStartScale = 0.45f;
+							anim.startPos = glm::vec2(ofGetWidth() / 2.0f + ((animSlotOffset % 5) * 45.0f - 90.0f), ofGetHeight() / 2.0f - 40.0f);
+							anim.startTime = ofGetElapsedTimef() + (animSlotOffset * 0.15f);
+							anim.currentScale = 1.6f;
 							anim.currentAlpha = 255.0f;
 							activeRemovedCardAnimations.push_back(anim);
+							animSlotOffset++;
 						}
 
 						removedCount++;
@@ -36060,7 +36086,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				if (removedCount > 0) {
 					queueFloatingTextVisual(gridToWorld(target->x, target->y), "-" + ofToString(removedCount) + " Cards", ofColor::purple);
 				} else {
-					queueFloatingTextVisual(gridToWorld(target->x, target->y), "Deck Empty!", ofColor::gray);
+					spawnFloatingText(gridToWorld(target->x, target->y), "Deck Empty!", ofColor::gray);
 				}
 			}
 			psionicWaveTargetIndices.clear();
@@ -37094,10 +37120,10 @@ bool ofApp::processEffectOp(EffectOp & op) {
 		}
 		glm::vec3 textPos = summoner ? gridToWorld(summoner->x, summoner->y) : glm::vec3(0, 0, 0);
 
-		if (flipResult == 1) {
+		if (flipResult != 2) {
 			// TAILS: FAIL
 			ofLogNotice("Wolves") << "Tails! The call fizzles.";
-			queueFloatingTextVisual(textPos, "Fizzles...", ofColor::gray);
+			spawnFloatingText(textPos, "Tails - No 2nd Wolf", ofColor::gray);
 
 			updateCardInteractionState(CARD_INTERACTION_STATE_IDLE, -1, CARD_NONE);
 			wolfSummonStage = 0;
@@ -40470,13 +40496,30 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			queueVisualDiceRoll(visPos + glm::vec3(0, 0.5f, 0), uN, uS, rawDest, destCount, PURPOSE_DEBUG, currentPlayerIndex, 1.0f, "Psionic Wave Amount Roll");
 		}
 
+		auto getWallIgnoringFaceDistFeet = [](int x1, int y1, int x2, int y2) -> int {
+			if (x1 == x2 && y1 == y2) return 0;
+			int cx2 = x1 * 2 + 1, cy2 = y1 * 2 + 1;
+			int tx2 = x2 * 2 + 1, ty2 = y2 * 2 + 1;
+			const int fDirs[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+			long long best = LLONG_MAX;
+			for (int i = 0; i < 4; ++i) {
+				for (int j = 0; j < 4; ++j) {
+					long long dx = (long long)(cx2 + fDirs[i][0]) - (tx2 + fDirs[j][0]);
+					long long dy = (long long)(cy2 + fDirs[i][1]) - (ty2 + fDirs[j][1]);
+					long long d2 = dx * dx + dy * dy;
+					if (d2 < best) best = d2;
+				}
+			}
+			if (best <= 0) return 1;
+			return (int)std::max(1LL, (long long)std::ceil(std::sqrt((long double)best) * 2.5L - 0.1L));
+		};
+
 		psionicWaveTargetIndices.clear();
 		int cx = currentPlayer.x, cy = currentPlayer.y;
 		for (size_t i = 0; i < players.size(); ++i) {
 			if ((int)i == currentPlayerIndex || players[i].health <= 0) continue;
-			float dx = std::max(0.0f, std::abs((float)(players[i].x - cx)) - 0.5f);
-			float dy = std::max(0.0f, std::abs((float)(players[i].y - cy)) - 0.5f);
-			if (std::sqrt(dx * dx + dy * dy) * 5.0f <= (float)rangeFeet) psionicWaveTargetIndices.push_back((int)i);
+			int neededFeet = getWallIgnoringFaceDistFeet(cx, cy, players[i].x, players[i].y);
+			if (neededFeet <= rangeFeet) psionicWaveTargetIndices.push_back((int)i);
 		}
 		EffectOp waitOp = {};
 		waitOp.type = EffectOpType::WAIT_VISUAL;
@@ -41800,7 +41843,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 	}
 
 	// --- WOLF PLACEMENT HIGHLIGHTING ---
-	if (cardInteractionState == CARD_INTERACTION_STATE_PLACING && interactingCardType == CARD_CALL_FOR_WOLVES) {
+	if (cardInteractionState == CARD_INTERACTION_STATE_PLACING && interactingCardType == CARD_CALL_FOR_WOLVES && (wolfSummonStage == 1 || wolfSummonStage == 2)) {
 		std::vector<glm::vec2> dirs = { { 0, 1 }, { 0, -1 }, { 1, 0 }, { -1, 0 } };
 		for (auto & dir : dirs) {
 			int nx = wolfPlacementSourceX + (int)dir.x;
@@ -46328,6 +46371,24 @@ void ofApp::drawExpandingAOERings(float surfaceY) {
 					int dist = std::abs(x - centerTile.x) + std::abs(y - centerTile.y);
 					if ((float)dist > progress * 1.35f || dist > 1) continue;
 					if (!getClearLosRay(centerF, glm::vec2((float)x, (float)y), CARD_FIREBALL).hasLos) continue;
+				} else if (cType == CARD_PSIONIC_WAVE) {
+					int neededFeet = 0;
+					if (x != centerTile.x || y != centerTile.y) {
+						int cx2 = centerTile.x * 2 + 1, cy2 = centerTile.y * 2 + 1;
+						int tx2 = x * 2 + 1, ty2 = y * 2 + 1;
+						const int fDirs[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+						long long best = LLONG_MAX;
+						for (int fi = 0; fi < 4; ++fi) {
+							for (int fj = 0; fj < 4; ++fj) {
+								long long dx = (long long)(cx2 + fDirs[fi][0]) - (tx2 + fDirs[fj][0]);
+								long long dy = (long long)(cy2 + fDirs[fi][1]) - (ty2 + fDirs[fj][1]);
+								long long d2 = dx * dx + dy * dy;
+								if (d2 < best) best = d2;
+							}
+						}
+						neededFeet = (int)std::max(1LL, (long long)std::ceil(std::sqrt((long double)best) * 2.5L - 0.1L));
+					}
+					if (neededFeet > (int)currentRadiusFeet) continue;
 				} else {
 					int neededFeet = (x == centerTile.x && y == centerTile.y) ? 0 : getRequiredRollForDistance(centerF, glm::vec2((float)x, (float)y));
 					if (neededFeet > (int)currentRadiusFeet) continue;
@@ -49364,23 +49425,34 @@ void ofApp::drawMinionManagerUI() {
 			}
 
 			if (minion.isMagicWallUnit) {
-				float pulseAlpha = 90.0f + 60.0f * sin(ofGetElapsedTimef() * 2.0f);
+				float pulseAlpha = 95.0f + 55.0f * sin(ofGetElapsedTimef() * 2.0f);
 				int alpha = static_cast<int>(ofClamp(pulseAlpha, 0.0f, 255.0f));
+				const auto & mwCache = getOrBuildModelRenderCache(currentModel);
+				glm::vec3 mwCenter = mwCache.hasVerts ? ((mwCache.meshMin + mwCache.meshMax) * 0.5f) : glm::vec3(0.0f);
+
+				glDepthMask(GL_FALSE);
 				ofEnableBlendMode(OF_BLENDMODE_ADD);
-				ofSetColor(148, 0, 211, alpha);
+				ofSetColor(155, 25, 240, alpha);
 				glEnable(GL_POLYGON_OFFSET_FILL);
 				glPolygonOffset(-1.0f, -1.0f);
 				ofPushMatrix();
 				ofMultMatrix(currentModel->getModelMatrix());
+				ofTranslate(mwCenter.x, mwCenter.y, mwCenter.z);
+				ofScale(1.06f, 1.05f, 1.06f);
+				ofTranslate(-mwCenter.x, -mwCenter.y, -mwCenter.z);
 				for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 					ofPushMatrix();
 					ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
+					glBindTexture(GL_TEXTURE_2D, 0);
+					glDisable(GL_TEXTURE_2D);
 					drawCachedModelMeshFaces(currentModel, mi);
+					glEnable(GL_TEXTURE_2D);
 					ofPopMatrix();
 				}
 				ofPopMatrix();
 				glDisable(GL_POLYGON_OFFSET_FILL);
-				ofSetColor(unitTint);
+				glDepthMask(GL_TRUE);
+				ofSetColor(255);
 				safeEnableAlphaBlending();
 			}
 		}
