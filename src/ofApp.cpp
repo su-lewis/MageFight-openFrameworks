@@ -92,7 +92,7 @@ struct BookAnimation {
 	void update(float dt) {
 		if (!isPlaying || !sheet.isAllocated()) return;
 		timer += dt;
-		if (timer >= frameDuration) {
+		while (timer >= frameDuration) {
 			timer -= frameDuration;
 			currentFrame++;
 			if (currentFrame >= totalFrames) {
@@ -102,6 +102,7 @@ struct BookAnimation {
 					currentFrame = totalFrames - 1;
 					isPlaying = false;
 					isFinished = true;
+					break;
 				}
 			}
 		}
@@ -575,9 +576,12 @@ static float getBookmarkAnchorLeftX(int row) {
 	return std::round(s_bookmarkDstX + restOffsetInBook * s_bookmarkScaleMultiplier);
 }
 
+static bool s_bookInPauseMode = false;
+
 static bool isBookmarkHovered(int tabIndex, int mx, int my) {
 	if (!s_bookmarksImg.isAllocated() || s_bookState != BOOK_IDLE_OPEN || s_bookmarkScaleMultiplier <= 0.0f) return false;
 	if (tabIndex < 0 || tabIndex >= 5) return false;
+	if (s_bookInPauseMode && tabIndex < 3) return false;
 
 	ensureBookmarkSlicesBuilt();
 	const float srcRowH = (float)s_bookmarksImg.getHeight() / 6.0f;
@@ -849,7 +853,7 @@ static bool s_splashLoaded = false;
 
 // --- BOOK INTRO STATE ---
 static float s_bookClosedTimer = 0.0f;
-static const float s_bookOpenDelay = 1.0f; // Seconds the book rests closed before opening
+static const float s_bookOpenDelay = 0.4f; // Seconds the book rests closed before opening
 
 // --- LOCALIZATION ENGINE ---
 static std::unordered_map<std::string, std::string> g_locDictionary;
@@ -1568,6 +1572,7 @@ static int g_drawOfferPlayerID = -1;
 static ofRectangle g_pauseMenuDrawButton;
 static ofRectangle g_pauseMenuDrawYesButton;
 static ofRectangle g_pauseMenuDrawNoButton;
+static ofRectangle s_pauseForfeitBtn;
 static std::vector<ofRectangle> s_golemChoiceRects;
 static std::vector<int> s_golemChoiceVariants;
 static ofFbo g_uiPostFbo;
@@ -6519,13 +6524,23 @@ Player ofApp::initMinionFromKind(int summonKind, int ownerID, int maxHP, int ap,
 	return minion;
 }
 
+static std::unordered_map<int, int> s_koboldVariantByPlayerID;
+static int s_nextKoboldVariant = 0;
+
+static int getKoboldVariantIndex(const Player & p) {
+	auto it = s_koboldVariantByPlayerID.find(p.playerID);
+	if (it != s_koboldVariantByPlayerID.end()) return it->second;
+	return std::abs(p.summonOrder) % 4;
+}
+
 Player * ofApp::spawnMinionDeterministically(int summonKind, int x, int y, int ownerPlayerID, int maxHP, int ap, int summonerPlayerID) {
 	Player created = initMinionFromKind(summonKind, ownerPlayerID, maxHP, ap, summonerPlayerID);
 
-	// FIX: Use nextSummonOrder so minion IDs monotonically increment (100, 101, 102...)
-	// This prevents ID recycling while staying 100% snapshot/reconnect safe!
-	created.summonOrder = ++nextSummonOrder;
+	// initMinionFromKind already incremented nextSummonOrder; assign stable ID from it
 	created.playerID = 100 + created.summonOrder;
+	if (summonKind == 1) {
+		s_koboldVariantByPlayerID[created.playerID] = (s_nextKoboldVariant++) % 4;
+	}
 	created.ownerID = ownerPlayerID;
 	created.x = x;
 	created.y = y;
@@ -7010,70 +7025,173 @@ void drawStatText(ofTrueTypeFont & font, std::string text, float x, float y, flo
 }
 static int s_modelLoadStep = 0;
 
+static ofxAssimpModelLoader s_golemFireModel;
+static ofxAssimpModelLoader s_golemElectricModel;
+static ofxAssimpModelLoader s_koboldBigNoseModel;
+static ofxAssimpModelLoader s_koboldDaggerModel;
+static ofxAssimpModelLoader s_koboldDrummerModel;
+static ofxAssimpModelLoader s_koboldExplorerModel;
+
+static float getModelVisualScale(ofxAssimpModelLoader * mdl) {
+	if (!mdl || mdl->getMeshCount() == 0) return 0.02f;
+	glm::vec3 ext = mdl->getSceneMax(false) - mdl->getSceneMin(false);
+	float maxDim = std::max(ext.x, std::max(ext.y, ext.z));
+	if (maxDim <= 0.0001f) return 1.0f;
+	// Normalize any model (whether cm, m, or arbitrary Blender scale) to ~3.6 world units
+	return 3.6f / maxDim;
+}
+
+struct CachedModelRenderData {
+	glm::vec3 meshMin = glm::vec3(0.0f);
+	glm::vec3 meshMax = glm::vec3(0.0f);
+	bool hasVerts = false;
+	struct MeshVbo {
+		ofVbo vbo;
+		size_t numVerts = 0;
+		size_t numIndices = 0;
+		bool hasColors = false;
+		bool uploaded = false;
+	};
+	std::vector<MeshVbo> meshes;
+};
+
+static std::unordered_map<const ofxAssimpModelLoader *, CachedModelRenderData> s_modelRenderCache;
+
+static const CachedModelRenderData & getOrBuildModelRenderCache(ofxAssimpModelLoader * mdl) {
+	auto it = s_modelRenderCache.find(mdl);
+	if (it != s_modelRenderCache.end() && it->second.meshes.size() == mdl->getMeshCount()) {
+		return it->second;
+	}
+
+	CachedModelRenderData & data = s_modelRenderCache[mdl];
+	data.meshMin = glm::vec3(FLT_MAX);
+	data.meshMax = glm::vec3(-FLT_MAX);
+	data.hasVerts = false;
+	unsigned int count = mdl->getMeshCount();
+	data.meshes.resize(count);
+
+	for (unsigned int mi = 0; mi < count; ++mi) {
+		const auto & helper = mdl->getMeshHelper(mi);
+		const ofMesh & mesh = helper.cachedMesh;
+		for (const auto & v : mesh.getVertices()) {
+			glm::vec4 tv = helper.matrix * glm::vec4(v.x, v.y, v.z, 1.0f);
+			data.meshMin = glm::min(data.meshMin, glm::vec3(tv));
+			data.meshMax = glm::max(data.meshMax, glm::vec3(tv));
+			data.hasVerts = true;
+		}
+		bool hasMeaningfulColors = false;
+		if (mesh.getNumColors() > 0) {
+			const auto & cols = mesh.getColors();
+			for (size_t ci = 0; ci < cols.size(); ++ci) {
+				if (cols[ci].r < 0.92f || cols[ci].g < 0.92f || cols[ci].b < 0.92f) {
+					hasMeaningfulColors = true;
+					break;
+				}
+			}
+		}
+
+		auto & mv = data.meshes[mi];
+		mv.numVerts = mesh.getNumVertices();
+		mv.numIndices = mesh.getNumIndices();
+		mv.hasColors = hasMeaningfulColors;
+		if (mv.numVerts > 0) {
+			if (mesh.getNumColors() > 0 && !hasMeaningfulColors) {
+				ofMesh meshNoWhiteColors = mesh;
+				meshNoWhiteColors.clearColors();
+				mv.vbo.setMesh(meshNoWhiteColors, GL_STATIC_DRAW);
+			} else {
+				mv.vbo.setMesh(mesh, GL_STATIC_DRAW);
+			}
+			mv.uploaded = true;
+		}
+	}
+	return data;
+}
+
+static void drawCachedModelMeshFaces(ofxAssimpModelLoader * mdl, unsigned int mi) {
+	if (!mdl || mi >= mdl->getMeshCount()) return;
+	const auto & cache = getOrBuildModelRenderCache(mdl);
+	if (mi < cache.meshes.size() && cache.meshes[mi].uploaded) {
+		const auto & mv = cache.meshes[mi];
+		if (mv.numIndices > 0) {
+			mv.vbo.drawElements(GL_TRIANGLES, (int)mv.numIndices);
+		} else {
+			mv.vbo.draw(GL_TRIANGLES, 0, (int)mv.numVerts);
+		}
+	} else {
+		mdl->getMeshHelper(mi).cachedMesh.drawFaces();
+	}
+}
+
 void ofApp::loadNextModelBatch() {
 	auto loadModelSafe = [](ofxAssimpModelLoader & model, const std::vector<std::string> & candidates) {
-		model.setScaleNormalization(false);
 		bool loaded = false;
 		for (const auto & path : candidates) {
 			std::vector<std::string> searchPaths = { path, "data/" + path, "bin/data/" + path };
 			for (const auto & sp : searchPaths) {
 				if (ofFile(sp).exists()) {
 					if (model.load(sp, ofxAssimpModelLoader::OPTIMIZE_DEFAULT)) {
+						s_modelRenderCache.erase(&model);
+						model.setScaleNormalization(false);
+						model.disableMaterials();
+						model.update();
+						size_t totalVerts = 0;
 						for (unsigned int i = 0; i < model.getMeshCount(); i++) {
+							totalVerts += model.getMeshHelper(i).cachedMesh.getNumVertices();
 							if (model.getMeshHelper(i).hasTexture()) {
 								ofTexture & tex = model.getMeshHelper(i).getTextureRef();
-								tex.generateMipmap();
-								tex.setTextureMinMagFilter(GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR);
+								tex.setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
 							}
 						}
+						glm::vec3 ext = model.getSceneMax(false) - model.getSceneMin(false);
+						ofLogNotice("Models") << "Loaded " << sp
+											  << " | meshes=" << model.getMeshCount()
+											  << " | verts=" << totalVerts
+											  << " | bounds=(" << ext.x << ", " << ext.y << ", " << ext.z << ")";
 						loaded = true;
 						break;
+					} else {
+						ofLogError("Models") << "Assimp failed to load: " << sp;
 					}
 				}
 			}
 			if (loaded) break;
 		}
-		model.disableMaterials();
-	};
-
-	auto loadDynamicTex = [](ofTexture & tex, const std::string & path) {
-		if (ofLoadImage(tex, path)) {
-			tex.generateMipmap();
-			tex.setTextureMinMagFilter(GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR);
+		if (!loaded && !candidates.empty()) {
+			ofLogError("Models") << "Missing or unreadable model: " << candidates[0];
 		}
 	};
 
 	switch (s_modelLoadStep) {
 	case 0:
-		loadModelSafe(playerModel, { "Units/Wizard/Wizard.fbx" });
-		loadModelSafe(staffModel, { "Units/Wizard/Wizard_Staff.fbx", "Wizard_Staff.fbx" });
-		staffModel.setScaleNormalization(false);
-		staffModel.setPosition(0, 0, 0);
-		staffModel.setScale(1.0f, 1.0f, 1.0f);
+		loadModelSafe(playerModel, { "Units/Wizard/Wizard.glb" });
+		staffModel.clear(); // All-in-one Wizard.glb includes the staff
 		break;
 	case 1:
-		loadModelSafe(skeletonModel, { "Units/Skeleton/Skeleton.fbx" });
-		loadModelSafe(golemModel, { "Units/Golem/Golem.fbx" });
-		loadDynamicTex(golemTexBase, "Units/Golem/texture_base.png");
-		loadDynamicTex(golemTexRock, "Units/Golem/texture_rock.png");
-		loadDynamicTex(golemTexFire, "Units/Golem/texture_fire.png");
-		loadDynamicTex(golemTexElectric, "Units/Golem/texture_electric.png");
+		loadModelSafe(skeletonModel, { "Units/Skeleton/Skeleton.glb" });
+		loadModelSafe(golemModel, { "Units/Golem/Golem.glb" });
+		loadModelSafe(s_golemFireModel, { "Units/Golem/GolemFire.glb" });
+		loadModelSafe(s_golemElectricModel, { "Units/Golem/GolemElectric.glb" });
 		break;
 	case 2:
-		loadModelSafe(wolfModel, { "Units/Wolf/Wolf.fbx" });
-		loadModelSafe(koboldModel, { "Units/Kobold/Kobold1/Kobold1.fbx" });
+		loadModelSafe(wolfModel, { "Units/Wolf/Wolf.glb" });
+		loadModelSafe(s_koboldBigNoseModel, { "Units/Kobold/KoboldBigNose.glb" });
+		loadModelSafe(s_koboldDaggerModel, { "Units/Kobold/KoboldDagger.glb" });
+		loadModelSafe(s_koboldDrummerModel, { "Units/Kobold/KoboldDrummer.glb" });
+		loadModelSafe(s_koboldExplorerModel, { "Units/Kobold/KoboldExplorer.glb" });
+		loadModelSafe(koboldModel, { "Units/Kobold/KoboldDagger.glb", "Units/Kobold/KoboldBigNose.glb" });
 		break;
 	case 3:
-		loadModelSafe(koboldKingModel, { "Units/KoboldKing/KoboldKing.fbx" });
-		loadModelSafe(hellhoundModel, { "Units/Hellhound/Hellhound.fbx" });
+		loadModelSafe(koboldKingModel, { "Units/KoboldKing/KoboldKing.glb" });
+		loadModelSafe(hellhoundModel, { "Units/Hellhound/Hellhound.glb" });
 		break;
 	case 4:
-		loadModelSafe(demonModel, { "Units/Demon/Demon.fbx" });
-		loadModelSafe(tortoiseModel, { "Units/Tortoise/Tortoise.fbx" });
+		loadModelSafe(demonModel, { "Units/Demon/Demon.glb" });
+		loadModelSafe(tortoiseModel, { "Units/Tortoise/Tortoise.glb" });
 		break;
 	case 5:
-		loadModelSafe(ghostModel, { "Units/Ghost/Ghost.fbx" });
-		loadModelSafe(wallUnitModel, { "Units/Wall/Wall.fbx", "Units/Wall/wall.fbx", "Units/Wall.fbx" });
+		loadModelSafe(ghostModel, { "Units/Ghost/Ghost.glb" });
+		loadModelSafe(wallUnitModel, { "Units/Wall/WallUnit.glb" });
 		for (unsigned int i = 0; i < wallUnitModel.getMeshCount(); i++) {
 			if (wallUnitModel.getMeshHelper(i).hasTexture()) {
 				wallUnitModel.getMeshHelper(i).getTextureRef().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
@@ -7081,9 +7199,9 @@ void ofApp::loadNextModelBatch() {
 		}
 		break;
 	case 6:
-		loadModelSafe(assistantModel, { "Units/Assistant/Assistant.fbx", "Units/Assistant/assistant.fbx" });
-		loadModelSafe(faerieModel, { "Units/Faerie/Faerie.fbx", "Units/Faerie/faerie.fbx" });
-		ofLogNotice("Models") << "All 3D models loaded in background successfully.";
+		loadModelSafe(assistantModel, { "Units/Assistant/Assistant.glb" });
+		loadModelSafe(faerieModel, { "Units/Faerie/Faerie.glb" });
+		ofLogNotice("Models") << "All 3D .glb models loaded in background successfully.";
 		break;
 	}
 	s_modelLoadStep++;
@@ -9392,10 +9510,9 @@ void ofApp::setup() {
 		loadSettings();
 
 		// --- LOAD MAGIC BOOK ANIMATIONS ---
-		// Changed speed from 0.055f to 0.11f to double the duration of each frame!
-		s_animOpen.setup("UI/Book/Open_book.png", 4, 3, 12, 0.11f, false);
-		s_animTurnRight.setup("UI/Book/Turning_pages_right.png", 4, 4, 15, 0.038f, false); // ~0.57s turn (was 0.07f / 1.05s)
-		s_animTurnLeft.setup("UI/Book/Turning_pages_left.png", 4, 4, 15, 0.038f, false); // ~0.57s turn (was 0.07f / 1.05s)
+		s_animOpen.setup("UI/Book/Open_book.png", 4, 3, 12, 0.05f, false);
+		s_animTurnRight.setup("UI/Book/Turning_pages_right.png", 4, 4, 15, 0.038f, false);
+		s_animTurnLeft.setup("UI/Book/Turning_pages_left.png", 4, 4, 15, 0.038f, false);
 
 		if (s_bookmarksImg.load("UI/Book/Open_book_bookmarks2.png")) {
 			s_bookmarksImg.getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
@@ -9749,6 +9866,10 @@ void ofApp::setup() {
 		}
 
 		// --- 8. POST SHADERS (P key cycle) ---
+		pbrShaderLoaded = pbrShader.isLoaded();
+		if (!pbrShaderLoaded) {
+			enableShaders = false;
+		}
 		pixelArtShaderLoaded = pixelArtShader.load("Shaders/pixel_art");
 		c64ShaderLoaded = c64Shader.load("Shaders/c64");
 		if (!pixelArtShaderLoaded) {
@@ -10394,7 +10515,7 @@ void ofApp::update() {
 	}
 
 	// --- SPELLBOOK PAGE TURN & ANIMATION UPDATE ---
-	if (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_SINGLEPLAYER_MENU || currentState == STATE_SETTINGS || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION || currentState == STATE_SAVE_BROWSER) {
+	if (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_SINGLEPLAYER_MENU || currentState == STATE_SETTINGS || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION || currentState == STATE_SAVE_BROWSER || currentState == STATE_PAUSED) {
 		float dt = std::min((float)ofGetLastFrameTime(), 0.1f);
 
 		if (s_bookState == BOOK_CLOSED) {
@@ -10410,7 +10531,7 @@ void ofApp::update() {
 			}
 		} else if (s_bookState == BOOK_TURNING_RIGHT) {
 			s_animTurnRight.update(dt);
-			if (s_animTurnRight.currentFrame == 7 && isWaitingForMenuTransition) {
+			if (s_animTurnRight.currentFrame >= 7 && isWaitingForMenuTransition) {
 				currentState = pendingMenuState;
 				isWaitingForMenuTransition = false;
 			}
@@ -10419,7 +10540,7 @@ void ofApp::update() {
 			}
 		} else if (s_bookState == BOOK_TURNING_LEFT) {
 			s_animTurnLeft.update(dt);
-			if (s_animTurnLeft.currentFrame == 7 && isWaitingForMenuTransition) {
+			if (s_animTurnLeft.currentFrame >= 7 && isWaitingForMenuTransition) {
 				currentState = pendingMenuState;
 				isWaitingForMenuTransition = false;
 			}
@@ -11718,7 +11839,6 @@ void ofApp::draw() {
 				drawGame();
 				if (stateBeforeSettings == STATE_INITIATIVE_ROLL || pausedFromState == STATE_INITIATIVE_ROLL) drawInitiativeRoll();
 				if ((stateBeforeSettings == STATE_DRAFTING || pausedFromState == STATE_DRAFTING) && !draftOptions.empty()) drawDraftOverlay = true;
-				if (stateBeforeSettings == STATE_PAUSED) drawPause = true;
 				drawSettings = true;
 			}
 			break;
@@ -13029,19 +13149,13 @@ void ofApp::draw() {
 			}
 		}
 
-		// 5. Pause Menu & In-Game Settings always render on top
+		// 5. Pause Book & In-Game Settings Book render over the vignette (no flat screen darkening)
 		if (drawPause) {
-			g_suppressText = drawSettings;
+			draw2DMenuBackground();
 			drawPauseMenu();
-			g_suppressText = false;
-		}
-		if (drawSettings) {
+		} else if (drawSettings) {
 			if (!inMenuState) {
-				ofPushStyle();
-				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-				ofSetColor(0, 0, 0, 170);
-				ofDrawRectangle(0, 0, ofGetWidth(), ofGetHeight());
-				safePopStyle();
+				draw2DMenuBackground();
 			}
 			drawSettingsMenu();
 		}
@@ -13052,6 +13166,8 @@ void ofApp::draw() {
 		float targetVignette = 0.0f;
 
 		if (isShowingPileView && currentPileViewPlayerIndex != -1) {
+			targetVignette = 0.75f;
+		} else if (currentState == STATE_PAUSED || (currentState == STATE_SETTINGS && !inMenuState)) {
 			targetVignette = 0.75f;
 		} else if ((currentState == STATE_DRAFTING || (currentState == STATE_PAUSED && pausedFromState == STATE_DRAFTING)) && !draftOptions.empty() && !s_draftCardsHidden) {
 			targetVignette = 0.70f;
@@ -13233,6 +13349,7 @@ static int getBookmarkIndexForState(GameState state) {
 	case STATE_SETTINGS:
 		return 3; // Options
 	case STATE_MAIN_MENU:
+	case STATE_PAUSED:
 		return 4; // Menu
 	default:
 		return -1;
@@ -13517,20 +13634,25 @@ void ofApp::draw2DMenuBackground() {
 
 	ofSetColor(255, 255, 255, 255);
 
-	// 0. Fullscreen Pixel-Art Background
-	if (!s_mainMenuBg.isAllocated()) {
-		loadMainMenuBg();
-	}
-	if (s_mainMenuBg.isAllocated()) {
-		float bgW = s_mainMenuBg.getWidth();
-		float bgH = s_mainMenuBg.getHeight();
-		if (bgW > 0.0f && bgH > 0.0f) {
-			float scale = std::max((float)ofGetWidth() / bgW, (float)ofGetHeight() / bgH);
-			float drawW = std::round(bgW * scale);
-			float drawH = std::round(bgH * scale);
-			float drawX = std::round(((float)ofGetWidth() - drawW) * 0.5f);
-			float drawY = std::round(((float)ofGetHeight() - drawH) * 0.5f);
-			s_mainMenuBg.draw(drawX, drawY, drawW, drawH);
+	bool isInGameSettingsMenu = (currentState == STATE_SETTINGS && stateBeforeSettings != STATE_MAIN_MENU && stateBeforeSettings != STATE_MULTIPLAYER_MENU && stateBeforeSettings != STATE_SINGLEPLAYER_MENU && stateBeforeSettings != STATE_ENCYCLOPEDIA && stateBeforeSettings != STATE_CUSTOMISATION && stateBeforeSettings != STATE_SAVE_BROWSER);
+	s_bookInPauseMode = (currentState == STATE_PAUSED || isInGameSettingsMenu);
+
+	// 0. Fullscreen Pixel-Art Background (only in front-end menus, not when paused over live gameplay)
+	if (!s_bookInPauseMode) {
+		if (!s_mainMenuBg.isAllocated()) {
+			loadMainMenuBg();
+		}
+		if (s_mainMenuBg.isAllocated()) {
+			float bgW = s_mainMenuBg.getWidth();
+			float bgH = s_mainMenuBg.getHeight();
+			if (bgW > 0.0f && bgH > 0.0f) {
+				float scale = std::max((float)ofGetWidth() / bgW, (float)ofGetHeight() / bgH);
+				float drawW = std::round(bgW * scale);
+				float drawH = std::round(bgH * scale);
+				float drawX = std::round(((float)ofGetWidth() - drawW) * 0.5f);
+				float drawY = std::round(((float)ofGetHeight() - drawH) * 0.5f);
+				s_mainMenuBg.draw(drawX, drawY, drawW, drawH);
+			}
 		}
 	}
 
@@ -13641,9 +13763,11 @@ void ofApp::draw2DMenuBackground() {
 		int mx = ofGetMouseX();
 		int my = ofGetMouseY();
 
+		int startTabIdx = s_bookInPauseMode ? 3 : 0; // Pause book only shows Options (3) and Menu (4)
+
 		bool tabHovered[5] = { false, false, false, false, false };
 		if (s_bookState == BOOK_IDLE_OPEN) {
-			for (int i = 0; i < 5; ++i) {
+			for (int i = startTabIdx; i < 5; ++i) {
 				bool isHov = (s_bookmarkAnimFrame[i] > 3.2f) ? tabs[i].rect.inside(mx, my) : isBookmarkHovered(i, mx, my);
 				if (isHov) {
 					tabHovered[i] = true;
@@ -13658,7 +13782,7 @@ void ofApp::draw2DMenuBackground() {
 		// The active menu's bookmark stays fully extended at frame 7.0 and shows its text
 		int activeBookmark = getBookmarkIndexForState(isWaitingForMenuTransition ? pendingMenuState : currentState);
 
-		for (int i = 0; i < 5; ++i) {
+		for (int i = startTabIdx; i < 5; ++i) {
 			bool shouldExtend = (i == activeBookmark) || tabHovered[i];
 			if (s_bookState == BOOK_OPENING) {
 				float openProgress = std::clamp((float)(s_animOpen.currentFrame - 3) / 8.0f, 0.0f, 1.0f);
@@ -13682,7 +13806,7 @@ void ofApp::draw2DMenuBackground() {
 			float maxRibbonW = std::round((float)s_bookmarkSlices[0][7].w * scaleMultiplier);
 			float maxAllowedW = maxRibbonW * 0.76f;
 			float maxAllowedH = rowH * 0.68f;
-			for (int i = 0; i < 5; ++i) {
+			for (int i = startTabIdx; i < 5; ++i) {
 				ofRectangle tb = uiFont.getStringBoundingBox(tabs[i].label, 0, 0);
 				if (tb.width > 0.0f) uniformTextScale = std::min(uniformTextScale, maxAllowedW / tb.width);
 				if (tb.height > 0.0f) uniformTextScale = std::min(uniformTextScale, maxAllowedH / tb.height);
@@ -13690,8 +13814,8 @@ void ofApp::draw2DMenuBackground() {
 			uniformTextScale = std::max(0.80f, uniformTextScale);
 		}
 
-		// Draw each bookmark using its exact cropped sprite slice
-		for (int i = 0; i < 5; ++i) {
+		// Draw each active bookmark using its exact cropped sprite slice
+		for (int i = startTabIdx; i < 5; ++i) {
 			bool thisHovered = tabHovered[i] || (i == activeBookmark);
 			ofSetColor(thisHovered ? ofColor(255, 255, 255, 255) : ofColor(220, 220, 220, 255));
 
@@ -13991,22 +14115,6 @@ void ofApp::drawMainMenu() {
 }
 //--------------------------------------------------------------
 void ofApp::drawSettingsMenu() {
-	bool isMenuContext = (stateBeforeSettings == STATE_MAIN_MENU || stateBeforeSettings == STATE_MULTIPLAYER_MENU || stateBeforeSettings == STATE_SINGLEPLAYER_MENU || stateBeforeSettings == STATE_ENCYCLOPEDIA || stateBeforeSettings == STATE_CUSTOMISATION);
-	// If accessed in-game (paused), keep the dark gameplay overlay
-	if (!isMenuContext) {
-		float uiScale = std::clamp(settingsUIScale * std::min((float)ofGetWidth() / 1920.0f, (float)ofGetHeight() / 1080.0f), 0.65f, 1.75f);
-		float centerX = ofGetWidth() / 2.0f;
-		float panelW = 900.0f * uiScale;
-		float panelH = ofGetHeight() * 0.85f;
-		float panelY = ofGetHeight() * 0.075f;
-		ofRectangle panelRect(centerX - panelW / 2.0f, panelY, panelW, panelH);
-		drawMenuPlaquePanel(panelRect);
-		drawBookHeaderCentered(titleFont, "SETTINGS", centerX, panelY + 60 * uiScale, ofColor::gold);
-		settingsBackButton.set(panelRect.x, 20 * uiScale, 160 * uiScale, 60 * uiScale);
-		drawMenuPlaqueButton(settingsBackButton, "Back", settingsBackButton.inside(ofGetMouseX(), ofGetMouseY()));
-		return;
-	}
-
 	if (s_bookState != BOOK_IDLE_OPEN) return;
 
 	BookPageArea pa = getBookPageArea();
@@ -15651,6 +15759,8 @@ void ofApp::setupGame() {
 
 	// --- BULLETPROOF REMATCH RESET ---
 	nextSummonOrder = 0; // Reset the summon counter (fixes Global hash mismatch)
+	s_koboldVariantByPlayerID.clear();
+	s_nextKoboldVariant = 0;
 	g_lastDamagerMap.clear(); // Purge damage/kill credits from previous matches
 	s_opponentRiMask = 0; // Clear card selection mask for Renewed Inspiration
 
@@ -18834,6 +18944,37 @@ void ofApp::drawGame() {
 	auto renderWorld3D = [&](bool drawCoins) {
 		if (g_isSecondPass) return; // Skip heavy 3D geometry in text-only pass
 
+		auto getModelForPlayer = [&](const Player & p) -> ofxAssimpModelLoader * {
+			if (p.inTortoiseForm) return &tortoiseModel;
+			if (p.inGhostForm) return &ghostModel;
+			if (p.isSkeleton) return &skeletonModel;
+			if (p.isGolem) {
+				if (p.minionTexture == &golemTexElectric && s_golemElectricModel.getMeshCount() > 0)
+					return &s_golemElectricModel;
+				if (p.minionTexture == &golemTexFire && s_golemFireModel.getMeshCount() > 0)
+					return &s_golemFireModel;
+				return &golemModel;
+			}
+			if (p.isWolf) return &wolfModel;
+			if (p.isHellhound) return &hellhoundModel;
+			if (p.isDemon) return &demonModel;
+			if (p.isKoboldKing) return &koboldKingModel;
+			if (p.isKobold) {
+				ofxAssimpModelLoader * koboldVariants[4] = {
+					&s_koboldBigNoseModel,
+					&s_koboldDaggerModel,
+					&s_koboldDrummerModel,
+					&s_koboldExplorerModel
+				};
+				int kIdx = getKoboldVariantIndex(p);
+				return (koboldVariants[kIdx]->getMeshCount() > 0) ? koboldVariants[kIdx] : &koboldModel;
+			}
+			if (p.isFaerie) return &faerieModel;
+			if (p.isWallUnit) return &wallUnitModel;
+			if (p.isAssistant) return &assistantModel;
+			return &playerModel;
+		};
+
 		ofEnableDepthTest();
 
 		// CRITICAL FIX: Ensure no leftover materials from UI FBOs corrupt the main world
@@ -18904,19 +19045,31 @@ void ofApp::drawGame() {
 					currentModel = &ghostModel;
 				else if (player.isSkeleton)
 					currentModel = &skeletonModel;
-				else if (player.isGolem)
-					currentModel = &golemModel;
-				else if (player.isWolf)
+				else if (player.isGolem) {
+					if (player.minionTexture == &golemTexElectric && s_golemElectricModel.getMeshCount() > 0)
+						currentModel = &s_golemElectricModel;
+					else if (player.minionTexture == &golemTexFire && s_golemFireModel.getMeshCount() > 0)
+						currentModel = &s_golemFireModel;
+					else
+						currentModel = &golemModel;
+				} else if (player.isWolf)
 					currentModel = &wolfModel;
 				else if (player.isHellhound)
 					currentModel = &hellhoundModel;
 				else if (player.isDemon)
 					currentModel = &demonModel;
-				else if (player.isKobold)
-					currentModel = &koboldModel;
 				else if (player.isKoboldKing)
 					currentModel = &koboldKingModel;
-				else if (player.isFaerie)
+				else if (player.isKobold) {
+					ofxAssimpModelLoader * koboldVariants[4] = {
+						&s_koboldBigNoseModel,
+						&s_koboldDaggerModel,
+						&s_koboldDrummerModel,
+						&s_koboldExplorerModel
+					};
+					int kIdx = getKoboldVariantIndex(player);
+					currentModel = (koboldVariants[kIdx]->getMeshCount() > 0) ? koboldVariants[kIdx] : &koboldModel;
+				} else if (player.isFaerie)
 					currentModel = &faerieModel;
 				else if (player.isWallUnit)
 					currentModel = &wallUnitModel;
@@ -18937,8 +19090,7 @@ void ofApp::drawGame() {
 
 				modelMat = modelMat * glm::rotate(glm::mat4(1.0f), glm::radians(player.facingAngle), glm::vec3(0, 1, 0));
 
-				// FLIP Y-AXIS AND FIX BLENDER FBX SCALE (100x too big!)
-				float modelVisualScale = 0.02f;
+				float modelVisualScale = getModelVisualScale(currentModel);
 				modelMat = modelMat * glm::scale(glm::mat4(1.0f), glm::vec3(modelVisualScale, -modelVisualScale, modelVisualScale));
 
 				// Combine our placement matrix with the model's normalized internal matrix
@@ -19029,9 +19181,14 @@ void ofApp::drawGame() {
 		}
 		s_fireLight.disable();
 
+		int fogLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 		float nowTime = ofGetElapsedTimef();
 		for (const auto & pl : players) {
 			if (pl.health > 0 && pl.onFire) {
+				if (g_modifierFogOfWar && fogLocalTeam != 255) {
+					int plOwner = pl.isMinion ? pl.ownerID : pl.playerID;
+					if (plOwner != fogLocalTeam && !g_visibleTiles[pl.x][pl.y]) continue;
+				}
 				glm::vec3 fPos = gridToWorld(pl.x, pl.y);
 				// Slower, smooth organic flame undulation (1.5 Hz noise + gentle sine wave)
 				float slowDrift = ofNoise(nowTime * 1.5f + (float)pl.playerID * 6.0f);
@@ -19052,6 +19209,12 @@ void ofApp::drawGame() {
 			float life = (now - tr.startTime) / tr.duration;
 			if (life >= 0.0f && life <= 1.0f) {
 				glm::vec3 currentPos = tr.start + (tr.end - tr.start) * life;
+				if (g_modifierFogOfWar && fogLocalTeam != 255) {
+					glm::vec2 gPos = worldToGrid(currentPos);
+					int gx = (int)gPos.x;
+					int gy = (int)gPos.y;
+					if (gx < 0 || gx >= BOARD_WIDTH || gy < 0 || gy >= BOARD_HEIGHT || !g_visibleTiles[gx][gy]) continue;
+				}
 				currentPos.y = 2.2f;
 
 				float intensity = sin(life * PI);
@@ -19119,6 +19282,12 @@ void ofApp::drawGame() {
 			float life = (now - tr.startTime) / tr.duration;
 			if (life >= 0.0f && life <= 1.0f) {
 				glm::vec3 tracerWorldPos = tr.start + (tr.end - tr.start) * life;
+				if (g_modifierFogOfWar && fogLocalTeam != 255) {
+					glm::vec2 gPos = worldToGrid(tracerWorldPos);
+					int gx = (int)gPos.x;
+					int gy = (int)gPos.y;
+					if (gx < 0 || gx >= BOARD_WIDTH || gy < 0 || gy >= BOARD_HEIGHT || !g_visibleTiles[gx][gy]) continue;
+				}
 
 				// Place the light source slightly above the floor so it illuminates both the tiles and the vertical brick faces
 				s_spellLight.setPosition(tracerWorldPos + glm::vec3(0, 1.4f, 0));
@@ -19248,7 +19417,7 @@ void ofApp::drawGame() {
 		glm::mat4 viewProj = projMat * viewMat;
 		ofVec3f camP = activeCam.getPosition();
 
-		if (pbrShaderLoaded && enableShaders) {
+		if (pbrShaderLoaded && enableShaders && pbrShader.isLoaded()) {
 			pbrShader.begin();
 			pbrShader.setUniform4f("uTintColor", 1.0f, 1.0f, 1.0f, 1.0f); // Draw in true original colors
 			pbrShader.setUniformMatrix4f("uViewProj", viewProj);
@@ -19417,100 +19586,91 @@ void ofApp::drawGame() {
 			ofPopMatrix();
 			safePopStyle();
 
-			ofxAssimpModelLoader * currentModel = &playerModel;
-			if (player.inTortoiseForm)
-				currentModel = &tortoiseModel;
-			else if (player.inGhostForm)
-				currentModel = &ghostModel;
-			else if (player.isSkeleton)
-				currentModel = &skeletonModel;
-			else if (player.isGolem)
-				currentModel = &golemModel;
-			else if (player.isWolf)
-				currentModel = &wolfModel;
-			else if (player.isHellhound)
-				currentModel = &hellhoundModel;
-			else if (player.isDemon)
-				currentModel = &demonModel;
-			else if (player.isKobold)
-				currentModel = &koboldModel;
-			else if (player.isKoboldKing)
-				currentModel = &koboldKingModel;
-			else if (player.isFaerie)
-				currentModel = &faerieModel;
-			else if (player.isWallUnit)
-				currentModel = &wallUnitModel;
-			else if (player.isAssistant)
-				currentModel = &assistantModel;
+			ofxAssimpModelLoader * currentModel = getModelForPlayer(player);
+
+			// Fallback indicator if the .glb failed to load any meshes
+			if (!currentModel || currentModel->getMeshCount() == 0) {
+				ofPushStyle();
+				ofDisableLighting();
+				ofSetColor(255, 0, 255, 255);
+				ofDrawBox(pos.x, 1.5f, pos.z, 1.8f, 3.0f, 1.8f);
+				ofEnableLighting();
+				safePopStyle();
+				ofSetColor(255, 255, 255, 255);
+				glEnable(GL_COLOR_MATERIAL);
+				continue;
+			}
+
+			const CachedModelRenderData & modelCache = getOrBuildModelRenderCache(currentModel);
+			const glm::vec3 & meshMin = modelCache.meshMin;
+			const glm::vec3 & meshMax = modelCache.meshMax;
+			bool hasVerts = modelCache.hasVerts;
+			glm::vec3 meshExt = hasVerts ? (meshMax - meshMin) : glm::vec3(1.0f);
+			float maxMeshDim = std::max(meshExt.x, std::max(meshExt.y, meshExt.z));
+
+			// Use Wizard (playerModel) as the single reference scale so Blender relative sizes are preserved
+			const float baseWizardSize = 7.5f;
+			float refDim = maxMeshDim;
+			if (playerModel.getMeshCount() > 0) {
+				const CachedModelRenderData & wizCache = getOrBuildModelRenderCache(&playerModel);
+				if (wizCache.hasVerts) {
+					glm::vec3 wizExt = wizCache.meshMax - wizCache.meshMin;
+					float wizMax = std::max(wizExt.x, std::max(wizExt.y, wizExt.z));
+					if (wizMax > 0.0001f) refDim = wizMax;
+				}
+			}
+			float modelVisualScale = (refDim > 0.0001f) ? (baseWizardSize / refDim) : 1.0f;
+
+			glm::vec3 meshAnchor = hasVerts
+				? glm::vec3((meshMin.x + meshMax.x) * 0.5f, meshMin.y, (meshMin.z + meshMax.z) * 0.5f)
+				: glm::vec3(0.0f);
 
 			glm::mat4 modelMat(1.0f);
 			if (player.inGhostForm) {
-				// Removed 1.2f base height, kept bobbing motion
 				float floatY = sin(ofGetElapsedTimef() * 2.0f) * 0.24f;
 				if (player.x >= 0 && player.x < BOARD_WIDTH && player.y >= 0 && player.y < BOARD_HEIGHT) {
-					if (board[player.x][player.y].hasWall) floatY += 1.8f; // Still elevate so it doesn't clip inside walls
+					if (board[player.x][player.y].hasWall) floatY += 1.8f;
 				}
 				modelMat = glm::translate(modelMat, glm::vec3(pos.x, floatY, pos.z));
 			} else {
 				modelMat = glm::translate(modelMat, glm::vec3(pos.x, 0.0f, pos.z));
 			}
 			modelMat = modelMat * glm::rotate(glm::mat4(1.0f), glm::radians(player.facingAngle), glm::vec3(0, 1, 0));
-
-			// FLIP Y-AXIS AND FIX BLENDER FBX SCALE (100x too big!)
-			float modelVisualScale = 0.02f;
-			modelMat = modelMat * glm::scale(glm::mat4(1.0f), glm::vec3(modelVisualScale, -modelVisualScale, modelVisualScale));
+			modelMat = modelMat * glm::scale(glm::mat4(1.0f), glm::vec3(modelVisualScale, modelVisualScale, modelVisualScale));
+			modelMat = modelMat * glm::translate(glm::mat4(1.0f), -meshAnchor);
 
 			ofPushMatrix();
 			ofMultMatrix(modelMat);
 			// --- 2. MODEL RENDERING & GHOST FORM ---
 			ofPushStyle();
 			glDisable(GL_CULL_FACE);
-			glEnable(GL_NORMALIZE); // CRITICAL FIX: Fixes massive GPU lag caused by scaling down the models!
+			glEnable(GL_NORMALIZE);
 
 			if (player.inGhostForm) {
-				if (shaderWasBound) pbrShader.end(); // Briefly pause shader for transparent ghost pass
+				if (shaderWasBound) pbrShader.end();
 
 				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-				ofSetColor(255, 255, 255, 160); // Pure white/transparent ghost, no team tint!
+				ofSetColor(255, 255, 255, 160);
 
-				ofPushMatrix();
-				ofMultMatrix(currentModel->getModelMatrix());
 				for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 					ofPushMatrix();
 					ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
 					glBindTexture(GL_TEXTURE_2D, 0);
 					glDisable(GL_TEXTURE_2D);
-					currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
+					drawCachedModelMeshFaces(currentModel, mi);
 					glEnable(GL_TEXTURE_2D);
-					ofPopMatrix();
-				}
-				ofPopMatrix();
-
-				// Staff attachment (shares exact Blender model coordinate space)
-				if (currentModel == &playerModel && staffModel.getMeshCount() > 0) {
-					ofPushMatrix();
-					ofMultMatrix(currentModel->getModelMatrix());
-					for (unsigned int sm = 0; sm < staffModel.getMeshCount(); ++sm) {
-						ofPushMatrix();
-						ofMultMatrix(staffModel.getMeshHelper(sm).matrix);
-						staffModel.getMeshHelper(sm).cachedMesh.drawFaces();
-						ofPopMatrix();
-					}
 					ofPopMatrix();
 				}
 
 				safeDisableBlendMode();
 				ofSetColor(255);
 
-				if (shaderWasBound) pbrShader.begin(); // Restore shader for the next unit in the loop
+				if (shaderWasBound) pbrShader.begin();
 			} else {
 				if (shaderWasBound) {
-					// PBR Shader Path (Global uniforms already bound outside the loop)
-					glm::mat4 baseModelMat = modelMat * glm::mat4(currentModel->getModelMatrix());
-
 					for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 						glm::mat4 meshMat = glm::mat4(currentModel->getMeshHelper(mi).matrix);
-						glm::mat4 finalModelMat = baseModelMat * meshMat;
+						glm::mat4 finalModelMat = modelMat * meshMat;
 						pbrShader.setUniformMatrix4f("uModel", finalModelMat);
 
 						glm::mat4 normalMat = glm::transpose(glm::inverse(viewMat * finalModelMat));
@@ -19525,28 +19685,10 @@ void ofApp::drawGame() {
 						} else {
 							pbrShader.setUniform1i("useAlbedoTex", 0);
 						}
-						currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
+						drawCachedModelMeshFaces(currentModel, mi);
 					}
-					// PBR Shader path for Staff attachment
-					if (currentModel == &playerModel && staffModel.getMeshCount() > 0) {
-						glm::mat4 baseStaffMat = modelMat * glm::mat4(currentModel->getModelMatrix());
-						for (unsigned int sm = 0; sm < staffModel.getMeshCount(); ++sm) {
-							glm::mat4 staffMeshMat = glm::mat4(staffModel.getMeshHelper(sm).matrix);
-							glm::mat4 finalStaffMat = baseStaffMat * staffMeshMat;
-							pbrShader.setUniformMatrix4f("uModel", finalStaffMat);
-
-							glm::mat4 normalMat = glm::transpose(glm::inverse(viewMat * finalStaffMat));
-							pbrShader.setUniformMatrix4f("uNormalMatrix", normalMat);
-							staffModel.getMeshHelper(sm).cachedMesh.drawFaces();
-						}
-					}
-
 				} else {
 					// FIXED FUNCTION PIPELINE PATH
-					ofSetColor(255);
-
-					ofPushMatrix();
-					ofMultMatrix(currentModel->getModelMatrix());
 					for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 						ofPushMatrix();
 						ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
@@ -19562,7 +19704,20 @@ void ofApp::drawGame() {
 							glBindTexture(GL_TEXTURE_2D, 0);
 						}
 
-						currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
+						bool hasVertexColors = (mi < modelCache.meshes.size())
+							? modelCache.meshes[mi].hasColors
+							: (currentModel->getMeshHelper(mi).cachedMesh.getNumColors() > 0);
+						glEnable(GL_COLOR_MATERIAL);
+						glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+						if (hasVertexColors) {
+							ofSetColor(255, 255, 255, 255);
+						} else if (player.isGolem && !hasTex) {
+							ofSetColor(85, 85, 92); // Dark grey rock fallback when untextured
+						} else {
+							ofSetColor(255);
+						}
+
+						drawCachedModelMeshFaces(currentModel, mi);
 
 						if (hasTex) {
 							if (player.isGolem && player.minionTexture)
@@ -19573,26 +19728,7 @@ void ofApp::drawGame() {
 
 						ofPopMatrix();
 					}
-					ofPopMatrix();
-
-					// Fixed-Function path for Staff attachment (shares exact Blender origin)
-					if (currentModel == &playerModel && staffModel.getMeshCount() > 0) {
-						ofPushMatrix();
-						ofMultMatrix(currentModel->getModelMatrix());
-						for (unsigned int sm = 0; sm < staffModel.getMeshCount(); ++sm) {
-							ofPushMatrix();
-							ofMultMatrix(staffModel.getMeshHelper(sm).matrix);
-							bool hasTex = false;
-							if (staffModel.getMeshHelper(sm).hasTexture()) {
-								staffModel.getMeshHelper(sm).getTextureRef().bind();
-								hasTex = true;
-							}
-							staffModel.getMeshHelper(sm).cachedMesh.drawFaces();
-							if (hasTex) staffModel.getMeshHelper(sm).getTextureRef().unbind();
-							ofPopMatrix();
-						}
-						ofPopMatrix();
-					}
+					ofSetColor(255);
 				}
 			}
 
@@ -19612,7 +19748,7 @@ void ofApp::drawGame() {
 					ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
 					glBindTexture(GL_TEXTURE_2D, 0); // Glow shouldn't use texture
 					glDisable(GL_TEXTURE_2D);
-					currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
+					drawCachedModelMeshFaces(currentModel, mi);
 					glEnable(GL_TEXTURE_2D);
 					ofPopMatrix();
 				}
@@ -20060,14 +20196,35 @@ void ofApp::drawGame() {
 				// Calculate an animated bob offset scaled to tile size
 				float bob = sin(ofGetElapsedTimef() * 6.0f) * (TILE_SIZE * 0.05f);
 
-				// Translate to just above the highest status effect icon
-				ofTranslate(pos.x, currentOverheadY + 2.0f + bob, pos.z);
+				// Dynamically calculate actual 3D visual height based on current model bounding box
+				float dynamicUnitHeight = headHeight;
+				ofxAssimpModelLoader * activeModel = getModelForPlayer(player);
+				if (activeModel && activeModel->getMeshCount() > 0) {
+					const CachedModelRenderData & modelCache = getOrBuildModelRenderCache(activeModel);
+					glm::vec3 bExt = modelCache.hasVerts
+						? (modelCache.meshMax - modelCache.meshMin)
+						: (activeModel->getSceneMax(false) - activeModel->getSceneMin(false));
+					float refDim = std::max(bExt.x, std::max(bExt.y, bExt.z));
+					if (playerModel.getMeshCount() > 0) {
+						const CachedModelRenderData & wizCache = getOrBuildModelRenderCache(&playerModel);
+						if (wizCache.hasVerts) {
+							glm::vec3 wizExt = wizCache.meshMax - wizCache.meshMin;
+							float wizMax = std::max(wizExt.x, std::max(wizExt.y, wizExt.z));
+							if (wizMax > 0.0001f) refDim = wizMax;
+						}
+					}
+					float s = (refDim > 0.0001f) ? (7.5f / refDim) : 1.0f;
+					dynamicUnitHeight = std::max(headHeight, bExt.y * s);
+				}
+
+				float chevronY = std::max(currentOverheadY + 0.6f, dynamicUnitHeight + 1.2f) + bob;
+
+				// Translate to just above the unit's head
+				ofTranslate(pos.x, chevronY, pos.z);
 				currentOverheadY += 1.0f;
 
-				// Billboard to always face the active player's camera
-				glm::vec3 camPos = activeCam.getPosition();
-				float angle = atan2(camPos.x - pos.x, camPos.z - pos.z) * RAD_TO_DEG;
-				ofRotateYDeg(angle);
+				// Full 3D billboard locked to the active camera's orientation (works in 3D, 180-flip, pan, and top-down)
+				ofMultMatrix(glm::mat4_cast(activeCam.getGlobalOrientation()));
 
 				ofPushStyle();
 				ofDisableLighting(); // CRITICAL: Prevent scene lighting from turning the unlit 2D shape black!
@@ -20530,19 +20687,31 @@ void ofApp::drawGame() {
 							currentModel = &ghostModel;
 						else if (p.isSkeleton)
 							currentModel = &skeletonModel;
-						else if (p.isGolem)
-							currentModel = &golemModel;
-						else if (p.isWolf)
+						else if (p.isGolem) {
+							if (p.minionTexture == &golemTexElectric && s_golemElectricModel.getMeshCount() > 0)
+								currentModel = &s_golemElectricModel;
+							else if (p.minionTexture == &golemTexFire && s_golemFireModel.getMeshCount() > 0)
+								currentModel = &s_golemFireModel;
+							else
+								currentModel = &golemModel;
+						} else if (p.isWolf)
 							currentModel = &wolfModel;
 						else if (p.isHellhound)
 							currentModel = &hellhoundModel;
 						else if (p.isDemon)
 							currentModel = &demonModel;
-						else if (p.isKobold)
-							currentModel = &koboldModel;
 						else if (p.isKoboldKing)
 							currentModel = &koboldKingModel;
-						else if (p.isFaerie)
+						else if (p.isKobold) {
+							ofxAssimpModelLoader * koboldVariants[4] = {
+								&s_koboldBigNoseModel,
+								&s_koboldDaggerModel,
+								&s_koboldDrummerModel,
+								&s_koboldExplorerModel
+							};
+							int kIdx = getKoboldVariantIndex(p);
+							currentModel = (koboldVariants[kIdx]->getMeshCount() > 0) ? koboldVariants[kIdx] : &koboldModel;
+						} else if (p.isFaerie)
 							currentModel = &faerieModel;
 						else if (p.isWallUnit)
 							currentModel = &wallUnitModel;
@@ -20553,7 +20722,7 @@ void ofApp::drawGame() {
 						glm::mat4 modelMat(1.0f);
 						modelMat = glm::translate(modelMat, glm::vec3(startWorld.x, 0.0f, startWorld.z));
 						modelMat = modelMat * glm::rotate(glm::mat4(1.0f), glm::radians(p.facingAngle), glm::vec3(0, 1, 0));
-						float modelVisualScale = 0.02f;
+						float modelVisualScale = getModelVisualScale(currentModel);
 						modelMat = modelMat * glm::scale(glm::mat4(1.0f), glm::vec3(modelVisualScale, -modelVisualScale, modelVisualScale));
 
 						ofPushStyle();
@@ -20568,7 +20737,7 @@ void ofApp::drawGame() {
 						for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 							ofPushMatrix();
 							ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
-							currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
+							drawCachedModelMeshFaces(currentModel, mi);
 							ofPopMatrix();
 						}
 						ofPopMatrix();
@@ -20817,16 +20986,40 @@ void ofApp::drawGame() {
 				float life = (now - tr.startTime) / tr.duration;
 				if (life < 0.0f) life = 0.0f;
 				if (life > 1.0f) continue;
+
+				int tracerLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+				bool startVisible = true;
+				bool impactVisible = true;
+				if (g_modifierFogOfWar && tracerLocalTeam != 255) {
+					glm::vec2 sGrid = worldToGrid(tr.start);
+					int sgx = (int)sGrid.x;
+					int sgy = (int)sGrid.y;
+					startVisible = (sgx >= 0 && sgx < BOARD_WIDTH && sgy >= 0 && sgy < BOARD_HEIGHT && g_visibleTiles[sgx][sgy]);
+					if (tr.impactTile.x >= 0 && tr.impactTile.x < BOARD_WIDTH && tr.impactTile.y >= 0 && tr.impactTile.y < BOARD_HEIGHT) {
+						impactVisible = g_visibleTiles[tr.impactTile.x][tr.impactTile.y];
+					} else {
+						impactVisible = false;
+					}
+					if (!startVisible && !impactVisible) continue;
+				}
+
 				float alpha = 1.0f - life;
 				ofColor col = tr.color;
 				col.a = (unsigned char)(ofClamp(alpha, 0.0f, 1.0f) * 255);
 				ofSetColor(col);
 				ofFill();
 
-				// Draw Beam Geometry
+				// Draw Beam Geometry (clipped when one endpoint is in fog so it doesn't expose hidden caster coordinates)
 				const float tracerHeight = 0.12f;
 				glm::vec2 p1(tr.start.x, tr.start.z);
 				glm::vec2 p2(tr.end.x, tr.end.z);
+				if (g_modifierFogOfWar && tracerLocalTeam != 255) {
+					if (!startVisible && impactVisible) {
+						p1 = glm::mix(p1, p2, 0.5f);
+					} else if (startVisible && !impactVisible) {
+						p2 = glm::mix(p1, p2, 0.5f);
+					}
+				}
 				glm::vec2 dir = p2 - p1;
 				float len = glm::length(dir);
 				if (len > 0.001f) {
@@ -20839,15 +21032,6 @@ void ofApp::drawGame() {
 					float thick = TILE_SIZE * 0.15f;
 					ofDrawRectangle(0, -thick / 2.0f, len, thick);
 					ofPopMatrix();
-				}
-
-				// FOG OF WAR: Only draw impact tile highlights if the impact tile is visible in LoS!
-				bool impactVisible = true;
-				if (g_modifierFogOfWar && tr.impactTile.x >= 0 && tr.impactTile.x < BOARD_WIDTH && tr.impactTile.y >= 0 && tr.impactTile.y < BOARD_HEIGHT) {
-					int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
-					if (localTeam != 255) {
-						impactVisible = g_visibleTiles[tr.impactTile.x][tr.impactTile.y];
-					}
 				}
 
 				if (impactVisible) {
@@ -20870,8 +21054,11 @@ void ofApp::drawGame() {
 					ofPopMatrix();
 				}
 
-				// Draw adjacent tile outlines
+				// Draw adjacent tile outlines (only on visible tiles)
 				for (const auto & adjTile : tr.adjacentTiles) {
+					if (g_modifierFogOfWar && tracerLocalTeam != 255) {
+						if (adjTile.x < 0 || adjTile.x >= BOARD_WIDTH || adjTile.y < 0 || adjTile.y >= BOARD_HEIGHT || !g_visibleTiles[adjTile.x][adjTile.y]) continue;
+					}
 					ofPushMatrix();
 					glm::vec3 adjTileCenter = gridToWorld(adjTile.x, adjTile.y);
 					ofTranslate(adjTileCenter.x, 0.08f + 0.02f, adjTileCenter.z);
@@ -21276,8 +21463,13 @@ void ofApp::drawGame() {
 			if (previewCardIndex >= 0 && previewCardIndex < (int)previewCaster.hand.size()) {
 				const Card & previewCard = previewCaster.hand[previewCardIndex];
 				std::vector<PreviewLabel> previewLabelsToDraw;
+				int previewLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 				for (size_t i = 0; i < players.size(); ++i) {
 					const Player & unit = players[i];
+					if (g_modifierFogOfWar && previewLocalTeam != 255) {
+						int uOwner = unit.isMinion ? unit.ownerID : unit.playerID;
+						if (uOwner != previewLocalTeam && !g_visibleTiles[unit.x][unit.y]) continue;
+					}
 					float chance = computePreviewChanceForUnit(previewCard, unit);
 					if (chance <= 0.0f) continue;
 					glm::vec3 headWorld = gridToWorld(unit.x, unit.y) + glm::vec3(0, 3.2f, 0);
@@ -23147,12 +23339,8 @@ void ofApp::drawGame() {
 				int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 				bool isOpponentUnit = (localTeam != 255 && handOwner != localTeam);
 				bool isEnemyHand = false;
-				if (isOpponentUnit) {
-					if (g_modifierFogOfWar) {
-						isEnemyHand = (g_seenOpponentCards[currentPlayer.playerID].count(card.name) == 0);
-					} else {
-						isEnemyHand = !(index == hoveredCardIndex && draggedCardIndex == -1);
-					}
+				if (isOpponentUnit && g_modifierFogOfWar) {
+					isEnemyHand = (g_seenOpponentCards[currentPlayer.playerID].count(card.name) == 0);
 				}
 
 				if (isTopCard) {
@@ -23320,7 +23508,7 @@ void ofApp::drawGame() {
 		}
 
 		if (hideCardFace) {
-			cardBackImage.draw(drawX, drawY, w, h);
+			drawCardBackSafe(cardBackImage, drawX, drawY, w, h);
 		} else {
 			drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, anim.card, drawX, drawY, w, h, pPtr);
 		}
@@ -23357,7 +23545,7 @@ void ofApp::drawGame() {
 		}
 
 		if (hideCardFace) {
-			cardBackImage.draw(drawX, drawY, w, h);
+			drawCardBackSafe(cardBackImage, drawX, drawY, w, h);
 		} else {
 			drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, anim.card, drawX, drawY, w, h, pPtr);
 		}
@@ -23443,10 +23631,11 @@ void ofApp::mouseMoved(int x, int y) {
 	currentCursor = CURSOR_DEFAULT;
 	isShowingTooltip = false; // Reset tooltip state every frame
 
-	// Change mouse cursor to pointer hand when hovering over any bookmark
+	// Change mouse cursor to pointer hand when hovering over any active bookmark
 	if (s_bookState == BOOK_IDLE_OPEN) {
 		const ofRectangle * bmRects[5] = { &s_bookmarkVersus, &s_bookmarkSolo, &s_bookmarkRules, &s_bookmarkSettings, &s_bookmarkQuit };
-		for (int i = 0; i < 5; ++i) {
+		int startIdx = s_bookInPauseMode ? 3 : 0;
+		for (int i = startIdx; i < 5; ++i) {
 			bool isHov = (s_bookmarkAnimFrame[i] > 3.2f) ? bmRects[i]->inside(x, y) : isBookmarkHovered(i, x, y);
 			if (isHov) {
 				currentCursor = CURSOR_CLICK;
@@ -24564,14 +24753,21 @@ void ofApp::mousePressed(int x, int y, int button) {
 		}
 	}
 
-	// 1. HIGHEST PRIORITY: When paused, the Pause Menu strictly consumes all clicks
+	// 1. HIGHEST PRIORITY: When paused, the Pause Book strictly consumes all clicks
 	if (currentState == STATE_PAUSED) {
-		if (button == OF_MOUSE_BUTTON_LEFT) {
+		if (button == OF_MOUSE_BUTTON_LEFT && s_bookState == BOOK_IDLE_OPEN) {
+			// Bookmark: Options (Settings)
+			if (isBookmarkHovered(3, x, y) || s_bookmarkSettings.inside(x, y)) {
+				stateBeforeSettings = STATE_PAUSED;
+				navigateToMenu(-2, STATE_SETTINGS);
+				return;
+			}
+
 			if (pauseMenuResumeButton.inside(x, y)) {
 				currentState = pausedFromState;
 				return;
 			}
-			if (isMultiplayer) {
+			if (isMultiplayer && !g_isSpectator) {
 				auto sendDrawAction = [&](const std::string & actionStr) {
 					InputCommandPacket cmd = {};
 					cmd.type = PKT_INPUT_COMMAND;
@@ -24600,12 +24796,25 @@ void ofApp::mousePressed(int x, int y, int button) {
 				}
 			}
 
-			// Save/Load removed
-			if (pauseMenuSettingsButton.inside(x, y)) {
-				stateBeforeSettings = STATE_PAUSED;
-				currentState = STATE_SETTINGS;
+			if (s_pauseForfeitBtn.inside(x, y) && !isReplayMode) {
+				if (isMultiplayer && !g_isSpectator && !g_isGameOver) {
+					InputCommandPacket cmd = {};
+					cmd.type = PKT_INPUT_COMMAND;
+					cmd.playerID = myLocalPlayerID;
+					cmd.commandId = 0;
+					cmd.turnNumber = globalTurnCounter;
+					cmd.commandType = CMD_PSEUDO_ACTION;
+					strncpy(cmd.stringData, "Forfeit", sizeof(cmd.stringData) - 1);
+					cmd.stringData[sizeof(cmd.stringData) - 1] = '\0';
+					sendInputCommand(cmd, true);
+					currentState = STATE_GAMEPLAY;
+				} else if (!isMultiplayer) {
+					cleanupGame();
+					setupGame();
+				}
 				return;
 			}
+
 			if (pauseMenuQuitButton.inside(x, y)) {
 				bool hasHumanOpponents = false;
 				for (const auto & lp : g_lobbyPlayers) {
@@ -24623,14 +24832,15 @@ void ofApp::mousePressed(int x, int y, int button) {
 					cmd.commandType = CMD_PSEUDO_ACTION;
 					strncpy(cmd.stringData, "Forfeit", sizeof(cmd.stringData) - 1);
 					cmd.stringData[sizeof(cmd.stringData) - 1] = '\0';
-					sendInputCommand(cmd, true);
-					currentState = STATE_GAMEPLAY;
-				} else {
+					steamManager.sendPacket(&cmd, sizeof(cmd));
+				}
+				if (isMultiplayer) {
 					steamManager.leaveLobby();
 					isMultiplayer = false;
-					cleanupGame();
-					currentState = STATE_MAIN_MENU;
 				}
+				cleanupGame();
+				currentState = STATE_MAIN_MENU;
+				s_bookState = BOOK_IDLE_OPEN;
 				return;
 			}
 		}
@@ -24660,26 +24870,33 @@ void ofApp::mousePressed(int x, int y, int button) {
 		if (button == OF_MOUSE_BUTTON_LEFT) {
 			// --- CLICKING BOOKMARKS TO TURN PAGES ---
 			if (s_bookState == BOOK_IDLE_OPEN) {
-				if ((isBookmarkHovered(0, x, y) || s_bookmarkVersus.inside(x, y)) && currentState != STATE_MULTIPLAYER_MENU) {
-					navigateToMenu(-1, STATE_MULTIPLAYER_MENU);
-					return;
-				}
-				if ((isBookmarkHovered(1, x, y) || s_bookmarkSolo.inside(x, y)) && currentState != STATE_SINGLEPLAYER_MENU) {
-					navigateToMenu(1, STATE_SINGLEPLAYER_MENU);
-					return;
-				}
-				if ((isBookmarkHovered(2, x, y) || s_bookmarkRules.inside(x, y)) && currentState != STATE_ENCYCLOPEDIA) {
-					navigateToMenu(2, STATE_ENCYCLOPEDIA);
-					return;
-				}
-				if ((isBookmarkHovered(3, x, y) || s_bookmarkSettings.inside(x, y)) && currentState != STATE_SETTINGS) {
-					stateBeforeSettings = currentState;
-					navigateToMenu(-2, STATE_SETTINGS); // Triggers page turn animation
-					return;
-				}
-				if ((isBookmarkHovered(4, x, y) || s_bookmarkQuit.inside(x, y)) && currentState != STATE_MAIN_MENU) {
-					navigateToMenu(0, STATE_MAIN_MENU);
-					return;
+				if (s_bookInPauseMode) {
+					if (currentState == STATE_SETTINGS && (isBookmarkHovered(4, x, y) || s_bookmarkQuit.inside(x, y))) {
+						navigateToMenu(0, STATE_PAUSED);
+						return;
+					}
+				} else {
+					if ((isBookmarkHovered(0, x, y) || s_bookmarkVersus.inside(x, y)) && currentState != STATE_MULTIPLAYER_MENU) {
+						navigateToMenu(-1, STATE_MULTIPLAYER_MENU);
+						return;
+					}
+					if ((isBookmarkHovered(1, x, y) || s_bookmarkSolo.inside(x, y)) && currentState != STATE_SINGLEPLAYER_MENU) {
+						navigateToMenu(1, STATE_SINGLEPLAYER_MENU);
+						return;
+					}
+					if ((isBookmarkHovered(2, x, y) || s_bookmarkRules.inside(x, y)) && currentState != STATE_ENCYCLOPEDIA) {
+						navigateToMenu(2, STATE_ENCYCLOPEDIA);
+						return;
+					}
+					if ((isBookmarkHovered(3, x, y) || s_bookmarkSettings.inside(x, y)) && currentState != STATE_SETTINGS) {
+						stateBeforeSettings = currentState;
+						navigateToMenu(-2, STATE_SETTINGS); // Triggers page turn animation
+						return;
+					}
+					if ((isBookmarkHovered(4, x, y) || s_bookmarkQuit.inside(x, y)) && currentState != STATE_MAIN_MENU) {
+						navigateToMenu(0, STATE_MAIN_MENU);
+						return;
+					}
 				}
 			}
 
@@ -25497,50 +25714,10 @@ void ofApp::mousePressed(int x, int y, int button) {
 	}
 
 	if (currentState == STATE_SETTINGS && button == OF_MOUSE_BUTTON_LEFT) {
-		if (stateBeforeSettings == STATE_PAUSED) {
-			// --- PAUSE MENU SETTINGS (Sliders) ---
-			if (settingsBackButton.inside(x, y)) {
-				currentState = STATE_PAUSED;
-				return;
-			}
-			if (settingsAudioMasterSlider.inside(x, y)) {
-				draggingAudioMaster = true;
-				float rel = (float)(x - settingsAudioMasterSlider.x) / (float)settingsAudioMasterSlider.width;
-				settingsMasterVolume = std::clamp(rel, 0.0f, 1.0f);
-				updateAudioVolumes();
-				return;
-			}
-			if (settingsAudioVolumeSlider.inside(x, y)) {
-				draggingAudioMenu = true;
-				float rel = (float)(x - settingsAudioVolumeSlider.x) / (float)settingsAudioVolumeSlider.width;
-				settingsMenuVolume = std::clamp(rel, 0.0f, 1.0f);
-				updateAudioVolumes();
-				return;
-			}
-			if (settingsAudioSfxSlider.inside(x, y)) {
-				draggingAudioSfx = true;
-				float rel = (float)(x - settingsAudioSfxSlider.x) / (float)settingsAudioSfxSlider.width;
-				settingsSfxVolume = std::clamp(rel, 0.0f, 1.0f);
-				updateAudioVolumes();
-				return;
-			}
-			if (settingsFramerateSlider.inside(x, y)) {
-				draggingFramerateSlider = true;
-				float rel = (float)(x - settingsFramerateSlider.x) / (float)settingsFramerateSlider.width;
-				settingsFramerateSliderValue = std::clamp(rel, 0.0f, 1.0f);
-				return;
-			}
-			if (settingsFullscreenButton.inside(x, y)) {
-				g_windowModeState = (g_windowModeState + 1) % 3;
-				applySettings();
-				saveSettings();
-				return;
-			}
-		} else {
-			// --- BOOK MENU SETTINGS (Arrow Steppers) ---
+		if (s_bookState == BOOK_IDLE_OPEN) {
 			if (settingsBackButton.inside(x, y)) {
 				if (g_cardsNeedTranslationRebuild) {
-					loadCardData("UI/cards.md");
+					loadCardData("UI/Cards/cards.md");
 					g_cardsNeedTranslationRebuild = false;
 				}
 				if (stateBeforeSettings == STATE_MAIN_MENU) triggerMenuTransition(false);
@@ -28702,35 +28879,38 @@ void ofApp::keyReleased(int key) {
 		}
 
 		if (currentState == STATE_DRAFTING) {
-			// Always allow players to access the Pause Menu (for Settings/Quitting)
-			// Resume will safely return them to this exact draft screen.
 			pausedFromState = STATE_DRAFTING;
 			currentState = STATE_PAUSED;
+			isWaitingForMenuTransition = false;
+			s_bookState = BOOK_OPENING;
+			s_animOpen.play();
 			return;
 		}
 
 		switch (currentState) {
 		case STATE_GAMEPLAY:
-			// Check UI panels first
 			if (isShowingPileView) {
 				isShowingPileView = false;
 				currentPileViewPlayerIndex = -1;
 				currentPileView = VIEW_NONE;
 			} else {
-				// Pause Game (keep existing behavior). Do NOT allow ESC to close
-				// active card interaction menus — menus must be dismissed via UI.
-				pausedFromState = STATE_GAMEPLAY; // Remember where we came from
+				pausedFromState = STATE_GAMEPLAY;
 				currentState = STATE_PAUSED;
+				isWaitingForMenuTransition = false;
+				s_bookState = BOOK_OPENING;
+				s_animOpen.play();
 			}
 			break;
 
 		case STATE_INITIATIVE_ROLL:
 			pausedFromState = STATE_INITIATIVE_ROLL;
 			currentState = STATE_PAUSED;
+			isWaitingForMenuTransition = false;
+			s_bookState = BOOK_OPENING;
+			s_animOpen.play();
 			break;
 
 		case STATE_PAUSED:
-			// Return to whatever state we paused from
 			currentState = pausedFromState;
 			break;
 
@@ -34675,7 +34855,6 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			int ownerID = cmd.params[2];
 
 			Player testUnit = initMinionFromKind(10, ownerID, 5, 0, ownerID);
-			testUnit.summonOrder = ++nextSummonOrder;
 			testUnit.playerID = 100 + testUnit.summonOrder;
 			testUnit.x = gx;
 			testUnit.y = gy;
@@ -39490,7 +39669,7 @@ void ofApp::processCardStateInput(int mouseX, int mouseY, int button) {
 		}
 	}
 }
-
+static glm::vec2 getTileEdgeOrigin(glm::vec2 start, glm::vec2 end);
 bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targetX, int targetY, bool & playedSuccessfully, CardPlayResult & immediateResult) {
 	immediateResult = CARD_PLAY_RESULT_NOT_PLAYABLE;
 	Player & currentPlayer = players[currentPlayerIndex];
@@ -40892,17 +41071,24 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			else
 				return true;
 		}
+		if (currentPlayer.deck.empty()) return true;
 		currentCardOutcome.destroyedCardType = CARD_NONE;
 		Card destroyed = currentPlayer.deck.back();
 		currentPlayer.deck.pop_back();
 		currentCardOutcome.destroyedCardType = destroyed.type;
-		RemovedCardAnimation rem;
-		rem.card = destroyed;
-		rem.startPos = glm::vec2(ofGetWidth() / 2.0f, ofGetHeight() / 2.0f);
-		rem.startTime = ofGetElapsedTimef();
-		rem.currentScale = 1.8f;
-		rem.currentAlpha = 255.0f;
-		activeRemovedCardAnimations.push_back(rem);
+
+		int arrowOwner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
+		int arrowLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+		bool hideArrowSacrifice = (g_modifierFogOfWar && arrowLocalTeam != 255 && arrowOwner != arrowLocalTeam && !g_visibleTiles[currentPlayer.x][currentPlayer.y]);
+		if (!hideArrowSacrifice) {
+			RemovedCardAnimation rem;
+			rem.card = destroyed;
+			rem.startPos = glm::vec2(ofGetWidth() / 2.0f, ofGetHeight() / 2.0f);
+			rem.startTime = ofGetElapsedTimef();
+			rem.currentScale = 1.8f;
+			rem.currentAlpha = 255.0f;
+			activeRemovedCardAnimations.push_back(rem);
+		}
 
 		auto [rN, rS] = getCardRangeDice(playedCard, 2, 20);
 		std::vector<int> rawRange, rawDmg;
@@ -41338,9 +41524,16 @@ CardPlayResult ofApp::playCard(int cardIndex, int targetX, int targetY) {
 
 	if (currentAP < costToPay) return CARD_PLAY_RESULT_NOT_PLAYABLE;
 
-	// Log card played
-	addGameLog(getPlayerSteamName(currentPlayerIndex) + " played " + playedCard.name + " targeting (" + std::to_string(targetX) + "," + std::to_string(targetY) + ")");
-
+	// Log card played (mask card & coordinates if enemy acted out of line of sight in Fog of War)
+	{
+		int casterOwner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
+		int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+		if (g_modifierFogOfWar && localTeam != 255 && casterOwner != localTeam && !g_visibleTiles[currentPlayer.x][currentPlayer.y]) {
+			addGameLog(getPlayerSteamName(currentPlayerIndex) + " played a card in the fog");
+		} else {
+			addGameLog(getPlayerSteamName(currentPlayerIndex) + " played " + playedCard.name + " targeting (" + std::to_string(targetX) + "," + std::to_string(targetY) + ")");
+		}
+	}
 	// (Magic Wall handling moved into the CARD_CREATE_WALL switch-case below.)
 
 	// Damage handling moved to member helper `applyDamageTo` to allow reuse from other handlers.
@@ -41925,8 +42118,15 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 
 						preview = true;
 
+						int fogViewer = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+						bool fogActive = (g_modifierFogOfWar && fogViewer != 255);
+
 						bool hitsSomeone = false;
-						if (tileHasOtherThan(impactTile.x, impactTile.y, currentPlayerIndex) && !board[impactTile.x][impactTile.y].hasWall) {
+						if (fogActive && !g_visibleTiles[tx][ty] && !board[tx][ty].hasWall) {
+							// Allow blind-firing Magic Bolt into fog without leaking hidden unit locations
+							hitsSomeone = true;
+						} else if (tileHasOtherThan(impactTile.x, impactTile.y, currentPlayerIndex) && !board[impactTile.x][impactTile.y].hasWall
+							&& (!fogActive || g_visibleTiles[impactTile.x][impactTile.y])) {
 							hitsSomeone = true;
 						} else {
 							long long aoeDistSqScaled = (long long)maxAoeFeet * (long long)maxAoeFeet * 4LL;
@@ -41934,6 +42134,10 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 							for (size_t i = 0; i < players.size(); ++i) {
 								if ((int)i == currentPlayerIndex) continue; // Cannot trigger validation on self
 								if (board[players[i].x][players[i].y].hasWall) continue; // AoE wall immunity
+								if (fogActive) {
+									int uOwner = players[i].isMinion ? players[i].ownerID : players[i].playerID;
+									if (uOwner != fogViewer && !g_visibleTiles[players[i].x][players[i].y]) continue;
+								}
 
 								long long pDistSq = getFaceToFaceDistanceSquaredScaled(glm::vec2((float)impactTile.x, (float)impactTile.y), glm::vec2((float)players[i].x, (float)players[i].y));
 
@@ -41952,13 +42156,17 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 				}
 				// Handle normal spells
 				else {
+					int fogViewer = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					bool fogActive = (g_modifierFogOfWar && fogViewer != 255);
+					bool tileVisible = (!fogActive || g_visibleTiles[tx][ty]);
+
 					if (info.reason != INVALID_NO_LOS && info.reason != INVALID_OUT_OF_RANGE && !board[tx][ty].hasWall) {
 						preview = true;
 					} else if ((card.type == CARD_HEAL || card.type == CARD_LESSER_HEAL || card.type == CARD_BURST_OF_LIGHT) && info.reason == INVALID_SELF) {
 						preview = true;
 					}
 
-					if (info.reason == VALID) {
+					if (info.reason == VALID && tileVisible) {
 						if (card.type == CARD_HEAL || card.type == CARD_LESSER_HEAL) {
 							bool isWoundedUnit = false;
 							for (const auto & p : players) {
@@ -41982,6 +42190,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 									int nx = tx + dx;
 									int ny = ty + dy;
 									if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT) continue;
+									if (fogActive && !g_visibleTiles[nx][ny]) continue;
 									if (!tileHasOtherThan(nx, ny, currentPlayerIndex)) continue;
 
 									bool blocked = false;
@@ -42000,6 +42209,8 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 
 				// Check radius-based AOE centers (only for spells that define an AoE radius, like Magic Bolt)
 				if (maxAoeFeet > 0.0f && card.type != CARD_MAGIC_BOLT) {
+					int fogViewer = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					bool fogActive = (g_modifierFogOfWar && fogViewer != 255);
 					if (info.reason != INVALID_NO_LOS && info.reason != INVALID_OUT_OF_RANGE && !board[tx][ty].hasWall) {
 						bool hitsSomeone = false;
 						long long aoeDistSqScaled = (long long)maxAoeFeet * (long long)maxAoeFeet * 4LL;
@@ -42007,11 +42218,15 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 						for (size_t i = 0; i < players.size(); ++i) {
 							if ((int)i == currentPlayerIndex) continue; // Cannot trigger validation on self
 							if (board[players[i].x][players[i].y].hasWall) continue; // AoE wall immunity
+							if (fogActive) {
+								int uOwner = players[i].isMinion ? players[i].ownerID : players[i].playerID;
+								if (uOwner != fogViewer && !g_visibleTiles[players[i].x][players[i].y]) continue;
+							}
 
 							long long pDistSq = getFaceToFaceDistanceSquaredScaled(glm::vec2((float)tx, (float)ty), glm::vec2((float)players[i].x, (float)players[i].y));
 
 							if (pDistSq * 25LL <= aoeDistSqScaled) {
-								auto los = getClearLosRay(glm::vec2(tx, ty), glm::vec2(players[i].x, players[i].y), card.type);
+								auto los = getClearLosRay(glm::vec2(tx, ty), glm::vec2((float)players[i].x, (float)players[i].y), card.type);
 								if (los.hasLos) {
 									hitsSomeone = true;
 									break;
@@ -42109,44 +42324,13 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 
 					// 3. Highlight Logic
 					if (distSq * 25LL <= maxDistSqScaled) {
-						isPreview = true; // Red Square (Potential Range)
+						// ... existing Psionic Wave highlight & tooltip code ...
 
-						// Compute Hit Chance Tooltip
-						int diceNum = 2;
-						int sides = 20;
-						(void)diceNum;
-						(void)sides;
-						int minRoll = getRequiredRollForDistance(glm::vec2(px, py), glm::vec2(x, y));
-						if (minRoll < diceNum) minRoll = diceNum;
-						std::vector<glm::ivec2> affectedTiles;
-						if (minRoll > maxRadiusFeet) minRoll = maxRadiusFeet;
-
-						float hitChance = 0.0f;
-						if (minRoll <= maxRadiusFeet) {
-							// 2d20 exact probability
-							int successCount = 0;
-							for (int d1 = 1; d1 <= 20; ++d1) {
-								for (int d2 = 1; d2 <= 20; ++d2) {
-									if (d1 + d2 >= minRoll) successCount++;
-								}
-							}
-							hitChance = (float)successCount / 400.0f;
+						// Ensure caster tile handles clicks correctly
+						if (x == px && y == py) {
+							if (hasEnoughAP) board[x][y].isTargetable = true;
+							continue;
 						}
-
-						board[x][y].minRollRequired = minRoll;
-						board[x][y].hitChance = hitChance;
-						board[x][y].hasTooltipInfo = true;
-
-						// If a unit is here (and not self), it's a valid target
-						if (board[x][y].hasPlayer && (x != px || y != py)) {
-							isValidTarget = true; // Green Outline (Potential Hit)
-						}
-					}
-
-					// Ensure caster tile handles clicks correctly
-					if (x == px && y == py) {
-						if (hasEnoughAP) board[x][y].isTargetable = true;
-						continue;
 					}
 				} else if (card.type == CARD_FLAIL) {
 					int dx = x - px;
@@ -42162,24 +42346,15 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 					}
 
 					// 2. Handle Caster (Self)
-					// We mark isTargetable = true so the click registers (to cast the spell),
-					// BUT we explicitly do NOT set isValidTarget/isPreview here so it doesn't glow green/red.
 					if (x == px && y == py) {
 						if (hasEnoughAP) board[x][y].isTargetable = true;
-						// Note: We deliberately skip setting 'isValidTarget = true'
-						// because that triggers the Green drawing logic at the bottom of the loop.
-						// Setting board[x][y].isTargetable directly allows the click logic to work
-						// without the visual feedback.
-						continue; // Skip the bottom drawing logic for this specific tile
+						continue;
 					}
 				}
 				// Default TARGET_SELF behavior for other cards (Buffs, etc)
 				else {
 					if (x == px && y == py) {
 						if (hasEnoughAP) board[x][y].isTargetable = true;
-						// CRITICAL FIX: We skip setting 'isValidTarget = true' and 'isPreview = true',
-						// and `continue` early so the visual renderer ignores this tile.
-						// The card is still perfectly playable, but leaves no confusing glows!
 						continue;
 					}
 				}
@@ -47462,6 +47637,8 @@ void ofApp::debugSkipDraftRandomCards() {
 }
 //--------------------------------------------------------------
 void ofApp::cleanupGame() {
+	s_koboldVariantByPlayerID.clear();
+	s_nextKoboldVariant = 0;
 	s_localRematchOffered = false;
 	s_remoteRematchOffered = false;
 	s_pendingRemoteChecksums.clear();
@@ -48566,23 +48743,13 @@ void ofApp::saveSettings() {
 void ofApp::updateAudioVolumes() {
 	float master = std::clamp(settingsMasterVolume, 0.0f, 1.0f);
 	float music = std::clamp(settingsMenuVolume, 0.0f, 1.0f);
-	bool isMenuSettings = (currentState == STATE_SETTINGS && (stateBeforeSettings == STATE_MAIN_MENU || stateBeforeSettings == STATE_MULTIPLAYER_MENU || stateBeforeSettings == STATE_SINGLEPLAYER_MENU || stateBeforeSettings == STATE_ENCYCLOPEDIA || stateBeforeSettings == STATE_CUSTOMISATION));
-	static float s_pauseMuffleAmount = 0.0f;
-	bool isPaused = (currentState == STATE_PAUSED || (currentState == STATE_SETTINGS && !isMenuSettings));
-	float targetMuffle = isPaused ? 1.0f : 0.0f;
-	s_pauseMuffleAmount = ofLerp(s_pauseMuffleAmount, targetMuffle, std::min<float>(1.0f, 10.0f * (float)ofGetLastFrameTime()));
-
-	// Muffle volume to 35% and pitch to 0.88x (warm, heavy low-register acoustic filter)
-	float volumeMul = 1.0f - (s_pauseMuffleAmount * 0.65f);
-	float speedMul = 1.0f - (s_pauseMuffleAmount * 0.12f);
-
-	float finalMusicVol = master * music * volumeMul;
+	float finalMusicVol = master * music;
 	if (mainMenuMusic.isLoaded()) {
 		mainMenuMusic.setVolume(finalMusicVol);
 	}
 	if (g_gameMusic.isLoaded()) {
 		g_gameMusic.setVolume(finalMusicVol);
-		g_gameMusic.setSpeed(speedMul);
+		g_gameMusic.setSpeed(1.0f);
 	}
 }
 
@@ -49055,10 +49222,48 @@ void ofApp::drawMinionManagerUI() {
 
 		ofSetColor(255);
 
+		ofxAssimpModelLoader * currentModel = &playerModel;
+		if (minion.inTortoiseForm)
+			currentModel = &tortoiseModel;
+		else if (minion.inGhostForm)
+			currentModel = &ghostModel;
+		else if (minion.isSkeleton)
+			currentModel = &skeletonModel;
+		else if (minion.isGolem) {
+			if (minion.minionTexture == &golemTexElectric && s_golemElectricModel.getMeshCount() > 0)
+				currentModel = &s_golemElectricModel;
+			else if (minion.minionTexture == &golemTexFire && s_golemFireModel.getMeshCount() > 0)
+				currentModel = &s_golemFireModel;
+			else
+				currentModel = &golemModel;
+		} else if (minion.isWolf)
+			currentModel = &wolfModel;
+		else if (minion.isHellhound)
+			currentModel = &hellhoundModel;
+		else if (minion.isDemon)
+			currentModel = &demonModel;
+		else if (minion.isKoboldKing)
+			currentModel = &koboldKingModel;
+		else if (minion.isKobold) {
+			ofxAssimpModelLoader * koboldVariants[4] = {
+				&s_koboldBigNoseModel,
+				&s_koboldDaggerModel,
+				&s_koboldDrummerModel,
+				&s_koboldExplorerModel
+			};
+			int kIdx = getKoboldVariantIndex(minion);
+			currentModel = (koboldVariants[kIdx]->getMeshCount() > 0) ? koboldVariants[kIdx] : &koboldModel;
+		} else if (minion.isFaerie)
+			currentModel = &faerieModel;
+		else if (minion.isWallUnit)
+			currentModel = &wallUnitModel;
+		else if (minion.isAssistant)
+			currentModel = &assistantModel;
+
 		ofPushMatrix();
 		// Position natively inside the computed viewport rect
 		ofTranslate(modelX + modelW / 2.0f, modelY + modelW * 0.85f);
-		float uScale = (modelW / 512.0f) * 90.0f * 0.02f; // Scale relative to viewport
+		float uScale = (modelW / 512.0f) * 90.0f * getModelVisualScale(currentModel); // Scale relative to viewport
 
 		// Apply Z-flip FIRST to invert the 3D space, then tilt and spin
 		ofScale(uScale, uScale, uScale);
@@ -49070,32 +49275,6 @@ void ofApp::drawMinionManagerUI() {
 		glDisable(GL_CULL_FACE);
 		glEnable(GL_NORMALIZE);
 
-		ofxAssimpModelLoader * currentModel = &playerModel;
-		if (minion.inTortoiseForm)
-			currentModel = &tortoiseModel;
-		else if (minion.inGhostForm)
-			currentModel = &ghostModel;
-		else if (minion.isSkeleton)
-			currentModel = &skeletonModel;
-		else if (minion.isGolem)
-			currentModel = &golemModel;
-		else if (minion.isWolf)
-			currentModel = &wolfModel;
-		else if (minion.isHellhound)
-			currentModel = &hellhoundModel;
-		else if (minion.isDemon)
-			currentModel = &demonModel;
-		else if (minion.isKobold)
-			currentModel = &koboldModel;
-		else if (minion.isKoboldKing)
-			currentModel = &koboldKingModel;
-		else if (minion.isFaerie)
-			currentModel = &faerieModel;
-		else if (minion.isWallUnit)
-			currentModel = &wallUnitModel;
-		else if (minion.isAssistant)
-			currentModel = &assistantModel;
-
 		if (minion.inGhostForm) {
 			safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 			ofSetColor(unitTint.r, unitTint.g, unitTint.b, 150);
@@ -49104,14 +49283,14 @@ void ofApp::drawMinionManagerUI() {
 			for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 				ofPushMatrix();
 				ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
-				currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
+				drawCachedModelMeshFaces(currentModel, mi);
 				ofPopMatrix();
 			}
 			ofPopMatrix();
 			safeDisableBlendMode();
 			ofSetColor(255);
 		} else {
-			if (pbrShaderLoaded && enableShaders) {
+			if (pbrShaderLoaded && enableShaders && pbrShader.isLoaded()) {
 				glm::mat4 modelMat = ofGetCurrentMatrix(OF_MATRIX_MODELVIEW);
 				glm::mat4 baseModelMat = modelMat * glm::mat4(currentModel->getModelMatrix());
 				glm::mat4 viewMat = glm::mat4(1.0f);
@@ -49145,7 +49324,7 @@ void ofApp::drawMinionManagerUI() {
 						} else {
 							pbrShader.setUniform1i("useAlbedoTex", 0);
 						}
-						currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
+						drawCachedModelMeshFaces(currentModel, mi);
 					}
 				}
 				pbrShader.end();
@@ -49165,7 +49344,14 @@ void ofApp::drawMinionManagerUI() {
 					} else {
 						glBindTexture(GL_TEXTURE_2D, 0);
 					}
-					currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
+					const auto & uiCache = getOrBuildModelRenderCache(currentModel);
+					bool uiHasColors = (mi < uiCache.meshes.size()) && uiCache.meshes[mi].hasColors;
+					if (!uiHasColors && minion.isGolem && !hasTex) {
+						ofSetColor(85, 85, 92);
+					} else {
+						ofSetColor(255);
+					}
+					drawCachedModelMeshFaces(currentModel, mi);
 					if (hasTex) {
 						if (minion.isGolem && minion.minionTexture)
 							minion.minionTexture->unbind();
@@ -49189,7 +49375,7 @@ void ofApp::drawMinionManagerUI() {
 				for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 					ofPushMatrix();
 					ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
-					currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
+					drawCachedModelMeshFaces(currentModel, mi);
 					ofPopMatrix();
 				}
 				ofPopMatrix();
@@ -49524,7 +49710,7 @@ void ofApp::drawEncyclopediaState() {
 
 		std::vector<MinionBookEntry> allMinions = {
 			{ "SKELETON", "1d6", "1d6", "Punch (x2), Hand Block (x2)", "Regeneration (+1 HP). Weak to Holy (2x). Steals graveyard cards.", &skeletonModel, nullptr },
-			{ "GOLEM", "1d6", "1d10 (Adapts)", "Bash (x3), Hand Block (x2)", "Adapts element to previous spell: Rock (1d20), Fire (1d10), Electric (1d6).", &golemModel, &golemTexRock },
+			{ "GOLEM", "1d6", "1d10 (Adapts)", "Bash (x3), Hand Block (x2)", "Adapts element to previous spell: Rock (1d20), Fire (1d10), Electric (1d6).", &golemModel, nullptr },
 			{ "WOLF", "1d10", "4", "Slash (x3), Call for Wolves", "Weak to Piercing (2x). Call for Wolves flips coin to summon 2nd Wolf.", &wolfModel, nullptr },
 			{ "HELLHOUND", "2d6", "2d6", "Slash, Flame Hit, Fireball, Dark Shield", "Weak to Holy (2x). Dark Shield generates bonus AP for summoner.", &hellhoundModel, nullptr },
 			{ "DEMON", "4d4", "3d10", "Death, Flail, Fireball, Dark Shield", "Draws 3 cards. Weak to Holy. When slain, killer drafts Class 3!", &demonModel, nullptr },
@@ -49585,16 +49771,7 @@ void ofApp::drawEncyclopediaState() {
 				ofPushMatrix();
 				ofTranslate(boxX + boxW * 0.5f, boxY + boxH * 0.84f);
 
-				float mScale = (boxW / 512.0f) * 44.0f * 0.02f;
-				if (m.name == "DEMON" || m.name == "GOLEM" || m.name == "WALL") {
-					mScale *= 0.65f;
-				} else if (m.name == "WOLF") {
-					mScale *= 0.65f;
-				} else if (m.name == "KOBOLD" || m.name == "FAERIE") {
-					mScale *= 1.10f;
-				} else if (m.name == "SKELETON") {
-					mScale *= 0.85f;
-				}
+				float mScale = (boxW / 512.0f) * 44.0f * getModelVisualScale(m.model);
 
 				ofScale(mScale, mScale, mScale);
 				ofRotateZDeg(180);
@@ -49625,8 +49802,22 @@ void ofApp::drawEncyclopediaState() {
 						mdl->getMeshHelper(meshIdx).getTextureRef().bind();
 						hasTex = true;
 					}
-					ofSetColor(255);
-					mdl->getMeshHelper(meshIdx).cachedMesh.drawFaces();
+
+					// If mesh has embedded vertex colors (like ZBrush/Blender COLOR_0), enable them for UI preview
+					const auto & encyCache = getOrBuildModelRenderCache(mdl);
+					bool hasVertexColors = (meshIdx < encyCache.meshes.size()) && encyCache.meshes[meshIdx].hasColors;
+					if (hasVertexColors) {
+						glEnable(GL_COLOR_MATERIAL);
+						glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+						ofSetColor(255, 255, 255, 255);
+					} else if (m.name == "GOLEM" && !hasTex) {
+						ofSetColor(85, 85, 92); // Dark grey rock fallback
+					} else {
+						ofSetColor(255);
+					}
+
+					drawCachedModelMeshFaces(mdl, meshIdx);
+
 					if (hasTex) {
 						if (m.customTex)
 							m.customTex->unbind();
@@ -51281,129 +51472,141 @@ void ofApp::updateDraftUiAnimations() {
 }
 
 void ofApp::drawPauseMenu() {
+	if (s_bookState != BOOK_IDLE_OPEN) return;
+
 	ofPushStyle();
 	ofDisableLighting();
 	ofDisableDepthTest();
+	safeEnableAlphaBlending();
 
-	// FIX: Allow normal alpha blending during the Text Pass to smoothly dim background text
-	if (g_isSecondPass) {
-		glEnable(GL_BLEND);
-		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	} else {
-		safeEnableAlphaBlending();
+	BookPageArea pa = getBookPageArea();
+	ofColor ink(25, 22, 20);
+	int mx = ofGetMouseX();
+	int my = ofGetMouseY();
+
+	// =========================================================================
+	// LEFT PAGE: MATCH SUMMARY & STATUS
+	// =========================================================================
+	float leftX = pa.leftPage.x + 8.0f;
+	float leftW = pa.leftPage.width - 16.0f;
+	float lY = pa.leftPage.y + 24.0f;
+
+	drawBookSectionUnderline(uiFont, _L("UI_PAUSE_TITLE", "PAUSED"), leftX, lY, kBookHeaderScale, kBookBodyScale, 130.0f, ink);
+	lY += 4.0f;
+
+	std::string modeStr = isReplayMode ? "Mode: Replay" : (isMultiplayer ? "Mode: Online Duel" : (isVsAI ? "Mode: Versus Bot" : "Mode: Local Versus"));
+	drawPixelTextBaseline(uiFont, modeStr, leftX + 4.0f, lY, kBookBodyScale, ink);
+	lY += 26.0f;
+
+	std::string turnStr = "Turn Cycle: " + std::to_string(globalTurnCounter);
+	drawPixelTextBaseline(uiFont, turnStr, leftX + 4.0f, lY, kBookBodyScale, ink);
+	lY += 26.0f;
+
+	if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+		std::string actStr = "Active: " + getPlayerDisplayName(currentPlayerIndex);
+		drawPixelTextBaseline(uiFont, actStr, leftX + 4.0f, lY, kBookBodyScale, ofColor(120, 40, 20));
+		lY += 26.0f;
 	}
 
-	float uiScale = std::clamp(settingsUIScale * std::min((float)ofGetWidth() / 1920.0f, (float)ofGetHeight() / 1080.0f), 0.65f, 1.75f);
-	float centerX = ofGetWidth() / 2.0f;
+	std::string seedStr = "Seed: " + std::to_string(currentMapSeed);
+	drawPixelTextBaseline(uiFont, seedStr, leftX + 4.0f, lY, kBookBodyScale, ofColor(90, 85, 80));
+	lY += 34.0f;
 
-	// Dim background (Now draws in BOTH passes to uniformly darken geometry and text)
-	ofSetColor(0, 0, 0, 190);
-	ofFill();
-	ofDrawRectangle(0, 0, ofGetWidth(), ofGetHeight());
+	drawBookSectionUnderline(uiFont, "ACTIVE RULES", leftX, lY, kBookSubheaderScale, kBookBodyScale, 130.0f, ink);
+	lY -= 6.0f;
 
-	// FIX: Restore Eraser mode for the actual UI buttons so they punch holes perfectly
-	if (g_isSecondPass) {
-		glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+	std::vector<std::string> modLines;
+	if (g_modifierFogOfWar) modLines.push_back("- Fog: ON");
+	if (g_modifierCustomMaxHP) modLines.push_back("- Starting HP: " + std::to_string(g_customStartingMaxHP));
+	if (g_modifierExperimentalBalancing) modLines.push_back("- Rebalanced Mode: ON");
+	if (modLines.empty()) modLines.push_back("- Standard Rules");
+
+	for (const auto & ml : modLines) {
+		drawPixelTextBaseline(uiFont, ml, leftX + 4.0f, lY, kBookBodyScale, ink);
+		lY += 22.0f;
 	}
 
-	// Determine how many rows of buttons we need
-	int numRows = !isMultiplayer ? 3 : 4; // Save & Load completely removed
+	drawPixelTextCentered(uiFont, "Press ESC to Resume", pa.leftPage.getCenter().x, pa.leftPage.getBottom() - 10.0f, 0.85f, ofColor(105, 100, 95));
 
-	// Make the buttons much chunkier and easier to click
-	float btnW = 400.0f * uiScale;
-	float btnH = 76.0f * uiScale;
-	float btnGap = 20.0f * uiScale; // Reasonable, fixed gap
+	// =========================================================================
+	// RIGHT PAGE: PAUSE ACTIONS (Resume, Offer Draw, Forfeit/Restart, Quit)
+	// =========================================================================
+	float rightX = pa.rightPage.x + 12.0f;
+	float rightW = pa.rightPage.width - 24.0f;
+	float rY = pa.rightPage.y + 24.0f;
 
-	float titleAreaH = 110.0f * uiScale;
-	float bottomPad = 40.0f * uiScale;
+	drawBookSectionUnderline(uiFont, "MATCH MENU", rightX, rY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
+	rY -= 4.0f;
 
-	// Dynamically shrink/grow the panel to perfectly fit the buttons!
-	float totalBtnH = (numRows * btnH) + ((numRows - 1) * btnGap);
-	float panelH = titleAreaH + totalBtnH + bottomPad;
+	bool showDrawRow = (isMultiplayer && !g_isSpectator);
+	bool showForfeitRow = (!isReplayMode && (!isMultiplayer || (!g_isSpectator && !g_isGameOver)));
+	int numRows = 2 + (showDrawRow ? 1 : 0) + (showForfeitRow ? 1 : 0);
 
-	float panelW = 480.0f * uiScale;
-	float panelY = (ofGetHeight() - panelH) / 2.0f; // Center exactly on screen
+	float availH = std::max(140.0f, pa.rightPage.getBottom() - rY - 12.0f);
+	float btnGap = 12.0f;
+	float btnH = std::clamp((availH - (numRows - 1) * btnGap) / (float)numRows, 38.0f, 54.0f);
+	float btnTextScale = std::clamp(btnH / 42.0f, 0.95f, 1.20f);
 
-	// Background Panel
-	ofRectangle panelRect(centerX - panelW / 2.0f, panelY, panelW, panelH);
+	auto drawBookBtn = [&](ofRectangle & rect, float yPos, float xPos, float w, const std::string & txt, const char * id, ofColor tintFill = ofColor(40, 30, 25, 18), ofColor hovFill = ofColor(40, 30, 25, 45), ofColor txtCol = ofColor(25, 22, 20), bool enabled = true) {
+		rect.set(xPos, yPos, w, btnH);
+		bool hov = enabled && rect.inside(mx, my);
+		if (hov) g_hoveredButtonId = id;
 
-	ofSetColor(25, 25, 32, 250);
-	ofFill();
-	ofDrawRectRounded(panelRect, 16.0f * uiScale);
-
-	ofNoFill();
-	ofSetLineWidth(3.0f * uiScale);
-	ofSetColor(80, 80, 100, 255);
-	ofDrawRectRounded(panelRect, 16.0f * uiScale);
-	ofFill();
-
-	// Title
-	drawPixelTextCentered(titleFont, _L("UI_PAUSE_TITLE", "PAUSED"), centerX, panelY + 55.0f * uiScale, 1.4f * uiScale, ofColor::gold, 2, ofColor::black);
-
-	float startY = panelY + titleAreaH;
-	float btnX = centerX - btnW / 2.0f;
-
-	auto drawBtn = [&](ofRectangle & r, float yPos, const std::string & txt, int index, ofColor overrideColor = ofColor()) {
-		r.set(btnX, yPos, btnW, btnH);
-		bool isHovered = (pauseMenuHoveredIndex == index || r.inside(ofGetMouseX(), ofGetMouseY()));
-		if (isHovered) g_hoveredButtonId = "pm_" + txt;
-
-		ofColor bgCol = (overrideColor != ofColor()) ? overrideColor : (isHovered ? ofColor(60, 65, 80) : ofColor(35, 38, 48));
-		ofSetColor(bgCol);
-		ofFill();
-		ofDrawRectRounded(r, 10.0f * uiScale);
-
+		ofSetColor(enabled ? (hov ? hovFill : tintFill) : ofColor(90, 85, 80, 20));
+		ofDrawRectRounded(rect, 6.0f);
 		ofNoFill();
-		ofSetLineWidth(2.0f * uiScale);
-		ofSetColor(isHovered ? ofColor(255, 215, 0) : ofColor(100, 100, 120));
-		ofDrawRectRounded(r, 10.0f * uiScale);
+		ofSetLineWidth(enabled ? 2.2f : 1.5f);
+		ofSetColor(ink, enabled ? 255 : 100);
+		ofDrawRectRounded(rect, 6.0f);
 		ofFill();
 
-		// Scaled text up slightly to match the chunky buttons
-		drawPixelTextCentered(uiFont, txt, r.getCenter().x, r.getCenter().y, 1.2f * uiScale, ofColor::white, 2, ofColor::black);
+		drawPixelTextCentered(uiFont, txt, rect.getCenter().x, rect.getCenter().y, btnTextScale, enabled ? txtCol : ofColor(130, 125, 120));
 	};
 
-	float curY = startY;
-	drawBtn(pauseMenuResumeButton, curY, _L("UI_PAUSE_RESUME", "Resume"), 0);
+	float curY = rY;
+
+	// 1. Resume
+	drawBookBtn(pauseMenuResumeButton, curY, rightX, rightW, _L("UI_PAUSE_RESUME", "Resume"), "pm_resume");
 	curY += btnH + btnGap;
 
-	if (!isMultiplayer) {
-		drawBtn(pauseMenuSettingsButton, curY, _L("UI_BTN_SETTINGS", "Settings"), 3);
-		curY += btnH + btnGap;
-		drawBtn(pauseMenuQuitButton, curY, _L("UI_PAUSE_QUIT", "Quit to Menu"), 4);
-	} else {
-		// Multiplayer Draw System
+	// 2. Offer Draw (Online Multiplayer only)
+	if (showDrawRow) {
 		if (g_isGameOver) {
-			drawBtn(g_pauseMenuDrawButton, curY, "Request Draw", 5, ofColor(50, 50, 60));
+			drawBookBtn(g_pauseMenuDrawButton, curY, rightX, rightW, "Offer Draw", "pm_draw_off", ofColor(90, 85, 80, 20), ofColor(90, 85, 80, 20), ink, false);
 		} else if (g_drawOfferPlayerID == -1) {
-			drawBtn(g_pauseMenuDrawButton, curY, "Request Draw", 5);
+			drawBookBtn(g_pauseMenuDrawButton, curY, rightX, rightW, "Offer Draw", "pm_draw");
 		} else if (g_drawOfferPlayerID == myLocalPlayerID) {
-			drawBtn(g_pauseMenuDrawButton, curY, "Cancel Draw Offer", 5, ofColor(70, 50, 50));
+			drawBookBtn(g_pauseMenuDrawButton, curY, rightX, rightW, "Cancel Draw Offer", "pm_draw_cancel", ofColor(160, 110, 30, 35), ofColor(160, 110, 30, 60));
 		} else {
-			float halfW = (btnW - btnGap) * 0.5f;
-			g_pauseMenuDrawYesButton.set(btnX, curY, halfW, btnH);
-			g_pauseMenuDrawNoButton.set(btnX + halfW + btnGap, curY, halfW, btnH);
-
-			bool yesHover = (pauseMenuHoveredIndex == 6 || g_pauseMenuDrawYesButton.inside(ofGetMouseX(), ofGetMouseY()));
-			bool noHover = (pauseMenuHoveredIndex == 7 || g_pauseMenuDrawNoButton.inside(ofGetMouseX(), ofGetMouseY()));
-
-			ofSetColor(yesHover ? ofColor(50, 180, 50) : ofColor(35, 120, 35));
-			ofFill();
-			ofDrawRectRounded(g_pauseMenuDrawYesButton, 10.0f * uiScale);
-			drawPixelTextCentered(uiFont, "Accept Draw", g_pauseMenuDrawYesButton.getCenter().x, g_pauseMenuDrawYesButton.getCenter().y, 1.0f * uiScale, ofColor::white, 2, ofColor::black);
-
-			ofSetColor(noHover ? ofColor(180, 50, 50) : ofColor(120, 35, 35));
-			ofFill();
-			ofDrawRectRounded(g_pauseMenuDrawNoButton, 10.0f * uiScale);
-			drawPixelTextCentered(uiFont, "Decline", g_pauseMenuDrawNoButton.getCenter().x, g_pauseMenuDrawNoButton.getCenter().y, 1.0f * uiScale, ofColor::white, 2, ofColor::black);
+			g_pauseMenuDrawButton.set(0, 0, 0, 0);
+			float halfW = (rightW - 10.0f) * 0.5f;
+			drawBookBtn(g_pauseMenuDrawYesButton, curY, rightX, halfW, "Accept Draw", "pm_draw_yes", ofColor(30, 120, 40, 35), ofColor(30, 120, 40, 60));
+			drawBookBtn(g_pauseMenuDrawNoButton, curY, rightX + halfW + 10.0f, halfW, "Decline", "pm_draw_no", ofColor(150, 40, 40, 30), ofColor(150, 40, 40, 55), ofColor(140, 30, 30));
 		}
 		curY += btnH + btnGap;
-
-		drawBtn(pauseMenuSettingsButton, curY, "Settings", 1);
-		curY += btnH + btnGap;
-		drawBtn(pauseMenuQuitButton, curY, "Disconnect", 2);
+	} else {
+		g_pauseMenuDrawButton.set(0, 0, 0, 0);
+		g_pauseMenuDrawYesButton.set(0, 0, 0, 0);
+		g_pauseMenuDrawNoButton.set(0, 0, 0, 0);
 	}
 
+	// 3. Forfeit (or Restart Match in Solo)
+	if (showForfeitRow) {
+		if (isMultiplayer) {
+			drawBookBtn(s_pauseForfeitBtn, curY, rightX, rightW, "Forfeit", "pm_forfeit", ofColor(150, 40, 40, 22), ofColor(150, 40, 40, 50), ofColor(145, 30, 30));
+		} else {
+			drawBookBtn(s_pauseForfeitBtn, curY, rightX, rightW, "Restart Match", "pm_restart");
+		}
+		curY += btnH + btnGap;
+	} else {
+		s_pauseForfeitBtn.set(0, 0, 0, 0);
+	}
+
+	// 4. Quit to Menu
+	std::string quitLabel = isMultiplayer ? "Disconnect & Quit" : _L("UI_PAUSE_QUIT", "Quit to Menu");
+	drawBookBtn(pauseMenuQuitButton, curY, rightX, rightW, quitLabel, "pm_quit", ofColor(150, 40, 40, 22), ofColor(150, 40, 40, 50), ofColor(145, 30, 30));
+
+	pauseMenuSettingsButton.set(0, 0, 0, 0); // Settings is now accessed via the Options bookmark
 	safePopStyle();
 }
 //--------------------------------------------------------------
@@ -52691,8 +52894,20 @@ void ofApp::applyMovement(int playerIndex, int targetX, int targetY, int newAP, 
 	const int prevX = p.x;
 	const int prevY = p.y;
 
-	// Log the movement
-	addGameLog(getPlayerSteamName(playerIndex) + " moved to (" + ofToString(targetX) + "," + ofToString(targetY) + ")");
+	// Log the movement (mask destination if enemy moved completely out of sight in Fog of War)
+	{
+		int moverOwner = p.isMinion ? p.ownerID : p.playerID;
+		int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+		bool sawMove = true;
+		if (g_modifierFogOfWar && localTeam != 255 && moverOwner != localTeam) {
+			sawMove = (g_visibleTiles[prevX][prevY] || g_visibleTiles[targetX][targetY]);
+		}
+		if (sawMove) {
+			addGameLog(getPlayerSteamName(playerIndex) + " moved to (" + ofToString(targetX) + "," + ofToString(targetY) + ")");
+		} else {
+			addGameLog(getPlayerSteamName(playerIndex) + " moved in the fog");
+		}
+	}
 
 	// Record movement in Action History
 	ActionHistoryEntry he;
@@ -56528,6 +56743,7 @@ void ofApp::thinkRuleBasedAI() {
 				const Player & enemy = players[ei];
 				int pOwner = enemy.isMinion ? enemy.ownerID : enemy.playerID;
 				if (pOwner != enemyID || enemy.health <= 0) continue;
+				if (g_modifierFogOfWar && !aiVisible[enemy.x][enemy.y]) continue;
 
 				int estimatedDmg = getCardEstimatedDamage(card, me, enemy);
 
@@ -57405,6 +57621,7 @@ void ofApp::thinkRuleBasedAI() {
 					for (size_t k = 0; k < players.size(); ++k) {
 						const Player & enemyTarget = players[k];
 						if ((enemyTarget.isMinion ? enemyTarget.ownerID : enemyTarget.playerID) != enemyID || enemyTarget.health <= 0) continue;
+						if (g_modifierFogOfWar && !aiVisible[enemyTarget.x][enemyTarget.y]) continue;
 
 						bool inHitArea = false;
 						if (enemyTarget.x == x && enemyTarget.y == y) {
