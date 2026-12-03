@@ -1808,7 +1808,7 @@ ofRectangle lobbyModCustomHpRightBtn;
 ofRectangle lobbyAddAIBtn;
 
 // --- SOLO (OFFLINE) LOBBY STATE ---
-static int s_soloMode = 0; // 0 = Versus Bot, 1 = Local Versus
+static int s_soloMode = 0; // 0 = Versus Bot, 1 = Local Versus, 2 = Campaign
 static std::vector<LobbyPlayer> s_soloLobbyPlayers;
 static bool s_soloLobbyInitialized = false;
 static bool s_soloModFoW = false;
@@ -1826,6 +1826,426 @@ static ofRectangle s_soloModHpRight;
 static ofRectangle s_soloModExpBalBtn;
 static ofRectangle s_soloStartBtn;
 static std::vector<ofRectangle> s_soloLobbyPlayerRows;
+
+// --- CAMPAIGN SYSTEM ---
+struct CampaignPreSpawn {
+	int summonKind = 0; // 1=Kobold, 2=Wolf, 3=Hellhound, 6=Assistant, 7=Faerie, 8=Golem, 9=Skeleton, 10=WallUnit, 11=MagicWallUnit, -1=StaticWall
+	int x = 0;
+	int y = 0;
+	bool isBossTeam = true;
+	int hpOverride = 0;
+};
+
+struct CampaignChallengeConfig {
+	std::string description;
+	std::string mapName; // Optional alternate map; empty = use normal map
+	int playerMaxHP = 15;
+	int bossMaxHP = 20;
+	int bossBaseLuck = 0;
+	int bossTurn1APBonus = 0;
+	bool fogOfWar = false;
+	bool experimentalBalancing = false;
+	std::vector<int> bossDeckIDs; // Optional override; empty = use normal bossDeckIDs
+	std::vector<CampaignPreSpawn> preSpawns;
+};
+
+struct CampaignLevelDef {
+	int levelNumber = 1;
+	int actNumber = 1;
+	std::string title;
+	std::string bossName;
+	std::string questInstruction;
+	std::string mapName; // Looks up Config/Maps/<mapName>.json (falls back to Default if missing)
+	int signatureClass3ID = 33;
+	int playerMaxHP = 15;
+	int bossMaxHP = 15;
+	int bossBaseLuck = 0;
+	int bossTurn1APBonus = 0;
+	bool fogOfWar = false;
+	std::vector<int> bossDeckIDs;
+	std::vector<CampaignPreSpawn> preSpawns;
+	CampaignChallengeConfig challenge;
+};
+
+static std::vector<CampaignLevelDef> s_campaignLevels;
+static bool s_isCampaignMode = false;
+static bool s_campaignChallengeActive = false;
+static int s_currentCampaignLevel = 1;
+static int s_selectedCampaignLevel = 1;
+static int s_campaignHighestUnlocked = 1;
+static std::set<int> s_campaignCompletedNormal;
+static std::set<int> s_campaignCompletedChallenge;
+static std::set<int> s_campaignRewardClaimedLevels;
+static std::vector<int> s_campaignPermanentDeckIDs;
+static bool s_campaignMatchResultProcessed = false;
+
+// Post-Boss 3x Reward Draft State
+static bool s_campaignRewardDraftActive = false;
+static int s_campaignRewardPicksLeft = 0;
+static std::vector<Card> s_campaignRewardOptions;
+static int s_campaignRewardSelectedIdx = -1;
+
+// Campaign Menu UI State
+static ofRectangle s_campaignLevelBtns[15];
+static ofRectangle s_campaignChallengeBtn;
+static ofRectangle s_campaignPermDeckRect;
+static ofRectangle s_campaignBossDeckRect;
+static int s_campaignInspectingPile = 0; // 0=None, 1=Permanent Deck, 2=Boss Deck
+static float s_campaignPileHoverLeaveTime = 0.0f;
+
+static std::string getCampaignProgressPath() {
+	std::string dir = ofToDataPath("", true);
+	for (char & c : dir) {
+		if (c == '\\') c = '/';
+	}
+	if (!dir.empty() && dir.back() == '/') dir.pop_back();
+	size_t sl = dir.find_last_of('/');
+	if (sl != std::string::npos) dir = dir.substr(0, sl);
+	dir += "/Saves";
+	ofDirectory d(dir);
+	if (!d.exists()) d.create(true);
+	return dir + "/campaign_progress.json";
+}
+
+static void saveCampaignProgress() {
+	ofJson j;
+	j["highestUnlocked"] = s_campaignHighestUnlocked;
+
+	ofJson normArr = ofJson::array();
+	for (int lv : s_campaignCompletedNormal)
+		normArr.push_back(lv);
+	j["completedNormal"] = normArr;
+
+	ofJson chalArr = ofJson::array();
+	for (int lv : s_campaignCompletedChallenge)
+		chalArr.push_back(lv);
+	j["completedChallenge"] = chalArr;
+
+	ofJson claimArr = ofJson::array();
+	for (int lv : s_campaignRewardClaimedLevels)
+		claimArr.push_back(lv);
+	j["rewardClaimed"] = claimArr;
+
+	ofJson permArr = ofJson::array();
+	for (int cid : s_campaignPermanentDeckIDs)
+		permArr.push_back(cid);
+	j["permanentDeck"] = permArr;
+
+	try {
+		ofSaveJson(getCampaignProgressPath(), j);
+	} catch (...) {
+		ofLogError("Campaign") << "Failed to save campaign_progress.json";
+	}
+}
+
+static void loadCampaignProgress() {
+	s_campaignHighestUnlocked = 1;
+	s_campaignCompletedNormal.clear();
+	s_campaignCompletedChallenge.clear();
+	s_campaignRewardClaimedLevels.clear();
+	s_campaignPermanentDeckIDs.clear();
+
+	std::string path = getCampaignProgressPath();
+	if (!ofFile(path).exists()) {
+		saveCampaignProgress();
+		return;
+	}
+	try {
+		ofJson j = ofLoadJson(path);
+		s_campaignHighestUnlocked = std::clamp(j.value("highestUnlocked", 1), 1, 15);
+		if (j.contains("completedNormal") && j["completedNormal"].is_array()) {
+			for (const auto & v : j["completedNormal"])
+				s_campaignCompletedNormal.insert(v.get<int>());
+		}
+		if (j.contains("completedChallenge") && j["completedChallenge"].is_array()) {
+			for (const auto & v : j["completedChallenge"])
+				s_campaignCompletedChallenge.insert(v.get<int>());
+		}
+		if (j.contains("rewardClaimed") && j["rewardClaimed"].is_array()) {
+			for (const auto & v : j["rewardClaimed"])
+				s_campaignRewardClaimedLevels.insert(v.get<int>());
+		}
+		if (j.contains("permanentDeck") && j["permanentDeck"].is_array()) {
+			for (const auto & v : j["permanentDeck"])
+				s_campaignPermanentDeckIDs.push_back(v.get<int>());
+		}
+		s_selectedCampaignLevel = s_campaignHighestUnlocked;
+	} catch (...) {
+		ofLogError("Campaign") << "Failed to load campaign_progress.json";
+	}
+}
+
+static void ensureDefaultCampaignJson(const std::string & fullPath) {
+	if (ofFile(fullPath).exists()) return;
+
+	auto makeLevelJson = [](int num, int act, const std::string & title, const std::string & boss,
+							 const std::string & quest, const std::string & mapName, int sigC3,
+							 int pHp, int bHp, int bLuck, int bTurn1Ap, bool fow,
+							 const std::vector<int> & bossDeck,
+							 const std::string & chalDesc, int chalBossHp, int chalBossLuck,
+							 int chalTurn1Ap, bool chalFow,
+							 const std::vector<int> & chalDeck,
+							 const std::vector<std::array<int, 5>> & chalSpawns) {
+		ofJson lv;
+		lv["level"] = num;
+		lv["act"] = act;
+		lv["title"] = title;
+		lv["bossName"] = boss;
+		lv["questInstruction"] = quest;
+		lv["mapName"] = mapName;
+		lv["signatureClass3ID"] = sigC3;
+		lv["playerMaxHP"] = pHp;
+		lv["bossMaxHP"] = bHp;
+		lv["bossBaseLuck"] = bLuck;
+		lv["bossTurn1APBonus"] = bTurn1Ap;
+		lv["fogOfWar"] = fow;
+		lv["bossDeckIDs"] = bossDeck;
+		lv["preSpawns"] = ofJson::array();
+
+		ofJson ch;
+		ch["description"] = chalDesc;
+		ch["mapName"] = "";
+		ch["playerMaxHP"] = pHp;
+		ch["bossMaxHP"] = chalBossHp;
+		ch["bossBaseLuck"] = chalBossLuck;
+		ch["bossTurn1APBonus"] = chalTurn1Ap;
+		ch["fogOfWar"] = chalFow;
+		ch["experimentalBalancing"] = false;
+		ch["bossDeckIDs"] = chalDeck;
+		ofJson spArr = ofJson::array();
+		for (const auto & sp : chalSpawns) {
+			ofJson s;
+			s["summonKind"] = sp[0];
+			s["x"] = sp[1];
+			s["y"] = sp[2];
+			s["isBossTeam"] = (sp[3] != 0);
+			s["hpOverride"] = sp[4];
+			spArr.push_back(s);
+		}
+		ch["preSpawns"] = spArr;
+		lv["challenge"] = ch;
+		return lv;
+	};
+
+	ofJson root;
+	ofJson levels = ofJson::array();
+
+	// Act I: The Apprentice Trials (1..5)
+	levels.push_back(makeLevelJson(1, 1, "Brawler's Trial", "Brother Marcus, Martial Adept",
+		"Learn AP budgeting, movement, and melee combat. Race keys if needed and use Block against his Hand combos.",
+		"Campaign_01", 33, 15, 15, 0, 0, false,
+		{ 1, 1, 2, 2, 3, 3, 4, 7, 28, 45, 65, 33 },
+		"Marcus starts with 20 HP, +1 Luck, and +2 AP on Turn 1.",
+		20, 1, 2, false, { 1, 2, 3, 4, 28, 45, 45, 65, 33, 33 }, {}));
+
+	levels.push_back(makeLevelJson(2, 1, "Siege of the Bridge", "Mason Vane, Siege Architect",
+		"Learn wall placement, Fortify, Giant Magic Hand, and Demolition to control choke points.",
+		"Campaign_02", 60, 15, 15, 0, 0, false,
+		{ 25, 25, 47, 47, 50, 13, 57, 39, 54, 60 },
+		"Vane starts with 20 HP and 2 pre-built Stone Wall Units guarding his flanks.",
+		20, 0, 0, false, { 25, 47, 47, 50, 13, 57, 57, 39, 60, 60 }, { { 10, 11, 1, 1, 5 }, { 10, 12, 1, 1, 5 } }));
+
+	levels.push_back(makeLevelJson(3, 1, "The Iron Shell", "Warden Oakhaven, Iron Shell",
+		"Break high Defence with Piercing (Stab/Shoot Arrow), Dispel timing, and avoid Tortoise Shell Spikes.",
+		"Campaign_03", 46, 15, 15, 0, 0, false,
+		{ 3, 3, 5, 5, 14, 21, 59, 43, 39, 66, 46 },
+		"Oakhaven starts with 22 HP and +2 Turn 1 AP to bunker immediately.",
+		22, 0, 2, false, { 3, 5, 5, 14, 21, 43, 39, 66, 46, 46 }, {}));
+
+	levels.push_back(makeLevelJson(4, 1, "Phantom Hunt", "Vespera, Shadow Stalker",
+		"Counter Ghost wall-phasing with Holy damage (Smite / Burst of Light) and watch your deck top.",
+		"Campaign_04", 56, 15, 15, 0, 0, false,
+		{ 15, 65, 8, 8, 48, 48, 27, 26, 14, 56 },
+		"Fog of War is enabled! Vespera starts with +2 AP on Turn 1.",
+		18, 0, 2, true, { 15, 65, 8, 48, 27, 26, 56, 56 }, {}));
+
+	levels.push_back(makeLevelJson(5, 1, "Act I Boss: The Vitalist", "Prior Solis, Vitalist",
+		"ACT I BOSS: Rush keys and deal burst damage before Solis scales past 30 Max HP with Constitution Boon!",
+		"Campaign_05", 63, 15, 15, 0, 0, false,
+		{ 43, 43, 58, 58, 29, 42, 21, 68, 66, 64, 63 },
+		"Solis starts with an Assistant (+1 Luck) and +1 Base Luck.",
+		15, 1, 1, false, { 43, 58, 58, 29, 42, 21, 68, 66, 64, 63, 63 }, { { 6, 11, 0, 1, 1 } }));
+
+	// Act II: The Arcane Crucible (6..10)
+	levels.push_back(makeLevelJson(6, 2, "The Packmaster", "Bramwell, The Packmaster",
+		"Manage multi-unit boards: clear Kobolds to weaken Kobold King and exploit Wolf Piercing weakness.",
+		"Campaign_06", 61, 15, 16, 0, 0, false,
+		{ 49, 49, 30, 30, 65, 7, 6, 62, 67, 61 },
+		"Bramwell starts with 2 Kobolds already on the board and 20 Max HP.",
+		20, 0, 0, false, { 49, 49, 30, 65, 7, 6, 61, 61 }, { { 1, 11, 0, 1, 1 }, { 1, 12, 1, 1, 1 } }));
+
+	levels.push_back(makeLevelJson(7, 2, "Runesmith's Forge", "Tecton, Runesmith",
+		"Read setup turns: deny Fire, Electric, or Rock Crush before Tecton summons an empowered Golem.",
+		"Campaign_07", 23, 15, 18, 0, 0, false,
+		{ 13, 13, 12, 20, 25, 47, 18, 4, 23 },
+		"Tecton starts with a Rock Golem on the board and 22 Max HP.",
+		22, 0, 0, false, { 13, 12, 20, 25, 47, 18, 23, 23 }, { { 8, 11, 1, 1, 10 } }));
+
+	levels.push_back(makeLevelJson(8, 2, "Eye of the Storm", "Volta, Stormweaver",
+		"Respect 8-tile Chain Lightning splash and Paralysis chains. Watch out for Magic Walls!",
+		"Campaign_08", 24, 15, 18, 0, 0, false,
+		{ 12, 12, 41, 41, 19, 11, 17, 52, 54, 24 },
+		"Volta starts with 22 Max HP, +1 Luck, and a Magic Wall Unit nearby.",
+		22, 1, 1, false, { 12, 41, 41, 19, 11, 17, 52, 24, 24 }, { { 11, 11, 1, 1, 7 } }));
+
+	levels.push_back(makeLevelJson(9, 2, "Infernal Houndmaster", "Ignis, Hellfire Warlock",
+		"Survive Hasten + Sprint burst turns, cleanse Burning with Dispel, and punish Hellhound with Holy.",
+		"Campaign_09", 36, 15, 18, 0, 0, false,
+		{ 20, 20, 11, 11, 35, 16, 65, 26, 51, 36 },
+		"Ignis starts with a Hellhound already summoned and 22 Max HP.",
+		22, 0, 1, false, { 20, 11, 11, 35, 16, 65, 26, 36, 36 }, { { 3, 11, 1, 1, 8 } }));
+
+	levels.push_back(makeLevelJson(10, 2, "Act II Boss: The Geomancer", "Magister Terra, Geomancer",
+		"ACT II BOSS: Do not rely on wall cover—Magic Bolt targets through walls and Earthquake scrambles everyone!",
+		"Campaign_10", 34, 15, 20, 0, 0, false,
+		{ 55, 55, 13, 50, 60, 54, 10, 21, 34 },
+		"Terra starts with 25 Max HP, +1 Luck, and 2x Magic Bolt.",
+		25, 1, 2, false, { 55, 55, 13, 50, 60, 54, 10, 34, 34 }, {}));
+
+	// Act III: The Archmage Gauntlet (11..15)
+	levels.push_back(makeLevelJson(11, 3, "Lich Lord's Crypt", "Morgath, Lich Lord",
+		"Clear buffed Skeleton waves with AoE and Holy spells before Dark Shield generates massive AP.",
+		"Campaign_11", 31, 15, 20, 0, 0, false,
+		{ 22, 22, 44, 48, 26, 26, 67, 68, 31 },
+		"Morgath starts with 2 Skeletons on the board and 24 Max HP.",
+		24, 0, 0, false, { 22, 22, 44, 48, 26, 67, 31, 31 }, { { 9, 11, 0, 1, 5 }, { 9, 12, 1, 1, 5 } }));
+
+	levels.push_back(makeLevelJson(12, 3, "The Rift Keeper", "Chronos, Rift Keeper",
+		"Disrupt AP and Time Vortex loops using Amnesia, Mind Theft, and aggressive pressure.",
+		"Campaign_12", 32, 15, 20, 0, 1, false,
+		{ 16, 16, 15, 17, 52, 51, 64, 42, 32 },
+		"Chronos starts with 24 Max HP, +1 Base Luck, and +3 AP on Turn 1.",
+		24, 1, 3, false, { 16, 15, 17, 52, 51, 64, 32, 32 }, {}));
+
+	levels.push_back(makeLevelJson(13, 3, "Sanctum of Echoes", "Lady Seraphina, Mindbreaker",
+		"Guard against Exhaustion! Use Ward/Barrier against Magic sniping and close distance fast.",
+		"Campaign_13", 53, 15, 20, 0, 0, false,
+		{ 9, 9, 8, 34, 19, 18, 5, 53 },
+		"Fog of War is enabled! Seraphina starts with 24 Max HP and +2 AP Turn 1.",
+		24, 0, 2, true, { 9, 9, 8, 34, 19, 18, 53, 53 }, {}));
+
+	levels.push_back(makeLevelJson(14, 3, "Abyssal Binding", "Malakor, Abyssal Binder",
+		"Eliminate his Faerie first to prevent resurrection, then burst Malakor or slay his Demon for a Class 3!",
+		"Campaign_14", 38, 15, 22, 0, 0, false,
+		{ 38, 22, 8, 19, 26, 70, 58, 36 },
+		"Malakor starts with a Faerie adjacent and 26 Max HP.",
+		26, 0, 2, false, { 38, 38, 22, 8, 19, 26, 58 }, { { 7, 11, 0, 1, 5 } }));
+
+	levels.push_back(makeLevelJson(15, 3, "Final Boss: The Pale Reaper", "Azazel, The Pale Reaper",
+		"FINAL EXAM: Remove his Assistant and pressure early before Luck + Death (1d20) executes you!",
+		"Campaign_15", 37, 15, 25, 1, 1, false,
+		{ 37, 37, 62, 64, 26, 14, 34, 32, 66, 56 },
+		"Fog of War is enabled! Azazel starts with 30 Max HP, +2 Luck, and an Assistant.",
+		30, 2, 2, true, { 37, 37, 64, 64, 26, 14, 34, 32, 66, 56 }, { { 6, 11, 0, 1, 1 } }));
+
+	root["levels"] = levels;
+	std::filesystem::create_directories(std::filesystem::path(fullPath).parent_path());
+	ofSaveJson(fullPath, root);
+	ofLogNotice("Campaign") << "Generated default 15-stage campaign config at " << fullPath;
+}
+
+static void loadCampaignData() {
+	s_campaignLevels.clear();
+	std::string path = ofToDataPath("Config/Campaign/campaign.json", true);
+	ensureDefaultCampaignJson(path);
+	if (!ofFile(path).exists()) return;
+
+	auto parsePreSpawns = [](const ofJson & arr) -> std::vector<CampaignPreSpawn> {
+		std::vector<CampaignPreSpawn> out;
+		if (!arr.is_array()) return out;
+		for (const auto & item : arr) {
+			CampaignPreSpawn sp;
+			sp.summonKind = item.value("summonKind", 0);
+			sp.x = item.value("x", 0);
+			sp.y = item.value("y", 0);
+			sp.isBossTeam = item.value("isBossTeam", true);
+			sp.hpOverride = item.value("hpOverride", 0);
+			out.push_back(sp);
+		}
+		return out;
+	};
+
+	try {
+		ofJson root = ofLoadJson(path);
+		if (!root.contains("levels") || !root["levels"].is_array()) return;
+		for (const auto & item : root["levels"]) {
+			CampaignLevelDef lv;
+			lv.levelNumber = item.value("level", 1);
+			lv.actNumber = item.value("act", 1);
+			lv.title = item.value("title", "Stage " + std::to_string(lv.levelNumber));
+			lv.bossName = item.value("bossName", "Mage Boss");
+			lv.questInstruction = item.value("questInstruction", "");
+			lv.mapName = item.value("mapName", "Default");
+			lv.signatureClass3ID = item.value("signatureClass3ID", 33);
+			lv.playerMaxHP = item.value("playerMaxHP", 15);
+			lv.bossMaxHP = item.value("bossMaxHP", 15);
+			lv.bossBaseLuck = item.value("bossBaseLuck", 0);
+			lv.bossTurn1APBonus = item.value("bossTurn1APBonus", 0);
+			lv.fogOfWar = item.value("fogOfWar", false);
+			if (item.contains("bossDeckIDs") && item["bossDeckIDs"].is_array()) {
+				for (const auto & id : item["bossDeckIDs"])
+					lv.bossDeckIDs.push_back(id.get<int>());
+			}
+			if (item.contains("preSpawns")) lv.preSpawns = parsePreSpawns(item["preSpawns"]);
+
+			if (item.contains("challenge") && item["challenge"].is_object()) {
+				const auto & ch = item["challenge"];
+				lv.challenge.description = ch.value("description", "Tougher boss rules.");
+				lv.challenge.mapName = ch.value("mapName", "");
+				lv.challenge.playerMaxHP = ch.value("playerMaxHP", lv.playerMaxHP);
+				lv.challenge.bossMaxHP = ch.value("bossMaxHP", lv.bossMaxHP + 5);
+				lv.challenge.bossBaseLuck = ch.value("bossBaseLuck", lv.bossBaseLuck);
+				lv.challenge.bossTurn1APBonus = ch.value("bossTurn1APBonus", lv.bossTurn1APBonus);
+				lv.challenge.fogOfWar = ch.value("fogOfWar", lv.fogOfWar);
+				lv.challenge.experimentalBalancing = ch.value("experimentalBalancing", false);
+				if (ch.contains("bossDeckIDs") && ch["bossDeckIDs"].is_array()) {
+					for (const auto & id : ch["bossDeckIDs"])
+						lv.challenge.bossDeckIDs.push_back(id.get<int>());
+				}
+				if (ch.contains("preSpawns")) lv.challenge.preSpawns = parsePreSpawns(ch["preSpawns"]);
+			}
+			s_campaignLevels.push_back(lv);
+		}
+		std::sort(s_campaignLevels.begin(), s_campaignLevels.end(), [](const CampaignLevelDef & a, const CampaignLevelDef & b) {
+			return a.levelNumber < b.levelNumber;
+		});
+		ofLogNotice("Campaign") << "Loaded " << s_campaignLevels.size() << " campaign levels.";
+	} catch (...) {
+		ofLogError("Campaign") << "Failed to parse Config/Campaign/campaign.json";
+	}
+}
+
+static const CampaignLevelDef * getCampaignLevelDef(int levelNum) {
+	for (const auto & lv : s_campaignLevels) {
+		if (lv.levelNumber == levelNum) return &lv;
+	}
+	return nullptr;
+}
+
+static void drawCampaignStar(float cx, float cy, float outerR, float innerR, const ofColor & fillCol, const ofColor & outlineCol) {
+	ofPushStyle();
+	ofFill();
+	ofSetColor(fillCol);
+	ofBeginShape();
+	for (int i = 0; i < 10; ++i) {
+		float angle = -HALF_PI + (float)i * (PI / 5.0f);
+		float r = (i % 2 == 0) ? outerR : innerR;
+		ofVertex(cx + std::cos(angle) * r, cy + std::sin(angle) * r);
+	}
+	ofEndShape(true);
+
+	ofNoFill();
+	ofSetLineWidth(1.5f);
+	ofSetColor(outlineCol);
+	ofBeginShape();
+	for (int i = 0; i < 10; ++i) {
+		float angle = -HALF_PI + (float)i * (PI / 5.0f);
+		float r = (i % 2 == 0) ? outerR : innerR;
+		ofVertex(cx + std::cos(angle) * r, cy + std::sin(angle) * r);
+	}
+	ofEndShape(true);
+	ofPopStyle();
+}
 
 // --- MAP SELECTION FOR LOBBIES ---
 static int s_soloMapIndex = 0;
@@ -10048,6 +10468,8 @@ void ofApp::setup() {
 	// CRITICAL FIX: The card definitions must still be loaded in headless mode!
 	loadCardData("UI/Cards/cards.md");
 	refreshSavedArenasFromDisk();
+	loadCampaignData();
+	loadCampaignProgress();
 	{
 		const char * wEnv = std::getenv("MAGEFIGHT_WORKER_ID");
 		uint32_t wHash = wEnv ? (uint32_t)(std::atoi(wEnv) * 2654435761u) : 0u;
@@ -10839,6 +11261,47 @@ void ofApp::update() {
 	}
 
 	// Automatic per-match text log dumping disabled to keep bin/ clean
+
+	// --- CAMPAIGN COMPLETION & AUTO-SAVE ---
+	if (s_isCampaignMode && g_isGameOver && !s_campaignMatchResultProcessed && currentState != STATE_DESYNC) {
+		s_campaignMatchResultProcessed = true;
+		if (!g_isDraw && g_winnerID == 0) {
+			s_campaignCompletedNormal.insert(s_currentCampaignLevel);
+			if (s_campaignChallengeActive) {
+				s_campaignCompletedChallenge.insert(s_currentCampaignLevel);
+			}
+			s_campaignHighestUnlocked = std::max(s_campaignHighestUnlocked, std::min(15, s_currentCampaignLevel + 1));
+
+			// Trigger 3x draft from Boss's deck on first clear of this level
+			if (s_campaignRewardClaimedLevels.count(s_currentCampaignLevel) == 0) {
+				const CampaignLevelDef * lv = getCampaignLevelDef(s_currentCampaignLevel);
+				if (lv) {
+					const std::vector<int> & bDeck = (s_campaignChallengeActive && !lv->challenge.bossDeckIDs.empty())
+						? lv->challenge.bossDeckIDs
+						: lv->bossDeckIDs;
+					if (!bDeck.empty()) {
+						s_campaignRewardDraftActive = true;
+						s_campaignRewardPicksLeft = 3;
+						s_campaignRewardSelectedIdx = -1;
+						s_campaignRewardOptions.clear();
+
+						std::vector<int> uniquePool = bDeck;
+						std::sort(uniquePool.begin(), uniquePool.end());
+						uniquePool.erase(std::unique(uniquePool.begin(), uniquePool.end()), uniquePool.end());
+						std::mt19937 rRng((uint32_t)ofGetSystemTimeMicros() ^ (uint32_t)s_currentCampaignLevel * 2654435761u);
+						robust_deterministic_shuffle(uniquePool, rRng);
+						for (int k = 0; k < std::min(3, (int)uniquePool.size()); ++k) {
+							int cid = uniquePool[k];
+							if (cid >= 1 && cid <= (int)allCards.size()) {
+								s_campaignRewardOptions.push_back(allCards[cid - 1]);
+							}
+						}
+					}
+				}
+			}
+			saveCampaignProgress();
+		}
+	}
 
 	// --- MATCH PROGRESSION & XP AWARDING (ALL MATCHES) ---
 	if (g_isGameOver && !progressionAwardedThisMatch && currentState != STATE_DESYNC) {
@@ -12912,7 +13375,7 @@ void ofApp::draw() {
 			}
 
 			// --- 4-PLAYER GAME OVER SCREEN ---
-			if (g_isGameOver) {
+			if (g_isGameOver && !s_campaignRewardDraftActive) {
 				ofPushStyle();
 				ofSetColor(0, 0, 0, 230);
 				ofDrawRectangle(0, 0, ofGetWidth(), ofGetHeight());
@@ -13169,7 +13632,9 @@ void ofApp::draw() {
 
 	auto drawUnshadedVignetteAndOverlays = [&]() {
 		// 1. Unshaded radial vignette (never distorted/banded by pixel or C64 shaders)
-		if (!inMenuState && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_PAUSED || currentState == STATE_SETTINGS) && g_vignetteIntensity > 0.005f) {
+		bool showCampaignVignette = (currentState == STATE_SINGLEPLAYER_MENU && s_soloMode == 2 && s_campaignInspectingPile != 0) || s_campaignRewardDraftActive;
+		if ((!inMenuState && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_PAUSED || currentState == STATE_SETTINGS) && g_vignetteIntensity > 0.005f)
+			|| (showCampaignVignette && g_vignetteIntensity > 0.005f)) {
 			drawRadialVignette(g_vignetteIntensity);
 		}
 
@@ -13180,9 +13645,14 @@ void ofApp::draw() {
 		if (!activeDraftPickedMoves.empty() || deckFlashStartFrame > 0) {
 			this->drawActiveDraftPickedMoves();
 		}
+		if (s_campaignRewardDraftActive) {
+			drawCampaignRewardDraftOverlay();
+		}
 
 		// 3. Unified standard full-size pile view drawn above the vignette
-		if (isShowingPileView && currentPileViewPlayerIndex != -1) {
+		if (currentState == STATE_SINGLEPLAYER_MENU && s_soloMode == 2 && s_campaignInspectingPile != 0) {
+			drawCampaignPileViewOverlay();
+		} else if (isShowingPileView && currentPileViewPlayerIndex != -1) {
 			drawPileViewFor(currentPileViewPlayerIndex, currentPileView);
 		} else {
 			pileViewRect.set(0, 0, 0, 0);
@@ -13250,7 +13720,9 @@ void ofApp::draw() {
 		float dt = std::clamp((float)ofGetLastFrameTime(), 0.001f, 0.1f);
 		float targetVignette = 0.0f;
 
-		if (isShowingPileView && currentPileViewPlayerIndex != -1) {
+		if ((isShowingPileView && currentPileViewPlayerIndex != -1)
+			|| (currentState == STATE_SINGLEPLAYER_MENU && s_soloMode == 2 && s_campaignInspectingPile != 0)
+			|| s_campaignRewardDraftActive) {
 			targetVignette = 0.75f;
 		} else if (currentState == STATE_PAUSED || (currentState == STATE_SETTINGS && !inMenuState)) {
 			targetVignette = 0.75f;
@@ -14389,6 +14861,269 @@ void ofApp::drawSettingsMenu() {
 	}
 }
 
+void ofApp::startCampaignLevel(int levelNumber, bool challengeMode) {
+	const CampaignLevelDef * lv = getCampaignLevelDef(levelNumber);
+	if (!lv) return;
+
+	s_isCampaignMode = true;
+	s_campaignChallengeActive = challengeMode;
+	s_currentCampaignLevel = levelNumber;
+	s_selectedCampaignLevel = levelNumber;
+	s_campaignMatchResultProcessed = false;
+	s_campaignRewardDraftActive = false;
+	s_campaignInspectingPile = 0;
+
+	std::string targetMapName = (challengeMode && !lv->challenge.mapName.empty()) ? lv->challenge.mapName : lv->mapName;
+	s_activeCustomMapEncoding = "";
+	refreshSavedArenasFromDisk();
+	for (const auto & a : s_savedArenas) {
+		if (a.name == targetMapName) {
+			s_activeCustomMapEncoding = a.compactEncoding;
+			break;
+		}
+	}
+
+	bool useFow = challengeMode ? lv->challenge.fogOfWar : lv->fogOfWar;
+	bool useExpBal = challengeMode ? lv->challenge.experimentalBalancing : false;
+	g_modifierFogOfWar = useFow;
+	g_modifierCustomMaxHP = false;
+	g_modifierExperimentalBalancing = useExpBal;
+	applyActiveCardSet(g_modifierExperimentalBalancing);
+
+	g_lobbyPlayers.clear();
+	LobbyPlayer p1;
+	p1.playerID = 0;
+	p1.isBot = false;
+	p1.isReady = true;
+	p1.name = steamManager.isConnected() ? steamManager.getLocalPlayerName() : "Apprentice";
+	if (p1.name.empty()) p1.name = "Apprentice";
+	g_lobbyPlayers.push_back(p1);
+
+	LobbyPlayer boss;
+	boss.playerID = 1;
+	boss.isBot = true;
+	boss.isReady = true;
+	boss.name = lv->bossName;
+	g_lobbyPlayers.push_back(boss);
+
+	isMultiplayer = false;
+	g_inLobby = false;
+	g_isSpectator = false;
+	g_isSimulatedMultiplayer = false;
+	isAIvsAI = false;
+	isVsAI = true;
+	if (!headless) currentAIMode = AI_MODE_RULE_BASED;
+	myLocalPlayerID = 0;
+	g_viewedOpponentID = 1;
+	isLoadingGame = true;
+}
+
+void ofApp::drawCampaignPileViewOverlay() {
+	if (s_campaignInspectingPile == 0) {
+		pileViewRect.set(0, 0, 0, 0);
+		return;
+	}
+
+	std::string viewTitle;
+	std::vector<Card> cardsToShow;
+
+	if (s_campaignInspectingPile == 1) {
+		viewTitle = "Your Permanent Deck";
+		for (int cid : s_campaignPermanentDeckIDs) {
+			if (cid >= 1 && cid <= (int)allCards.size()) cardsToShow.push_back(allCards[cid - 1]);
+		}
+	} else {
+		const CampaignLevelDef * lv = getCampaignLevelDef(s_selectedCampaignLevel);
+		if (!lv) {
+			s_campaignInspectingPile = 0;
+			return;
+		}
+		viewTitle = lv->bossName + "'s Deck";
+		const std::vector<int> & ids = (s_campaignChallengeActive && !lv->challenge.bossDeckIDs.empty())
+			? lv->challenge.bossDeckIDs
+			: lv->bossDeckIDs;
+		for (int cid : ids) {
+			if (cid >= 1 && cid <= (int)allCards.size()) cardsToShow.push_back(allCards[cid - 1]);
+		}
+	}
+
+	std::sort(cardsToShow.begin(), cardsToShow.end(), [](const Card & a, const Card & b) {
+		if (a.cost != b.cost) return a.cost < b.cost;
+		return a.name < b.name;
+	});
+
+	if (cardsToShow.empty()) {
+		pileViewRect.set(0, 0, 0, 0);
+		return;
+	}
+
+	float uiScale = getUIScaleFromHeight((float)ofGetHeight());
+	float panelPadding = 16.0f * uiScale;
+	float titleHeight = 36.0f * uiScale;
+	float viewportPadY = 14.0f * uiScale;
+	float headerH = panelPadding + titleHeight;
+
+	float baseCardWidthScaled = kCardPixelWidth * 1.1f * uiScale;
+	float baseCardHeightScaled = kCardPixelHeight * 1.1f * uiScale;
+	float viewCardScale = 0.85f;
+	float availableWidth = (float)ofGetWidth() * 0.44f;
+
+	float viewCardWidth = baseCardWidthScaled * viewCardScale;
+	float viewCardHeight = baseCardHeightScaled * viewCardScale;
+	float padding = (14.0f * uiScale) * viewCardScale;
+
+	int totalCards = (int)cardsToShow.size();
+	int gridWidthInCards = std::max(1, (int)std::floor((availableWidth - padding) / (viewCardWidth + padding)));
+	gridWidthInCards = std::min(gridWidthInCards, totalCards);
+	int gridHeightInCards = (totalCards + gridWidthInCards - 1) / gridWidthInCards;
+	int visibleRows = std::min(2, gridHeightInCards);
+
+	float maxPanelHeight = (float)ofGetHeight() * 0.85f;
+	float maxContentHeight = std::max(80.0f, maxPanelHeight - headerH - panelPadding - (2.0f * viewportPadY));
+	float neededCardH = (visibleRows == 2) ? ((maxContentHeight - padding) * 0.5f) : maxContentHeight;
+	if (viewCardHeight > neededCardH) {
+		float shrink = neededCardH / viewCardHeight;
+		viewCardHeight *= shrink;
+		viewCardWidth *= shrink;
+	}
+
+	float rowStep = viewCardHeight + padding;
+	float totalContentWidth = (gridWidthInCards * viewCardWidth) + ((gridWidthInCards - 1) * padding);
+	float totalContentHeight = (gridHeightInCards * viewCardHeight) + ((gridHeightInCards - 1) * padding) + (2.0f * viewportPadY);
+	float visibleContentHeight = (visibleRows * viewCardHeight) + ((visibleRows - 1) * padding) + (2.0f * viewportPadY);
+	float panelHeight = visibleContentHeight + headerH + panelPadding;
+
+	BookPageArea pa = getBookPageArea();
+	float startX = std::clamp(pa.leftPage.getCenter().x - (totalContentWidth + 2.0f * panelPadding) * 0.5f, 16.0f, (float)ofGetWidth() - (totalContentWidth + 2.0f * panelPadding) - 16.0f);
+	float startY = std::round(((float)ofGetHeight() - panelHeight) * 0.5f);
+
+	pileViewRect.set(startX, startY, totalContentWidth + (2.0f * panelPadding), panelHeight);
+	float cardStartY = startY + headerH;
+
+	ofPushStyle();
+	ofSetColor(16, 16, 20, 240);
+	ofDrawRectRounded(pileViewRect, 15.0f * uiScale);
+
+	int maxRowScroll = std::max(0, gridHeightInCards - visibleRows);
+	float maxScroll = (float)maxRowScroll * rowStep;
+	s_pileViewRowStep = rowStep;
+	s_pileViewMaxScroll = maxScroll;
+	pileViewScrollOffset = std::clamp(pileViewScrollOffset, 0.0f, maxScroll);
+
+	ofSetColor(28, 28, 36, 255);
+	ofDrawRectRounded(startX, startY, pileViewRect.width, headerH, 15.0f * uiScale);
+	ofDrawRectangle(startX, startY + headerH * 0.5f, pileViewRect.width, headerH * 0.5f);
+	ofSetColor(70, 75, 90, 200);
+	ofDrawRectangle(startX + panelPadding * 0.5f, cardStartY - 2.0f * uiScale, pileViewRect.width - panelPadding, 2.0f * uiScale);
+
+	std::string fullTitle = viewTitle + " (" + ofToString(cardsToShow.size()) + " cards)";
+	drawPixelTextBaseline(uiFont, fullTitle, startX + panelPadding, startY + headerH * 0.65f, uiScale, ofColor::white);
+
+	if (maxScroll > 0.0f) {
+		float sfX = (float)ofGetViewportWidth() / std::max(1.0f, (float)ofGetWidth());
+		float sfY = (float)ofGetViewportHeight() / std::max(1.0f, (float)ofGetHeight());
+		int scX = (int)std::floor(startX * sfX);
+		int scW = (int)std::ceil(pileViewRect.width * sfX);
+		int scY = (int)std::floor(((float)ofGetHeight() - (cardStartY + visibleContentHeight + 4.0f * uiScale)) * sfY);
+		int scTop = (int)std::ceil(((float)ofGetHeight() - cardStartY) * sfY);
+		glEnable(GL_SCISSOR_TEST);
+		glScissor(scX, scY, scW, std::max(1, scTop - scY));
+	}
+
+	int hoveredIdx = -1;
+	ofRectangle hoveredRect;
+	int mx = ofGetMouseX(), my = ofGetMouseY();
+
+	for (size_t i = 0; i < cardsToShow.size(); ++i) {
+		int row = (int)i / gridWidthInCards;
+		int col = (int)i % gridWidthInCards;
+		float drawX = startX + panelPadding + col * (viewCardWidth + padding);
+		float drawY = cardStartY + viewportPadY + row * rowStep - pileViewScrollOffset;
+
+		if (drawY + viewCardHeight >= cardStartY && drawY <= cardStartY + visibleContentHeight) {
+			ofSetColor(255);
+			drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, cardsToShow[i], drawX, drawY, viewCardWidth, viewCardHeight, nullptr);
+			ofRectangle cr(drawX, drawY, viewCardWidth, viewCardHeight);
+			if (my >= cardStartY && my <= cardStartY + visibleContentHeight && cr.inside(mx, my)) {
+				hoveredIdx = (int)i;
+				hoveredRect = cr;
+			}
+		}
+	}
+
+	if (maxScroll > 0.0f) glDisable(GL_SCISSOR_TEST);
+
+	if (hoveredIdx >= 0 && hoveredIdx < (int)cardsToShow.size()) {
+		drawCardSideNoteTooltip(cardEffectFont, cardsToShow[hoveredIdx],
+			hoveredRect.x, hoveredRect.y, hoveredRect.width, hoveredRect.height, false);
+	}
+	safePopStyle();
+}
+
+void ofApp::drawCampaignRewardDraftOverlay() {
+	if (!s_campaignRewardDraftActive || s_campaignRewardOptions.empty()) return;
+
+	int mx = ofGetMouseX();
+	int my = ofGetMouseY();
+
+	ofPushStyle();
+	ofDisableLighting();
+	ofDisableDepthTest();
+	safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+
+	const CampaignLevelDef * lv = getCampaignLevelDef(s_currentCampaignLevel);
+	std::string bossName = lv ? lv->bossName : "Boss";
+
+	float cardW, cardH, spacing, startX, startY;
+	getDraftCardMetrics(false, cardW, cardH, spacing, startX, startY);
+
+	float uiScale = std::clamp((ofGetHeight() / 1080.0f) * settingsUIScale, 0.75f, 1.25f);
+	float headerY = std::max(46.0f, startY - 82.0f * uiScale);
+	float subY = headerY + 38.0f * uiScale;
+
+	drawPixelTextCentered(titleFont, bossName + " Defeated!", ofGetWidth() * 0.5f, headerY, 1.25f * uiScale, ofColor::gold, 3, ofColor::black);
+	std::string subStr = "Draft 1 card into your Permanent Deck (" + std::to_string(4 - s_campaignRewardPicksLeft) + "/3)";
+	drawPixelTextCentered(uiFont, subStr, ofGetWidth() * 0.5f, subY, 1.1f * uiScale, ofColor::white, 2, ofColor::black);
+
+	int hoveredIdx = -1;
+	ofRectangle hoveredRect;
+
+	for (size_t i = 0; i < s_campaignRewardOptions.size(); ++i) {
+		float cx = startX + (float)i * (cardW + spacing);
+		ofRectangle cr(cx, startY, cardW, cardH);
+		bool isSel = ((int)i == s_campaignRewardSelectedIdx);
+		bool isHov = cr.inside(mx, my);
+
+		if (isSel) {
+			drawCardGlowAura(cx, startY, cardW, cardH, ofColor(255, 215, 0, 255));
+		} else if (isHov) {
+			drawCardGlowAura(cx, startY, cardW, cardH, ofColor(255, 255, 255, 240));
+		}
+
+		ofSetColor(255);
+		drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, s_campaignRewardOptions[i], cx, startY, cardW, cardH, nullptr);
+		if (isHov) {
+			hoveredIdx = (int)i;
+			hoveredRect = cr;
+		}
+	}
+
+	if (hoveredIdx >= 0 && hoveredIdx < (int)s_campaignRewardOptions.size()) {
+		drawCardSideNoteTooltip(cardEffectFont, s_campaignRewardOptions[hoveredIdx],
+			hoveredRect.x, hoveredRect.y, hoveredRect.width, hoveredRect.height, false);
+	}
+
+	float btnW = std::clamp(260.0f * uiScale, 180.0f, 360.0f);
+	float btnH = std::clamp(72.0f * uiScale, 52.0f, 100.0f);
+	float btnY = std::min(ofGetHeight() - btnH - 18.0f * uiScale, startY + cardH + 24.0f * uiScale);
+	draftAcceptButtonRect.set((ofGetWidth() - btnW) * 0.5f, btnY, btnW, btnH);
+
+	bool canAccept = (s_campaignRewardSelectedIdx >= 0 && s_campaignRewardSelectedIdx < (int)s_campaignRewardOptions.size());
+	drawAcceptButtonShared(draftAcceptButtonRect, canAccept, 1.0f, 1.0f);
+
+	safePopStyle();
+}
+
 void ofApp::drawSingleplayerMenu() {
 	if (s_bookState != BOOK_IDLE_OPEN) return;
 
@@ -14402,38 +15137,17 @@ void ofApp::drawSingleplayerMenu() {
 	int my = ofGetMouseY();
 
 	// =========================================================================
-	// LEFT PAGE: SOLO MODE SELECTION
+	// LEFT PAGE: SOLO MODE SELECTION + DROPDOWN CAMPAIGN LEVELS (1..15)
 	// =========================================================================
 	float leftX = pa.leftPage.x + 8.0f;
 	float leftW = pa.leftPage.width - 16.0f;
 	float lY = pa.leftPage.y + 24.0f;
 
 	drawBookSectionUnderline(uiFont, "SOLO", leftX, lY, kBookHeaderScale, kBookBodyScale, 110.0f, ink);
-	lY += 8.0f;
+	lY += 4.0f;
 
-	float btnH = std::clamp(pa.leftPage.height * 0.14f, 44.0f, 58.0f);
-	float btnGap = std::clamp(pa.leftPage.height * 0.04f, 12.0f, 18.0f);
-
-	// 1. Top: Campaign (Greyed Out)
-	s_soloCampaignBtn.set(leftX, lY, leftW, btnH);
-	ofSetColor(90, 85, 80, 22);
-	ofDrawRectRounded(s_soloCampaignBtn, 6.0f);
-	ofNoFill();
-	ofSetLineWidth(2.0f);
-	ofSetColor(125, 120, 115, 140);
-	ofDrawRectRounded(s_soloCampaignBtn, 6.0f);
-	ofFill();
-	drawPixelTextCentered(uiFont, "Campaign", s_soloCampaignBtn.getCenter().x, s_soloCampaignBtn.getCenter().y, 1.1f, ofColor(130, 125, 120));
-
-	lY += (btnH + btnGap);
-
-	// 2. Middle: Versus Bot
-	singleplayerNewGameButton.set(leftX, lY, leftW, btnH);
-	lY += (btnH + btnGap);
-
-	// 3. Bottom: Local Versus
-	mainMenuLocalPvPButton.set(leftX, lY, leftW, btnH);
-	lY += (btnH + btnGap + 14.0f);
+	float btnH = (s_soloMode == 2) ? 40.0f : std::clamp(pa.leftPage.height * 0.14f, 44.0f, 58.0f);
+	float btnGap = (s_soloMode == 2) ? 8.0f : std::clamp(pa.leftPage.height * 0.04f, 12.0f, 18.0f);
 
 	auto drawSoloModeBtn = [&](ofRectangle & r, const std::string & label, bool isSelected, const char * btnId) {
 		bool hov = r.inside(mx, my);
@@ -14452,28 +15166,244 @@ void ofApp::drawSingleplayerMenu() {
 		ofFill();
 
 		std::string disp = isSelected ? ("> " + label) : label;
-		drawPixelTextCentered(uiFont, disp, r.getCenter().x, r.getCenter().y, 1.1f, ink);
+		drawPixelTextCentered(uiFont, disp, r.getCenter().x, r.getCenter().y, 1.05f, ink);
 	};
+
+	// 1. Campaign Button (Now Active!)
+	s_soloCampaignBtn.set(leftX, lY, leftW, btnH);
+	drawSoloModeBtn(s_soloCampaignBtn, "Campaign", s_soloMode == 2, "sp_btn_campaign");
+	lY += (btnH + btnGap);
+
+	// Dropdown: All 15 Campaign Level Numbers when Campaign is open
+	if (s_soloMode == 2) {
+		const int cols = 5;
+		const int rows = 3;
+		float cellGap = 6.0f;
+		float cellW = (leftW - (cols - 1) * cellGap) / (float)cols;
+		float cellH = std::clamp((pa.leftPage.height * 0.30f) / (float)rows, 28.0f, 36.0f);
+
+		for (int i = 0; i < 15; ++i) {
+			int lvNum = i + 1;
+			int r = i / cols;
+			int c = i % cols;
+			float cx = leftX + c * (cellW + cellGap);
+			float cy = lY + r * (cellH + cellGap);
+
+			s_campaignLevelBtns[i].set(cx, cy, cellW, cellH);
+
+			bool unlocked = (lvNum <= s_campaignHighestUnlocked);
+			bool isSelected = (lvNum == s_selectedCampaignLevel);
+			bool isBoss = (lvNum % 5 == 0);
+			bool doneNorm = s_campaignCompletedNormal.count(lvNum) > 0;
+			bool doneChal = s_campaignCompletedChallenge.count(lvNum) > 0;
+			bool hov = unlocked && s_campaignLevelBtns[i].inside(mx, my);
+			if (hov) g_hoveredButtonId = "camp_lv_" + std::to_string(lvNum);
+
+			if (!unlocked) {
+				ofSetColor(90, 85, 80, 22);
+			} else if (isSelected) {
+				ofSetColor(isBoss ? ofColor(165, 55, 25, 65) : ofColor(40, 30, 25, 55));
+			} else if (doneNorm) {
+				ofSetColor(hov ? ofColor(40, 125, 55, 55) : ofColor(40, 125, 55, 28));
+			} else {
+				ofSetColor(hov ? ofColor(40, 30, 25, 38) : ofColor(40, 30, 25, 16));
+			}
+			ofDrawRectRounded(s_campaignLevelBtns[i], 4.0f);
+
+			ofNoFill();
+			ofSetLineWidth(isSelected ? 2.4f : (isBoss ? 1.8f : 1.0f));
+			ofSetColor(!unlocked ? ofColor(125, 120, 115, 110) : (isBoss ? ofColor(150, 45, 20, 220) : ink));
+			ofDrawRectRounded(s_campaignLevelBtns[i], 4.0f);
+			ofFill();
+
+			ofColor numCol = !unlocked ? ofColor(135, 130, 125) : (isBoss ? ofColor(145, 35, 15) : ink);
+			drawPixelTextCentered(uiFont, std::to_string(lvNum), s_campaignLevelBtns[i].getCenter().x, s_campaignLevelBtns[i].getCenter().y, 0.95f, numCol);
+
+			// Small Star badge in top-right corner if Challenge completed
+			if (doneChal) {
+				drawCampaignStar(cx + cellW - 7.0f, cy + 7.0f, 5.0f, 2.2f, ofColor::gold, ink);
+			}
+		}
+		lY += rows * (cellH + cellGap) + 6.0f;
+	} else {
+		for (int i = 0; i < 15; ++i)
+			s_campaignLevelBtns[i].set(0, 0, 0, 0);
+	}
+
+	// 2. Versus Bot
+	singleplayerNewGameButton.set(leftX, lY, leftW, btnH);
+	lY += (btnH + btnGap);
+
+	// 3. Local Versus
+	mainMenuLocalPvPButton.set(leftX, lY, leftW, btnH);
+	lY += (btnH + btnGap + 10.0f);
 
 	drawSoloModeBtn(singleplayerNewGameButton, "Versus Bot", s_soloMode == 0, "sp_btn_vs_bot");
 	drawSoloModeBtn(mainMenuLocalPvPButton, "Local Versus", s_soloMode == 1, "sp_btn_local_vs");
 
-	const char * modeHint = (s_soloMode == 0)
-		? "Battle up to 3 AI opponents with custom rules and modifiers."
-		: "Pass & play with 2-4 local players and optional AI bots.";
-	auto hintLines = wrapTextScaled(uiFont, modeHint, leftW - 8.0f, kBookBodyScale);
-	for (const auto & hl : hintLines) {
-		drawPixelTextBaseline(uiFont, hl, leftX + 4.0f, lY, kBookBodyScale, ofColor(70, 65, 60));
-		lY += 22.0f;
+	if (s_soloMode != 2) {
+		const char * modeHint = (s_soloMode == 0)
+			? "Battle up to 3 AI opponents with custom rules and modifiers."
+			: "Pass & play with 2-4 local players and optional AI bots.";
+		auto hintLines = wrapTextScaled(uiFont, modeHint, leftW - 8.0f, kBookBodyScale);
+		for (const auto & hl : hintLines) {
+			drawPixelTextBaseline(uiFont, hl, leftX + 4.0f, lY, kBookBodyScale, ofColor(70, 65, 60));
+			lY += 22.0f;
+		}
 	}
 
 	// =========================================================================
-	// RIGHT PAGE: OFFLINE GAME LOBBY (NO READY INFO, NO FORCE START, NO CHAT)
+	// RIGHT PAGE: CAMPAIGN LEVEL BRIEFING OR OFFLINE GAME LOBBY
 	// =========================================================================
 	float rightX = pa.rightPage.x + 8.0f;
 	float rightW = pa.rightPage.width - 16.0f;
 	float rY = pa.rightPage.y + 24.0f;
 
+	if (s_soloMode == 2) {
+		const CampaignLevelDef * lv = getCampaignLevelDef(s_selectedCampaignLevel);
+		if (!lv) return;
+
+		std::string stageHdr = "STAGE " + std::to_string(lv->levelNumber) + ": " + lv->title;
+		drawBookSectionUnderline(uiFont, stageHdr, rightX, rY, kBookSubheaderScale, kBookBodyScale, rightW * 0.78f, ink);
+		rY -= 10.0f;
+
+		int activeBossHP = (s_campaignChallengeActive) ? lv->challenge.bossMaxHP : lv->bossMaxHP;
+		std::string bossLine = "Boss: " + lv->bossName + " (" + std::to_string(activeBossHP) + " HP)";
+		drawPixelTextBaseline(uiFont, bossLine, rightX + 4.0f, rY + 14.0f, 0.90f, ofColor(135, 35, 20));
+		rY += 24.0f;
+
+		// Questline Instruction
+		auto qLines = wrapTextScaled(uiFont, lv->questInstruction, rightW - 8.0f, 0.85f);
+		for (size_t qi = 0; qi < qLines.size() && qi < 3; ++qi) {
+			drawPixelTextBaseline(uiFont, qLines[qi], rightX + 4.0f, rY + 12.0f, 0.85f, ofColor(65, 60, 55));
+			rY += 18.0f;
+		}
+		rY += 8.0f;
+
+		// Middle Row: Map Preview (Left) + Boss Deck & Permanent Deck Piles (Right)
+		float mapW = std::clamp(rightW * 0.50f, 110.0f, 190.0f);
+		float mapH = mapW * ((float)BOARD_HEIGHT / (float)BOARD_WIDTH);
+		MapEditorTile thumbGrid[BOARD_WIDTH][BOARD_HEIGHT];
+		std::string targetMapName = (s_campaignChallengeActive && !lv->challenge.mapName.empty()) ? lv->challenge.mapName : lv->mapName;
+		std::string mapEnc;
+		for (const auto & a : s_savedArenas) {
+			if (a.name == targetMapName) {
+				mapEnc = a.compactEncoding;
+				break;
+			}
+		}
+		if (!mapEnc.empty()) {
+			decodeCompactStringToMapGrid(mapEnc, thumbGrid);
+		} else {
+			initMapEditorGrid();
+			memcpy(thumbGrid, s_mapGrid, sizeof(thumbGrid));
+		}
+		drawMapThumbnail(rightX + 4.0f, rY, mapW, mapH, thumbGrid);
+
+		// Two Hoverable Deck Piles beside Map Preview: Boss Deck + Permanent Deck
+		float pilesX = rightX + mapW + 14.0f;
+		float pilesW = rightW - mapW - 18.0f;
+		float pileW = std::min((pilesW - 10.0f) * 0.5f, mapH * 0.68f);
+		float pileH = pileW * (kCardPixelHeight / kCardPixelWidth);
+		float pileY = rY + std::max(0.0f, (mapH - pileH) * 0.5f);
+
+		s_campaignBossDeckRect.set(pilesX, pileY, pileW, pileH);
+		s_campaignPermDeckRect.set(pilesX + pileW + 10.0f, pileY, pileW, pileH);
+
+		const std::vector<int> & bossIDs = (s_campaignChallengeActive && !lv->challenge.bossDeckIDs.empty())
+			? lv->challenge.bossDeckIDs
+			: lv->bossDeckIDs;
+
+		auto drawMiniPile = [&](const ofRectangle & pr, int count, const std::string & label, bool hovered) {
+			if (count > 0 && cardBackImage.isAllocated()) {
+				ofSetColor(255);
+				cardBackImage.draw(pr);
+			} else {
+				ofSetColor(40, 30, 25, 25);
+				ofDrawRectRounded(pr, 4.0f);
+			}
+			ofNoFill();
+			ofSetLineWidth(hovered ? 2.4f : 1.2f);
+			ofSetColor(hovered ? ofColor(200, 145, 30) : ink, hovered ? 255 : 150);
+			ofDrawRectRounded(pr, 4.0f);
+			ofFill();
+
+			drawPixelTextCentered(uiFont, std::to_string(count), pr.getCenter().x, pr.getCenter().y, 1.0f, ofColor::white, 2, ofColor::black);
+			drawPixelTextCentered(uiFont, label, pr.getCenter().x, pr.getBottom() + 12.0f, 0.72f, ink);
+		};
+
+		bool hovBossPile = s_campaignBossDeckRect.inside(mx, my);
+		bool hovPermPile = s_campaignPermDeckRect.inside(mx, my);
+		drawMiniPile(s_campaignBossDeckRect, (int)bossIDs.size(), "Boss Deck", hovBossPile || s_campaignInspectingPile == 2);
+		drawMiniPile(s_campaignPermDeckRect, (int)s_campaignPermanentDeckIDs.size(), "Perm. Deck", hovPermPile || s_campaignInspectingPile == 1);
+
+		// Update hover pile inspection state
+		if (hovPermPile && !s_campaignPermanentDeckIDs.empty()) {
+			if (s_campaignInspectingPile != 1) pileViewScrollOffset = 0.0f;
+			s_campaignInspectingPile = 1;
+			s_campaignPileHoverLeaveTime = ofGetElapsedTimef();
+		} else if (hovBossPile && !bossIDs.empty()) {
+			if (s_campaignInspectingPile != 2) pileViewScrollOffset = 0.0f;
+			s_campaignInspectingPile = 2;
+			s_campaignPileHoverLeaveTime = ofGetElapsedTimef();
+		} else if (s_campaignInspectingPile != 0) {
+			if (pileViewRect.inside(mx, my)) {
+				s_campaignPileHoverLeaveTime = ofGetElapsedTimef();
+			} else if (ofGetElapsedTimef() - s_campaignPileHoverLeaveTime > 0.25f) {
+				s_campaignInspectingPile = 0;
+			}
+		}
+
+		rY += std::max(mapH, pileH + 18.0f) + 12.0f;
+
+		// Challenge Toggle Box (Star symbol + "Challenge" + description underneath)
+		float chalBoxH = 34.0f;
+		s_campaignChallengeBtn.set(rightX + 4.0f, rY, rightW - 8.0f, chalBoxH);
+		bool hovChal = s_campaignChallengeBtn.inside(mx, my);
+		if (hovChal) g_hoveredButtonId = "camp_challenge";
+
+		ofSetColor(s_campaignChallengeActive ? ofColor(165, 55, 25, 55) : (hovChal ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15)));
+		ofDrawRectRounded(s_campaignChallengeBtn, 5.0f);
+		ofNoFill();
+		ofSetLineWidth(s_campaignChallengeActive ? 2.2f : 1.4f);
+		ofSetColor(s_campaignChallengeActive ? ofColor(150, 45, 20) : ink, 200);
+		ofDrawRectRounded(s_campaignChallengeBtn, 5.0f);
+		ofFill();
+
+		float starX = s_campaignChallengeBtn.x + 22.0f;
+		float starY = s_campaignChallengeBtn.getCenter().y;
+		drawCampaignStar(starX, starY, 10.0f, 4.5f,
+			s_campaignChallengeActive ? ofColor::gold : ofColor(180, 175, 165), ink);
+
+		std::string chalBtnTxt = s_campaignChallengeActive ? "Challenge: ON" : "Challenge";
+		drawPixelTextBaseline(uiFont, chalBtnTxt, starX + 18.0f, starY + 7.0f, 1.0f, s_campaignChallengeActive ? ofColor(135, 35, 15) : ink);
+
+		rY += chalBoxH + 16.0f;
+		auto chLines = wrapTextScaled(uiFont, lv->challenge.description, rightW - 12.0f, 0.82f);
+		for (size_t ci = 0; ci < chLines.size() && ci < 2; ++ci) {
+			drawPixelTextBaseline(uiFont, chLines[ci], rightX + 6.0f, rY, 0.82f, ofColor(75, 65, 60));
+			rY += 18.0f;
+		}
+
+		// Start Level Button
+		float actionBtnH = 38.0f;
+		float actionBtnY = pa.rightPage.getBottom() - actionBtnH - 4.0f;
+		s_soloStartBtn.set(rightX, actionBtnY, rightW, actionBtnH);
+		bool hovStart = s_soloStartBtn.inside(mx, my);
+		if (hovStart) g_hoveredButtonId = "camp_start";
+		ofSetColor(hovStart ? ofColor(30, 120, 40, 60) : ofColor(30, 120, 40, 35));
+		ofDrawRectRounded(s_soloStartBtn, 4.0f);
+		ofNoFill();
+		ofSetLineWidth(1.8f);
+		ofSetColor(ink);
+		ofDrawRectRounded(s_soloStartBtn, 4.0f);
+		ofFill();
+		std::string startLabel = s_campaignChallengeActive ? ("Start Challenge " + std::to_string(lv->levelNumber)) : ("Start Stage " + std::to_string(lv->levelNumber));
+		drawPixelTextCentered(uiFont, startLabel, s_soloStartBtn.getCenter().x, s_soloStartBtn.getCenter().y, kBookSubheaderScale, ink);
+		return;
+	}
+
+	s_campaignInspectingPile = 0;
 	drawBookSectionUnderline(uiFont, "GAME LOBBY", rightX, rY, kBookHeaderScale, kBookBodyScale, 120.0f, ink);
 	rY -= 16.0f;
 
@@ -16448,6 +17378,59 @@ void ofApp::setupGame() {
 	globalTurnCounter = 0;
 	turnStartFrame = (int)simulationFrame;
 
+	/// --- CAMPAIGN DECKS, HP, AND PRE-SPAWNS ---
+	if (s_isCampaignMode && players.size() >= 2) {
+		const CampaignLevelDef * lv = getCampaignLevelDef(s_currentCampaignLevel);
+		if (lv) {
+			int pMaxHP = s_campaignChallengeActive ? lv->challenge.playerMaxHP : lv->playerMaxHP;
+			int bMaxHP = s_campaignChallengeActive ? lv->challenge.bossMaxHP : lv->bossMaxHP;
+			int bLuck = s_campaignChallengeActive ? lv->challenge.bossBaseLuck : lv->bossBaseLuck;
+			int bTurn1AP = s_campaignChallengeActive ? lv->challenge.bossTurn1APBonus : lv->bossTurn1APBonus;
+			const auto & bDeckIDs = (s_campaignChallengeActive && !lv->challenge.bossDeckIDs.empty())
+				? lv->challenge.bossDeckIDs
+				: lv->bossDeckIDs;
+			const auto & preSpawns = s_campaignChallengeActive ? lv->challenge.preSpawns : lv->preSpawns;
+
+			players[0].maxHealth = pMaxHP;
+			players[0].health = pMaxHP;
+			players[0].deck.clear();
+			for (int cid : s_campaignPermanentDeckIDs) {
+				if (cid >= 1 && cid <= (int)allCards.size()) {
+					players[0].deck.push_back(allCards[cid - 1]);
+				}
+			}
+
+			players[1].maxHealth = bMaxHP;
+			players[1].health = bMaxHP;
+			players[1].luck += bLuck;
+			players[1].baseLuck += bLuck;
+			players[1].nextTurnAPBonus += bTurn1AP;
+			players[1].deck.clear();
+			for (int cid : bDeckIDs) {
+				if (cid >= 1 && cid <= (int)allCards.size()) {
+					players[1].deck.push_back(allCards[cid - 1]);
+				}
+			}
+			shuffleGameVector(players[1].deck, 1);
+			player1SteamName = lv->bossName;
+
+			for (const auto & sp : preSpawns) {
+				if (sp.x < 0 || sp.x >= BOARD_WIDTH || sp.y < 0 || sp.y >= BOARD_HEIGHT) continue;
+				if (sp.summonKind == -1) {
+					board[sp.x][sp.y].hasWall = true;
+					buildLevelMesh();
+				} else if (sp.summonKind > 0 && !board[sp.x][sp.y].hasWall && !board[sp.x][sp.y].hasPlayer) {
+					int ownID = sp.isBossTeam ? 1 : 0;
+					Player * spawned = spawnMinionDeterministically(sp.summonKind, sp.x, sp.y, ownID, sp.hpOverride, 0, ownID);
+					if (spawned) {
+						spawned->summonedOnTurnCycle = -1; // Ready to act immediately
+						if (!spawned->deck.empty()) deterministic_shuffle_gameplay(spawned->deck);
+					}
+				}
+			}
+		}
+	}
+
 	// Snap the on-screen active player visual to Player 0's starting square (who always starts the game).
 	// This prevents the opponent's model from snapping to your local tile on the client's screen on startup.
 	playerVisualPos = gridToWorld(players[0].x, players[0].y);
@@ -18340,7 +19323,8 @@ void ofApp::updateGameLogic() {
 	updateEffectSequence();
 
 	// Check if we need to start a chained draft or resume Blocking Boon coins
-	if (currentState == STATE_GAMEPLAY && !isProcessingEffect && currentEffectSequence.isComplete) {
+	if (currentState == STATE_GAMEPLAY && !isProcessingEffect && currentEffectSequence.isComplete
+		&& cardInteractionState == CARD_INTERACTION_STATE_IDLE) {
 		while (!networkPending.draftQueue.empty()) {
 			int packed = networkPending.draftQueue.front();
 			int tCheck = (packed >> 16) & 0xFFFF;
@@ -24635,11 +25619,72 @@ void ofApp::mousePressed(int x, int y, int button) {
 		}
 	}
 
+	if (s_campaignRewardDraftActive && currentState != STATE_PAUSED && currentState != STATE_SETTINGS) {
+		if (button == OF_MOUSE_BUTTON_LEFT) {
+			float cardW, cardH, spacing, startX, startY;
+			getDraftCardMetrics(false, cardW, cardH, spacing, startX, startY);
+			for (size_t i = 0; i < s_campaignRewardOptions.size(); ++i) {
+				ofRectangle cr(startX + (float)i * (cardW + spacing), startY, cardW, cardH);
+				if (cr.inside(x, y)) {
+					s_campaignRewardSelectedIdx = (int)i;
+					return;
+				}
+			}
+			if (s_campaignRewardSelectedIdx >= 0 && s_campaignRewardSelectedIdx < (int)s_campaignRewardOptions.size()
+				&& draftAcceptButtonRect.inside(x, y)) {
+				const Card & picked = s_campaignRewardOptions[s_campaignRewardSelectedIdx];
+				int pickedID = 0;
+				for (size_t ci = 0; ci < allCards.size(); ++ci) {
+					if (allCards[ci].type == picked.type) {
+						pickedID = (int)ci + 1;
+						break;
+					}
+				}
+				if (pickedID > 0) s_campaignPermanentDeckIDs.push_back(pickedID);
+
+				s_campaignRewardPicksLeft--;
+				s_campaignRewardSelectedIdx = -1;
+				if (s_campaignRewardPicksLeft > 0) {
+					const CampaignLevelDef * lv = getCampaignLevelDef(s_currentCampaignLevel);
+					if (lv) {
+						const std::vector<int> & bDeck = (s_campaignChallengeActive && !lv->challenge.bossDeckIDs.empty())
+							? lv->challenge.bossDeckIDs
+							: lv->bossDeckIDs;
+						std::vector<int> uniquePool = bDeck;
+						std::sort(uniquePool.begin(), uniquePool.end());
+						uniquePool.erase(std::unique(uniquePool.begin(), uniquePool.end()), uniquePool.end());
+						std::mt19937 rRng((uint32_t)ofGetSystemTimeMicros() ^ ((uint32_t)s_campaignRewardPicksLeft * 1103515245u));
+						robust_deterministic_shuffle(uniquePool, rRng);
+						s_campaignRewardOptions.clear();
+						for (int k = 0; k < std::min(3, (int)uniquePool.size()); ++k) {
+							int cid = uniquePool[k];
+							if (cid >= 1 && cid <= (int)allCards.size()) s_campaignRewardOptions.push_back(allCards[cid - 1]);
+						}
+					}
+					saveCampaignProgress();
+				} else {
+					s_campaignRewardClaimedLevels.insert(s_currentCampaignLevel);
+					s_campaignRewardDraftActive = false;
+					s_campaignRewardOptions.clear();
+					saveCampaignProgress();
+				}
+				return;
+			}
+		}
+		return;
+	}
+
 	if (g_isGameOver && currentState != STATE_PAUSED && currentState != STATE_SETTINGS) {
 		if (button == OF_MOUSE_BUTTON_LEFT) {
-			// 1. Rematch Button
+			// 1. Rematch Button (Retries Campaign level cleanly if in Campaign mode)
 			if (gameOverRematchBtn.inside(x, y)) {
-				if (!isMultiplayer) {
+				if (s_isCampaignMode) {
+					int lv = s_currentCampaignLevel;
+					bool ch = s_campaignChallengeActive;
+					cleanupGame();
+					startCampaignLevel(lv, ch);
+					return;
+				} else if (!isMultiplayer) {
 					cleanupGame();
 					setupGame();
 					return;
@@ -24670,6 +25715,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 					currentState = STATE_MULTIPLAYER_MENU;
 				} else {
 					currentState = STATE_SINGLEPLAYER_MENU;
+					s_bookState = BOOK_IDLE_OPEN;
 				}
 				return;
 			}
@@ -25573,16 +26619,43 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 				if (s_soloCampaignBtn.inside(x, y)) {
 					clickedUI = true;
+					s_soloMode = 2;
+					s_selectedCampaignLevel = s_campaignHighestUnlocked;
+					s_campaignInspectingPile = 0;
 					return;
+				}
+
+				if (s_soloMode == 2) {
+					for (int i = 0; i < 15; ++i) {
+						int lvNum = i + 1;
+						if (lvNum <= s_campaignHighestUnlocked && s_campaignLevelBtns[i].inside(x, y)) {
+							clickedUI = true;
+							s_selectedCampaignLevel = lvNum;
+							s_campaignInspectingPile = 0;
+							return;
+						}
+					}
+					if (s_campaignChallengeBtn.inside(x, y)) {
+						clickedUI = true;
+						s_campaignChallengeActive = !s_campaignChallengeActive;
+						return;
+					}
+					if (s_soloStartBtn.inside(x, y)) {
+						clickedUI = true;
+						startCampaignLevel(s_selectedCampaignLevel, s_campaignChallengeActive);
+						return;
+					}
 				}
 
 				if (singleplayerNewGameButton.inside(x, y)) {
 					clickedUI = true;
+					s_campaignInspectingPile = 0;
 					if (s_soloMode != 0) initSoloLobbyForMode(0);
 					return;
 				}
 				if (mainMenuLocalPvPButton.inside(x, y)) {
 					clickedUI = true;
+					s_campaignInspectingPile = 0;
 					if (s_soloMode != 1) initSoloLobbyForMode(1);
 					return;
 				}
@@ -28273,7 +29346,7 @@ void ofApp::mouseScrolled(int x, int y, float scrollX, float scrollY) {
 	}
 
 	// Handle pile view hover panel scrolling (Intercepts zoom even on temporary hover)
-	if (isHoveringPile || isShowingPileView) {
+	if (isHoveringPile || isShowingPileView || (currentState == STATE_SINGLEPLAYER_MENU && s_soloMode == 2 && s_campaignInspectingPile != 0)) {
 		if (s_pileViewMaxScroll <= 0.0f || s_pileViewRowStep <= 0.0f) {
 			pileViewScrollOffset = 0.0f;
 			return;
@@ -32527,10 +33600,14 @@ void ofApp::simulationTick() {
 									   [](const VisualEvent & ev) { return ev.type == VE_DICE; }),
 					visualEvents.end());
 
-				// The player who won initiative drafts first!
+				// The player who won initiative drafts first (or Player 0 only in Campaign)!
 				isInitiativeRolling = false;
 				currentDraftingOrderIndex = 0;
-				draftPlayerIndex = findPlayerIndexByID(matchTurnOrder[0]);
+				if (s_isCampaignMode) {
+					draftPlayerIndex = findPlayerIndexByID(0);
+				} else {
+					draftPlayerIndex = findPlayerIndexByID(matchTurnOrder[0]);
+				}
 				if (draftPlayerIndex < 0) draftPlayerIndex = 0; // Failsafe
 
 				beginInitiativeDrafting(draftPlayerIndex);
@@ -34623,6 +35700,13 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			s_draftNextPlayerIndex = cmdDraftPlayerIdx;
 			s_draftNextStage = 1;
 			scheduleGenerateDraftOptions(2, delay);
+		} else if (s_isCampaignMode) {
+			// Campaign: only the player drafts; Boss keeps curated deck
+			draftEndScheduled = true;
+			draftEndAt = (float)(simulationFrame + (uint32_t)(delay * turnTimerFramesPerSecond));
+			draftEndNextPlayerIndex = matchTurnOrder.empty() ? 0 : matchTurnOrder[0];
+			g_viewedOpponentID = 1;
+			ofLogNotice("Draft") << "Campaign player draft complete! Match starting. Player " << draftEndNextPlayerIndex << " goes first.";
 		} else {
 			// Player is done drafting! Move to the next player in the turn order
 			currentDraftingOrderIndex++;
@@ -35092,7 +36176,11 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			if (board[targetX][targetY].hasWall || tileOccupied) break;
 
 			int ownerID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
-			spawnMinionDeterministically(1, targetX, targetY, ownerID, 1, 0, players[currentPlayerIndex].playerID);
+			Player * spawnedKobold = spawnMinionDeterministically(1, targetX, targetY, ownerID, 1, 0, players[currentPlayerIndex].playerID);
+			if (spawnedKobold) {
+				int newIdx = findPlayerIndexByID(spawnedKobold->playerID);
+				checkKeyPickupAndDraftAfterSummon(targetX, targetY, spawnedKobold->ownerID, newIdx);
+			}
 
 			koboldsRemainingToPlace--;
 			koboldSummonCount++;
@@ -35160,7 +36248,11 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 
 			int ownerID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
 			int wolfHP = minionTemplates.count(2) ? minionTemplates[2].flatHP : 4;
-			spawnMinionDeterministically(2, targetX, targetY, ownerID, wolfHP, 0, players[currentPlayerIndex].playerID);
+			Player * spawnedWolf = spawnMinionDeterministically(2, targetX, targetY, ownerID, wolfHP, 0, players[currentPlayerIndex].playerID);
+			if (spawnedWolf) {
+				int newIdx = findPlayerIndexByID(spawnedWolf->playerID);
+				checkKeyPickupAndDraftAfterSummon(targetX, targetY, spawnedWolf->ownerID, newIdx);
+			}
 
 			wolfSummonCount++;
 
@@ -47983,6 +49075,12 @@ void ofApp::cleanupGame() {
 	waitingForClientHandshake = false;
 	hostWaitingForClientsReadyStartTime = 0.0f;
 	g_lobbyPlayers.clear();
+	s_isCampaignMode = false;
+	s_campaignMatchResultProcessed = false;
+	s_campaignRewardDraftActive = false;
+	s_campaignRewardPicksLeft = 0;
+	s_campaignRewardOptions.clear();
+	s_campaignRewardSelectedIdx = -1;
 	g_isDraw = false;
 	g_modifierFogOfWar = false;
 	g_modifierCustomMaxHP = false;

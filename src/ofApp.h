@@ -1901,6 +1901,9 @@ private:
 	ofRectangle gameOverReplayBtn;
 
 	void drawSingleplayerMenu();
+	void drawCampaignPileViewOverlay();
+	void drawCampaignRewardDraftOverlay();
+	void startCampaignLevel(int levelNumber, bool challengeMode);
 
 	enum SettingsTab {
 		SETTINGS_TAB_VIDEO = 0,
