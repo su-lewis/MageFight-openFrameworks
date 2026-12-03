@@ -7057,7 +7057,7 @@ struct CachedModelRenderData {
 
 static std::unordered_map<const ofxAssimpModelLoader *, CachedModelRenderData> s_modelRenderCache;
 
-static const CachedModelRenderData & getOrBuildModelRenderCache(ofxAssimpModelLoader * mdl) {
+static const CachedModelRenderData & getOrBuildModelRenderCache(ofxAssimpModelLoader * mdl, bool bakeStoneIfUntextured = false) {
 	auto it = s_modelRenderCache.find(mdl);
 	if (it != s_modelRenderCache.end() && it->second.meshes.size() == mdl->getMeshCount()) {
 		return it->second;
@@ -7079,6 +7079,15 @@ static const CachedModelRenderData & getOrBuildModelRenderCache(ofxAssimpModelLo
 			data.meshMax = glm::max(data.meshMax, glm::vec3(tv));
 			data.hasVerts = true;
 		}
+	}
+
+	glm::vec3 totalExt = data.hasVerts ? (data.meshMax - data.meshMin) : glm::vec3(1.0f);
+	float maxDim = std::max(0.001f, std::max(totalExt.x, std::max(totalExt.y, totalExt.z)));
+
+	for (unsigned int mi = 0; mi < count; ++mi) {
+		auto & helper = mdl->getMeshHelper(mi);
+		const ofMesh & mesh = helper.cachedMesh;
+
 		bool hasMeaningfulColors = false;
 		if (mesh.getNumColors() > 0) {
 			const auto & cols = mesh.getColors();
@@ -7094,8 +7103,84 @@ static const CachedModelRenderData & getOrBuildModelRenderCache(ofxAssimpModelLo
 		mv.numVerts = mesh.getNumVertices();
 		mv.numIndices = mesh.getNumIndices();
 		mv.hasColors = hasMeaningfulColors;
+
 		if (mv.numVerts > 0) {
-			if (mesh.getNumColors() > 0 && !hasMeaningfulColors) {
+			if (bakeStoneIfUntextured && !helper.hasTexture() && !hasMeaningfulColors) {
+				const auto & verts = mesh.getVertices();
+				const auto & norms = mesh.getNormals();
+				const auto & indices = mesh.getIndices();
+				size_t nVerts = verts.size();
+				bool hasNorms = (norms.size() == nVerts);
+
+				std::vector<glm::vec3> neighborSum(nVerts, glm::vec3(0.0f));
+				std::vector<int> neighborCnt(nVerts, 0);
+				double edgeLenSum = 0.0;
+				size_t edgeCount = 0;
+
+				auto accumTri = [&](size_t a, size_t b, size_t c) {
+					if (a >= nVerts || b >= nVerts || c >= nVerts) return;
+					const glm::vec3 & pa = verts[a];
+					const glm::vec3 & pb = verts[b];
+					const glm::vec3 & pc = verts[c];
+					neighborSum[a] += pb + pc;
+					neighborCnt[a] += 2;
+					neighborSum[b] += pa + pc;
+					neighborCnt[b] += 2;
+					neighborSum[c] += pa + pb;
+					neighborCnt[c] += 2;
+					edgeLenSum += glm::length(pb - pa) + glm::length(pc - pb) + glm::length(pa - pc);
+					edgeCount += 3;
+				};
+
+				if (indices.size() >= 3) {
+					for (size_t k = 0; k + 2 < indices.size(); k += 3) {
+						accumTri(indices[k], indices[k + 1], indices[k + 2]);
+					}
+				} else {
+					for (size_t k = 0; k + 2 < nVerts; k += 3) {
+						accumTri(k, k + 1, k + 2);
+					}
+				}
+
+				float avgEdge = (edgeCount > 0) ? (float)(edgeLenSum / (double)edgeCount) : (maxDim * 0.02f);
+				avgEdge = std::max(avgEdge, 1e-5f);
+
+				std::vector<ofFloatColor> stoneCols(nVerts);
+				for (size_t vi = 0; vi < nVerts; ++vi) {
+					glm::vec4 tv = helper.matrix * glm::vec4(verts[vi].x, verts[vi].y, verts[vi].z, 1.0f);
+					glm::vec3 pNorm = (glm::vec3(tv) - data.meshMin) / maxDim;
+					glm::vec3 n = hasNorms
+						? glm::normalize(glm::vec3(helper.matrix * glm::vec4(norms[vi], 0.0f)))
+						: glm::vec3(0.0f, 1.0f, 0.0f);
+
+					float coarse = ofNoise(pNorm.x * 7.0f + 1.3f, pNorm.y * 7.0f + 2.7f, pNorm.z * 7.0f + 4.1f);
+					float medium = ofNoise(pNorm.x * 19.0f + 9.2f, pNorm.y * 19.0f + 5.4f, pNorm.z * 19.0f + 3.8f);
+					float fine = ofNoise(pNorm.x * 46.0f + 3.1f, pNorm.y * 46.0f + 8.6f, pNorm.z * 46.0f + 6.5f);
+					float rockGrain = (coarse * 0.50f + medium * 0.32f + fine * 0.18f) - 0.5f;
+
+					float curvTerm = 0.0f;
+					if (neighborCnt[vi] > 0 && hasNorms) {
+						glm::vec3 avgN = neighborSum[vi] / (float)neighborCnt[vi];
+						float curv = glm::dot(verts[vi] - avgN, norms[vi]) / avgEdge;
+						curvTerm = std::clamp(curv * 1.4f, -0.35f, 0.35f);
+					}
+
+					float lightBias = 0.72f + 0.28f * std::clamp(n.y * 0.7f + n.x * 0.2f + n.z * 0.2f, -1.0f, 1.0f);
+					float shade = std::clamp(lightBias + rockGrain * 0.42f + curvTerm, 0.28f, 1.35f);
+
+					float r = std::clamp(0.40f * shade + rockGrain * 0.04f, 0.0f, 1.0f);
+					float g = std::clamp(0.41f * shade + rockGrain * 0.03f, 0.0f, 1.0f);
+					float b = std::clamp(0.44f * shade + rockGrain * 0.02f, 0.0f, 1.0f);
+					stoneCols[vi] = ofFloatColor(r, g, b, 1.0f);
+				}
+
+				ofMesh stoneMesh = mesh;
+				stoneMesh.clearColors();
+				stoneMesh.addColors(stoneCols);
+				stoneMesh.enableColors();
+				mv.vbo.setMesh(stoneMesh, GL_STATIC_DRAW);
+				mv.hasColors = true;
+			} else if (mesh.getNumColors() > 0 && !hasMeaningfulColors) {
 				ofMesh meshNoWhiteColors = mesh;
 				meshNoWhiteColors.clearColors();
 				mv.vbo.setMesh(meshNoWhiteColors, GL_STATIC_DRAW);
@@ -7108,9 +7193,9 @@ static const CachedModelRenderData & getOrBuildModelRenderCache(ofxAssimpModelLo
 	return data;
 }
 
-static void drawCachedModelMeshFaces(ofxAssimpModelLoader * mdl, unsigned int mi) {
+static void drawCachedModelMeshFaces(ofxAssimpModelLoader * mdl, unsigned int mi, bool bakeStoneIfUntextured = false) {
 	if (!mdl || mi >= mdl->getMeshCount()) return;
-	const auto & cache = getOrBuildModelRenderCache(mdl);
+	const auto & cache = getOrBuildModelRenderCache(mdl, bakeStoneIfUntextured);
 	if (mi < cache.meshes.size() && cache.meshes[mi].uploaded) {
 		const auto & mv = cache.meshes[mi];
 		if (mv.numIndices > 0) {
@@ -19601,7 +19686,7 @@ void ofApp::drawGame() {
 				continue;
 			}
 
-			const CachedModelRenderData & modelCache = getOrBuildModelRenderCache(currentModel);
+			const CachedModelRenderData & modelCache = getOrBuildModelRenderCache(currentModel, currentModel == &golemModel);
 			const glm::vec3 & meshMin = modelCache.meshMin;
 			const glm::vec3 & meshMax = modelCache.meshMax;
 			bool hasVerts = modelCache.hasVerts;
@@ -49405,14 +49490,14 @@ void ofApp::drawMinionManagerUI() {
 					} else {
 						glBindTexture(GL_TEXTURE_2D, 0);
 					}
-					const auto & uiCache = getOrBuildModelRenderCache(currentModel);
+					const auto & uiCache = getOrBuildModelRenderCache(currentModel, currentModel == &golemModel);
 					bool uiHasColors = (mi < uiCache.meshes.size()) && uiCache.meshes[mi].hasColors;
 					if (!uiHasColors && minion.isGolem && !hasTex) {
 						ofSetColor(85, 85, 92);
 					} else {
 						ofSetColor(255);
 					}
-					drawCachedModelMeshFaces(currentModel, mi);
+					drawCachedModelMeshFaces(currentModel, mi, currentModel == &golemModel);
 					if (hasTex) {
 						if (minion.isGolem && minion.minionTexture)
 							minion.minionTexture->unbind();
@@ -49876,7 +49961,7 @@ void ofApp::drawEncyclopediaState() {
 					}
 
 					// If mesh has embedded vertex colors (like ZBrush/Blender COLOR_0), enable them for UI preview
-					const auto & encyCache = getOrBuildModelRenderCache(mdl);
+					const auto & encyCache = getOrBuildModelRenderCache(mdl, mdl == &golemModel);
 					bool hasVertexColors = (meshIdx < encyCache.meshes.size()) && encyCache.meshes[meshIdx].hasColors;
 					if (hasVertexColors) {
 						glEnable(GL_COLOR_MATERIAL);
@@ -49888,7 +49973,7 @@ void ofApp::drawEncyclopediaState() {
 						ofSetColor(255);
 					}
 
-					drawCachedModelMeshFaces(mdl, meshIdx);
+					drawCachedModelMeshFaces(mdl, meshIdx, mdl == &golemModel);
 
 					if (hasTex) {
 						if (m.customTex)
