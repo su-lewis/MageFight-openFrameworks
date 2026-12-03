@@ -1,37 +1,58 @@
-Original Concept & Ruleset by ComplexGame
-Card Art Curation - ComplexGame
-Music - Peace out Pat
+Credits
+Design, Art Direction & Audio
 
-Unit Models:
+    Original Concept & Ruleset: ComplexGame
 
-Hellhound - 
+    Card Art Curation: ComplexGame
 
-Faerie - 
+    Music: Peace out Pat
 
-Golem:
-"Ricky The Golem" (https://skfb.ly/6WztE) by Agustin Ruella is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
-"Volcanic Stone Lava Magma Golem" (https://skfb.ly/pFtIA) by Pigcraft is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
-"Giant Stone Magma Golem" (https://skfb.ly/pE6NG) by Pigcraft is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
+    UI & Background Assets
 
-Kobold -
-"Kobold Trap_Setter-male" (https://skfb.ly/pIP6S) by milakpro is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
-"Animated Kobold" (https://skfb.ly/oxR7Y) by greeneyed3DArtist is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
-"Kobold Trap_Setter-Female" (https://skfb.ly/pIP6Q) by milakpro is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
-"Evil Drummer Obj" (https://skfb.ly/CwxF) by matthiaspatscheider is licensed under Creative Commons Attribution-NonCommercial (http://creativecommons.org/licenses/by-nc/4.0/).
-"Purple Goblin" (https://skfb.ly/oE8UN) by dungdao is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
+        Spell Book: CraftPix
 
-Assistant
+        Book Background Grimoire: heosphorus
 
-Wizard
+        Health Bar Assets: silasgamedev
 
-Wall Unit Base:
-"Tree Golem" (https://skfb.ly/ptLpW) by patromes is licensed under Creative Commons Attribution (http://creativecommons.org/licenses/by/4.0/).
+        Main Menu Background Art Assets: dark-dun
 
-Spell Book - CraftPix
-Book Background Grimoire - heosphorus
-Health Bar Assets- silasgamedev
-Main Menu Background Art Assets- dark-dun
+    Everything Else: su-lewis
 
+Unit Models
 
+    Assistant: "Battlemage Wizard" (https://skfb.ly/prpzo) by Axinovium — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
 
-Everything else - Me
+    Demon: "Demonic Horned Horror Knight" (https://skfb.ly/pFrnS) by Pigcraft — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+    Faerie: "Emerald Crystal Sorceress" (https://sketchfab.com/3d-models/emerald-crystal-sorceress-5fb5b19ff7b5446c8afdc3441a4d6e69)
+
+    Ghost: https://www.cgtrader.com/designers/alesuav-as?utm_source=credit&utm_source=credit_item_page
+
+    Golem
+
+        "Ricky The Golem" (https://skfb.ly/6WztE) by Agustin Ruella — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+        "Volcanic Stone Lava Magma Golem" (https://skfb.ly/pFtIA) by Pigcraft — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+        "Giant Stone Magma Golem" (https://skfb.ly/pE6NG) by Pigcraft — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+    Hellhound: "Hellhound" (https://skfb.ly/pCQKV) by Kolbaca — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+    Kobold / Goblin
+
+        "Kobold Trap_Setter-male" (https://skfb.ly/pIP6S) by milakpro — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+        "Animated Kobold" (https://skfb.ly/oxR7Y) by greeneyed3DArtist — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+        "Kobold Trap_Setter-Female" (https://skfb.ly/pIP6Q) by milakpro — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+        "Evil Drummer Obj" (https://skfb.ly/CwxF) by matthiaspatscheider — CC BY-NC 4.0 (http://creativecommons.org/licenses/by-nc/4.0/)
+
+        "Purple Goblin" (https://skfb.ly/oE8UN) by dungdao — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+    Tortoise: https://fab.com/s/95be3f6e2238
+
+    Wall Unit Base: "Tree Golem" (https://skfb.ly/ptLpW) by patromes — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+    Wolf: "Werewolf with fur" (https://skfb.ly/o7BpI) by gilles.schaeck — CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)
