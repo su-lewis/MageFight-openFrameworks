@@ -2038,11 +2038,11 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		"Kickmaster Frank starts with +2 Luck.",
 		20, 1, 2, false, { 1, 2, 3, 4, 28, 45, 45, 65, 33, 33 }, {}));
 
-	levels.push_back(makeLevelJson(2, 1, "Grime Grove", "Jason Mold",
+	levels.push_back(makeLevelJson(2, 1, "Grime Grove", "Moldmeist",
 		"Learn wall placement, chaining, pushing and pulling to control choke points.",
 		"Campaign_02", 60, 15, 15, 0, 0, false,
 		{ 25, 25, 47, 47, 50, 13, 57, 39, 54, 60 },
-		"Jason Mold starts with his brother Wall Unit on the board.",
+		"Moldmeist starts with his brother Wall Unit on the board.",
 		20, 0, 0, false, { 25, 47, 47, 50, 13, 57, 57, 39, 60, 60 }, { { 10, 11, 1, 1, 5 }, { 10, 12, 1, 1, 5 } }));
 
 	levels.push_back(makeLevelJson(3, 1, "The Iron Lung", "Warden Ironsides",
@@ -2052,90 +2052,90 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		"Warden Ironsides starts with Blocking Boon in their deck.",
 		22, 0, 2, false, { 3, 5, 5, 14, 21, 43, 39, 66, 46, 46 }, {}));
 
-	levels.push_back(makeLevelJson(4, 1, "Spectre Alley", "Ira Shadowwalker",
+	levels.push_back(makeLevelJson(4, 1, "Spectre Alley", "Shadowwalker",
 		"Counter Ghost wall-phasing with Holy damage and watch out for deck disruption.",
 		"Campaign_04", 56, 15, 15, 0, 0, false,
 		{ 15, 65, 8, 8, 48, 48, 27, 26, 14, 56 },
 		"Fog of War is enabled!",
 		18, 0, 2, true, { 15, 65, 8, 48, 27, 26, 56, 56 }, {}));
 
-	levels.push_back(makeLevelJson(5, 1, "Act I Boss: The Transhumanist", "Prior Solis, Vitalist",
-		"ACT I BOSS: Rush keys and deal burst damage before Solis scales past 30 Max HP with Constitution Boon!",
+	levels.push_back(makeLevelJson(5, 1, "Act I Boss: The Transhumanist", "Canon Phoenix",
+		"ACT I BOSS: Deal damage before Canon Phoenix scales past 30 Max HP with Constitution Boon!",
 		"Campaign_05", 63, 15, 15, 0, 0, false,
 		{ 43, 43, 58, 58, 29, 42, 21, 68, 66, 64, 63 },
-		"Solis starts with an Assistant (+1 Luck) and +1 Base Luck.",
+		"Canon Phoenix starts with +10 max Health.",
 		15, 1, 1, false, { 43, 58, 58, 29, 42, 21, 68, 66, 64, 63, 63 }, { { 6, 11, 0, 1, 1 } }));
 
 	// Act II: The Arcane Crucible (6..10)
-	levels.push_back(makeLevelJson(6, 2, "The Packmaster", "Bramwell, The Packmaster",
-		"Manage multi-unit boards: clear Kobolds to weaken Kobold King and exploit Wolf Piercing weakness.",
+	levels.push_back(makeLevelJson(6, 2, "The Hunting Grounds", "Packmaster Wulfric",
+		"Use radius attacks to clear the packs from replicating.",
 		"Campaign_06", 61, 15, 16, 0, 0, false,
 		{ 49, 49, 30, 30, 65, 7, 6, 62, 67, 61 },
-		"Bramwell starts with 2 Kobolds already on the board and 20 Max HP.",
+		"Packmaster Wulfric starts with 2 Wolves and 4 Kobolds on the board.",
 		20, 0, 0, false, { 49, 49, 30, 65, 7, 6, 61, 61 }, { { 1, 11, 0, 1, 1 }, { 1, 12, 1, 1, 1 } }));
 
-	levels.push_back(makeLevelJson(7, 2, "Runesmith's Forge", "Tecton, Runesmith",
-		"Read setup turns: deny Fire, Electric, or Rock Crush before Tecton summons an empowered Golem.",
+	levels.push_back(makeLevelJson(7, 2, "Undercroft", "Runewright Vance",
+		"Don't let Runewright Vance play his powerful elemental cards and adapt his Golem.",
 		"Campaign_07", 23, 15, 18, 0, 0, false,
 		{ 13, 13, 12, 20, 25, 47, 18, 4, 23 },
-		"Tecton starts with a Rock Golem on the board and 22 Max HP.",
+		"Runewright Vance starts with an electric and fire Golem on the board.",
 		22, 0, 0, false, { 13, 12, 20, 25, 47, 18, 23, 23 }, { { 8, 11, 1, 1, 10 } }));
 
-	levels.push_back(makeLevelJson(8, 2, "Eye of the Storm", "Volta, Stormweaver",
-		"Respect 8-tile Chain Lightning splash and Paralysis chains. Watch out for Magic Walls!",
+	levels.push_back(makeLevelJson(8, 2, "Whisper Crypt", "Galvanist Rowan",
+		"Watch his powerful AP gaining electric cards.",
 		"Campaign_08", 24, 15, 18, 0, 0, false,
 		{ 12, 12, 41, 41, 19, 11, 17, 52, 54, 24 },
-		"Volta starts with 22 Max HP, +1 Luck, and a Magic Wall Unit nearby.",
+		"Galavanist Rowan starts with 3 Magic Wall Units.",
 		22, 1, 1, false, { 12, 41, 41, 19, 11, 17, 52, 24, 24 }, { { 11, 11, 1, 1, 7 } }));
 
-	levels.push_back(makeLevelJson(9, 2, "Infernal Houndmaster", "Ignis, Hellfire Warlock",
-		"Survive Hasten + Sprint burst turns, cleanse Burning with Dispel, and punish Hellhound with Holy.",
+	levels.push_back(makeLevelJson(9, 2, "Volcanic Pit", "Warlock Oswin",
+		"Survive Hasten + Sprint burst turns, cleanse Burning with Dispel, and punish Hellhound's Holy weakness.",
 		"Campaign_09", 36, 15, 18, 0, 0, false,
 		{ 20, 20, 11, 11, 35, 16, 65, 26, 51, 36 },
-		"Ignis starts with a Hellhound already summoned and 22 Max HP.",
+		"Warlock Oswin starts with a Hellhound on board.",
 		22, 0, 1, false, { 20, 11, 11, 35, 16, 65, 26, 36, 36 }, { { 3, 11, 1, 1, 8 } }));
 
-	levels.push_back(makeLevelJson(10, 2, "Act II Boss: The Geomancer", "Magister Terra, Geomancer",
-		"ACT II BOSS: Do not rely on wall cover—Magic Bolt targets through walls and Earthquake scrambles everyone!",
+	levels.push_back(makeLevelJson(10, 2, "Act II Boss: The Geomancer", "Sorcerer Terra",
+		"ACT II BOSS: Magic Bolt targets through walls and Earthquake damages everyone!",
 		"Campaign_10", 34, 15, 20, 0, 0, false,
 		{ 55, 55, 13, 50, 60, 54, 10, 21, 34 },
-		"Terra starts with 25 Max HP, +1 Luck, and 2x Magic Bolt.",
+		"Terra starts with 3 Assistants on the board.",
 		25, 1, 2, false, { 55, 55, 13, 50, 60, 54, 10, 34, 34 }, {}));
 
 	// Act III: The Archmage Gauntlet (11..15)
-	levels.push_back(makeLevelJson(11, 3, "Lich Lord's Crypt", "Morgath, Lich Lord",
-		"Clear buffed Skeleton waves with AoE and Holy spells before Dark Shield generates massive AP.",
+	levels.push_back(makeLevelJson(11, 3, "Lich Lord's Crypt", "Thane Godric",
+		"Clear Skeleton waves with radius attacks and Holy spells before Dark Shield generates massive AP.",
 		"Campaign_11", 31, 15, 20, 0, 0, false,
 		{ 22, 22, 44, 48, 26, 26, 67, 68, 31 },
-		"Morgath starts with 2 Skeletons on the board and 24 Max HP.",
+		"Thane Godric starts with 5 Skeletons on the board.",
 		24, 0, 0, false, { 22, 22, 44, 48, 26, 67, 31, 31 }, { { 9, 11, 0, 1, 5 }, { 9, 12, 1, 1, 5 } }));
 
-	levels.push_back(makeLevelJson(12, 3, "The Rift Keeper", "Chronos, Rift Keeper",
-		"Disrupt AP and Time Vortex loops using Amnesia, Mind Theft, and aggressive pressure.",
+	levels.push_back(makeLevelJson(12, 3, "Pendulum", "Wells, Chronos-Wright",
+		"Stop Wells, Chronos-Wright from using their powerful time manipulation spell.",
 		"Campaign_12", 32, 15, 20, 0, 1, false,
 		{ 16, 16, 15, 17, 52, 51, 64, 42, 32 },
-		"Chronos starts with 24 Max HP, +1 Base Luck, and +3 AP on Turn 1.",
+		"Wells, Chronos-Wright starts with 3x Hasten in his deck.",
 		24, 1, 3, false, { 16, 15, 17, 52, 51, 64, 32, 32 }, {}));
 
-	levels.push_back(makeLevelJson(13, 3, "Sanctum of Echoes", "Lady Seraphina, Mindbreaker",
-		"Guard against Exhaustion! Use Ward/Barrier against Magic sniping and close distance fast.",
+	levels.push_back(makeLevelJson(13, 3, "Vault of Unspoken Names", "Lady Evelynn, Seer",
+		"Keep up your defences and protect your deck from being stolen.",
 		"Campaign_13", 53, 15, 20, 0, 0, false,
 		{ 9, 9, 8, 34, 19, 18, 5, 53 },
-		"Fog of War is enabled! Seraphina starts with 24 Max HP and +2 AP Turn 1.",
+		"Fog of War is enabled! Lady Evelynn starts with 3 Sprints in her deck.",
 		24, 0, 2, true, { 9, 9, 8, 34, 19, 18, 53, 53 }, {}));
 
-	levels.push_back(makeLevelJson(14, 3, "Abyssal Binding", "Malakor, Abyssal Binder",
+	levels.push_back(makeLevelJson(14, 3, "Pillars of Tartarus", "Malakor, Void-summoner",
 		"Eliminate his Faerie first to prevent resurrection, then burst Malakor or slay his Demon for a Class 3!",
 		"Campaign_14", 38, 15, 22, 0, 0, false,
 		{ 38, 22, 8, 19, 26, 70, 58, 36 },
-		"Malakor starts with a Faerie adjacent and 26 Max HP.",
+		"Malakor starts with 2 Faeries on the board and a Kobold King.",
 		26, 0, 2, false, { 38, 38, 22, 8, 19, 26, 58 }, { { 7, 11, 0, 1, 5 } }));
 
-	levels.push_back(makeLevelJson(15, 3, "Final Boss: The Pale Reaper", "Azazel, The Pale Reaper",
+	levels.push_back(makeLevelJson(15, 3, "Final Boss: The Final Culler", "Uther, The Bone-Harvester",
 		"FINAL EXAM: Remove his Assistant and pressure early before Luck + Death (1d20) executes you!",
 		"Campaign_15", 37, 15, 25, 1, 1, false,
 		{ 37, 37, 62, 64, 26, 14, 34, 32, 66, 56 },
-		"Fog of War is enabled! Azazel starts with 30 Max HP, +2 Luck, and an Assistant.",
+		"Fog of War is enabled! Uther, The Bone-Harvester starts with 30 Max HP, +2 Luck, and in Ghost form.",
 		30, 2, 2, true, { 37, 37, 64, 64, 26, 14, 34, 32, 66, 56 }, { { 6, 11, 0, 1, 1 } }));
 
 	root["levels"] = levels;
