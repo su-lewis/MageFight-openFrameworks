@@ -24362,16 +24362,7 @@ void ofApp::drawGame() {
 			safePopStyle();
 		}
 
-		// P0 Deck (LOCAL player's deck)
-		if (!localPlayer->deck.empty()) {
-			ofSetColor(ofColor::white);
-			drawCardBackSafe(cardBackImage, p0_deckRect);
-		} else {
-			ofSetColor(0, 0, 0, 150);
-			ofDrawRectRounded(p0_deckRect, 10 * scale);
-		}
-
-		// Draw hover glow for deck (matches card back silhouette when non-empty)
+		// Draw hover glow FIRST (underneath the deck)
 		if (hoverP0Deck) {
 			if (!localPlayer->deck.empty()) {
 				drawCardBackGlowAura(p0_deckRect.x, p0_deckRect.y, p0_deckRect.width, p0_deckRect.height, ofColor(255, 255, 255, 240));
@@ -24383,6 +24374,15 @@ void ofApp::drawGame() {
 				ofDrawRectangle(p0_deckRect);
 				safePopStyle();
 			}
+		}
+
+		// P0 Deck: Draw card back SECOND (on top of the glow)
+		if (!localPlayer->deck.empty()) {
+			ofSetColor(ofColor::white);
+			drawCardBackSafe(cardBackImage, p0_deckRect);
+		} else {
+			ofSetColor(0, 0, 0, 150);
+			ofDrawRectRounded(p0_deckRect, 10 * scale);
 		}
 
 		// Draw hover glow FIRST (underneath the card)
@@ -24476,16 +24476,7 @@ void ofApp::drawGame() {
 			safePopStyle();
 		}
 
-		// P1 Deck (OPPONENT player's deck)
-		if (!opponentPlayer->deck.empty()) {
-			ofSetColor(ofColor::white);
-			drawCardBackSafe(cardBackImage, p1_deckRect);
-		} else {
-			ofSetColor(0, 0, 0, 150);
-			ofDrawRectRounded(p1_deckRect, 10 * scale);
-		}
-
-		// Draw hover glow for opponent deck (matches card back silhouette when non-empty)
+		// Draw hover glow FIRST (underneath the opponent deck)
 		if (hoverP1Deck) {
 			if (!opponentPlayer->deck.empty()) {
 				drawCardBackGlowAura(p1_deckRect.x, p1_deckRect.y, p1_deckRect.width, p1_deckRect.height, ofColor(255, 255, 255, 240));
@@ -24497,6 +24488,15 @@ void ofApp::drawGame() {
 				ofDrawRectangle(p1_deckRect);
 				safePopStyle();
 			}
+		}
+
+		// P1 Deck: Draw card back SECOND (on top of the glow)
+		if (!opponentPlayer->deck.empty()) {
+			ofSetColor(ofColor::white);
+			drawCardBackSafe(cardBackImage, p1_deckRect);
+		} else {
+			ofSetColor(0, 0, 0, 150);
+			ofDrawRectRounded(p1_deckRect, 10 * scale);
 		}
 
 		// Draw active shuffle animations (deck reshuffle visual)
