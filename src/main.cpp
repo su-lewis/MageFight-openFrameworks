@@ -1,14 +1,48 @@
 #include "ofApp.h"
 #include "ofAppNoWindow.h" // Required for Headless Mode
 #include "ofMain.h"
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #if defined(_WIN32)
 	#include <windows.h>
+
+static LONG WINAPI mageFightUnhandledException(EXCEPTION_POINTERS * ep) {
+	FILE * f = std::fopen("crash.log", "w");
+	if (f && ep && ep->ExceptionRecord) {
+		HMODULE mod = nullptr;
+		char modPath[MAX_PATH] = "unknown";
+		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				(LPCSTR)ep->ExceptionRecord->ExceptionAddress, &mod)
+			&& mod) {
+			GetModuleFileNameA(mod, modPath, MAX_PATH);
+		}
+		uintptr_t offset = mod ? ((uintptr_t)ep->ExceptionRecord->ExceptionAddress - (uintptr_t)mod) : 0;
+		std::fprintf(f, "Exception 0x%08lX at %p (module: %s + 0x%llX)\n",
+			ep->ExceptionRecord->ExceptionCode,
+			ep->ExceptionRecord->ExceptionAddress,
+			modPath,
+			(unsigned long long)offset);
+		std::fclose(f);
+	}
+	return EXCEPTION_EXECUTE_HANDLER;
+}
 #endif
 
 int main(int argc, char * argv[]) {
 #if defined(_WIN32)
+	SetUnhandledExceptionFilter(mageFightUnhandledException);
+
+	// Ensure CWD is the executable's directory (handles Steam launch working-dir mismatches)
+	char exePath[MAX_PATH] = { 0 };
+	if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {
+		if (char * lastSlash = std::strrchr(exePath, '\\')) {
+			*lastSlash = '\0';
+			SetCurrentDirectoryA(exePath);
+		}
+	}
+
 	// Attach to parent console if run from cmd/powershell so errors & logs are visible
 	if (AttachConsole(ATTACH_PARENT_PROCESS)) {
 		freopen("CONOUT$", "w", stdout);
@@ -26,6 +60,8 @@ int main(int argc, char * argv[]) {
 		return 0;
 	}
 
+	ofLogToFile("startup.log", false);
+
 	// 2. Window Initialization (OpenGL 3.2+ Programmable Renderer for GLSL #version 150 shaders)
 	ofGLFWWindowSettings settings;
 	settings.setGLVersion(3, 2);
@@ -33,6 +69,10 @@ int main(int argc, char * argv[]) {
 	settings.windowMode = OF_WINDOW;
 	settings.title = "Mage Fight";
 	auto window = ofCreateWindow(settings);
+	if (!window) {
+		ofLogError("Main") << "Failed to create GLFW OpenGL 3.2 window.";
+		return 1;
+	}
 
 	// 3. Checksum Harness Logic
 	bool checksumHarness = false;

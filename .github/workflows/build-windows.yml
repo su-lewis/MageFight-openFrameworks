@@ -201,17 +201,37 @@ jobs:
         rm dummy.cpp dummy.o
 
         cd ..
-        export USER_CFLAGS="-mstackrealign"
-        export USER_CXXFLAGS="-mstackrealign"
+        export USER_CFLAGS="-march=x86-64 -mtune=generic -mstackrealign -g"
+        export USER_CXXFLAGS="-march=x86-64 -mtune=generic -mstackrealign -Werror=return-type -g"
         make Release -j4
 
     - name: Package Dependencies and Clean Up
       run: |
         cd openFrameworks/apps/myApps/MageFight/bin
-        echo "Copying required MSYS2 DLLs..."
-        ldd MageFight.exe | grep -o '/ucrt64/bin/[^ ]*\.dll' | sort -u | xargs -I{} cp "{}" .
-        echo "Checking for any missing DLLs:"
-        ldd MageFight.exe | grep -i "not found" && exit 1 || true
+        echo "Copying required non-Windows DLLs..."
+        ldd MageFight.exe | awk '/=> \//{print $3}' | grep -vi '^/c/windows/' | sort -u | xargs -I{} cp -u "{}" .
+        echo "Checking for any missing DLLs in isolated PATH:"
+        if env -i SYSTEMROOT="$SYSTEMROOT" WINDIR="$WINDIR" PATH="$PWD:/c/Windows/System32:/c/Windows" ldd MageFight.exe | grep -qi "not found"; then
+          env -i SYSTEMROOT="$SYSTEMROOT" WINDIR="$WINDIR" PATH="$PWD:/c/Windows/System32:/c/Windows" ldd MageFight.exe
+          exit 1
+        fi
+        echo "Verifying Steam/FMOD imported symbols exist in DLL exports:"
+        for dll in steam_api64.dll fmod.dll; do
+          if [ -f "$dll" ]; then
+            objdump -p "$dll" | awk '/\[Ordinal\/Name Pointer\] Table/,/^$/{if ($0 ~ /^[[:space:]]*\[[[:space:]]*[0-9]+\]/) print $NF}' > "${dll}.exports"
+            objdump -p MageFight.exe | awk -v d="$dll" '
+              tolower($0) ~ "dll name: " tolower(d) {in_dll=1; next}
+              /DLL Name:/ {in_dll=0}
+              in_dll && /^[[:space:]]+[0-9a-fA-F]+[[:space:]]+[0-9]+[[:space:]]+/ {print $NF}
+            ' | while read -r sym; do
+              if ! grep -Fxq "$sym" "${dll}.exports"; then
+                echo "ERROR: MageFight.exe imports '$sym' from $dll, but $dll does not export it!"
+                exit 1
+              fi
+            done
+            rm -f "${dll}.exports"
+          fi
+        done
 
         echo "Forcing steam_appid.txt generation..."
         echo "4329880" > steam_appid.txt

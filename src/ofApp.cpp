@@ -1192,8 +1192,7 @@ static void writeLockstepTrace(bool isHost, int turn, const std::string & eventS
 static std::string makeSavePath(const std::string & p);
 
 static void persistCrashReason(const std::string & tag, const std::string & reason) {
-	(void)tag;
-	(void)reason;
+	ofLogNotice(tag) << reason;
 }
 
 #ifdef _WIN32
@@ -17151,6 +17150,9 @@ void ofApp::applySettings() {
 			ofSetFullscreen(false);
 		}
 
+		if (availableResolutions.empty()) {
+			availableResolutions = { { 1280, 720 } };
+		}
 		glm::vec2 res = availableResolutions[std::clamp(currentResolutionIndex, 0, (int)availableResolutions.size() - 1)];
 
 		// Prevent window from overflowing the monitor by leaving room for title bars
