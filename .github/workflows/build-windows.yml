@@ -205,45 +205,24 @@ jobs:
     - name: Package Dependencies and Clean Up
       run: |
         cd openFrameworks/apps/myApps/MageFight/bin
-
-        echo "Iteratively copying all direct and transitive MSYS2 DLL dependencies..."
-        while true; do
-          new_dlls=$(ldd MageFight.exe *.dll 2>/dev/null | grep -o '/mingw64/bin/[^ ]*\.dll' | sort -u || true)
-          copied=0
-          for dll in $new_dlls; do
-            fname=$(basename "$dll")
-            if [ ! -f "$fname" ]; then
-              cp -f "$dll" .
-              copied=1
-            fi
-          done
-          [ $copied -eq 0 ] && break
-        done
-
-        # Ensure third-party DLLs are present
-        if [ ! -f steam_api64.dll ]; then
-          find ../../../../../my_game_repo -name "steam_api64.dll" -exec cp -f "{}" . \; 2>/dev/null || true
-        fi
-        if [ ! -f fmod.dll ]; then
-          find ../../../../../my_game_repo -name "fmod.dll" -exec cp -f "{}" . \; 2>/dev/null || true
-        fi
-
-        echo "Checking for any missing DLL dependencies:"
+        echo "Copying required MSYS2 DLLs..."
+        ldd MageFight.exe | grep -o '/mingw64/bin/[^ ]*\.dll' | sort -u | xargs -I{} cp "{}" .
+        echo "Checking for any missing DLLs:"
         ldd MageFight.exe | grep -i "not found" && exit 1 || true
 
-        echo "Generating steam_appid.txt..."
-        printf "4329880" > steam_appid.txt
+        echo "Forcing steam_appid.txt generation..."
+        echo "4329880" > steam_appid.txt
 
         echo "Copying credits.txt..."
         cp ../credits.txt . 2>/dev/null || cp data/credits.txt . 2>/dev/null || true
 
-        echo "Cleaning up build stubs..."
+        echo "Cleaning up Linux files and compiler stubs..."
         find . -name "*.so*" -type f -delete
         find . -name "*.a" -type f -delete
         find . -name "*.def" -type f -delete
         rm -f run.sh runsteam.sh Makefile
 
-        echo "Windows package verification complete."
+        echo "Done! The folder is now perfectly clean for Windows."
 
     - name: Upload Windows Build Artifact
       uses: actions/upload-artifact@v4
