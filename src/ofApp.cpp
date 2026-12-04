@@ -1827,6 +1827,67 @@ static ofRectangle s_soloModExpBalBtn;
 static ofRectangle s_soloStartBtn;
 static std::vector<ofRectangle> s_soloLobbyPlayerRows;
 
+// --- ON-DEMAND PLAYER / BOSS SKIN MODELS ---
+struct PlayerSkinDef {
+	std::string name;
+	int requiredPlayerLevel;
+	int requiredChallengeStage; // 0 = always unlocked
+};
+
+static const std::vector<PlayerSkinDef> s_playerSkinDefs = {
+	{ "Wizard", 1, 0 },
+	{ "Knight", 3, 3 },
+	{ "Revenant", 4, 4 },
+	{ "Paladin", 5, 5 },
+	{ "Shaman", 6, 6 },
+	{ "Krampus", 9, 9 },
+	{ "Necromancer", 11, 11 },
+	{ "Elder", 12, 12 },
+	{ "Death", 15, 15 }
+};
+
+static std::string s_equippedPlayerSkin = "Wizard";
+static std::string g_playerCustomSkins[4] = { "Wizard", "Wizard", "Wizard", "Wizard" };
+static std::string g_lobbyPlayerSkins[4] = { "Wizard", "Wizard", "Wizard", "Wizard" };
+static std::unordered_map<std::string, ofxAssimpModelLoader> s_customSkinModels;
+
+static bool isCustomSkinModelPtr(const ofxAssimpModelLoader * mdl) {
+	for (const auto & kv : s_customSkinModels) {
+		if (&kv.second == mdl) return true;
+	}
+	return false;
+}
+
+static ofxAssimpModelLoader * getOrLoadCustomSkinModel(const std::string & modelName, ofApp * appPtr) {
+	if (modelName.empty() || modelName == "Wizard") return nullptr;
+
+	auto it = s_customSkinModels.find(modelName);
+	if (it != s_customSkinModels.end()) {
+		return (it->second.getMeshCount() > 0) ? &it->second : nullptr;
+	}
+
+	ofxAssimpModelLoader & mdl = s_customSkinModels[modelName];
+	std::string rel = "Units/" + modelName + "/" + modelName + ".glb";
+	std::vector<std::string> searchPaths = { rel, "data/" + rel, "bin/data/" + rel };
+	for (const auto & sp : searchPaths) {
+		if (ofFile(sp).exists() && mdl.load(sp, ofxAssimpModelLoader::OPTIMIZE_DEFAULT)) {
+			mdl.setScaleNormalization(false);
+			mdl.disableMaterials();
+			mdl.update();
+			for (unsigned int i = 0; i < mdl.getMeshCount(); ++i) {
+				if (mdl.getMeshHelper(i).hasTexture()) {
+					mdl.getMeshHelper(i).getTextureRef().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+				}
+			}
+			ofLogNotice("Models") << "On-demand loaded skin model: " << sp;
+			return &mdl;
+		}
+	}
+	(void)appPtr;
+	ofLogWarning("Models") << "Custom skin model not found: " << rel;
+	return nullptr;
+}
+
 // --- CAMPAIGN SYSTEM ---
 struct CampaignPreSpawn {
 	int summonKind = 0; // 1=Kobold, 2=Wolf, 3=Hellhound, 6=Assistant, 7=Faerie, 8=Golem, 9=Skeleton, 10=WallUnit, 11=MagicWallUnit, -1=StaticWall
@@ -1856,6 +1917,7 @@ struct CampaignLevelDef {
 	int actNumber = 1;
 	std::string title;
 	std::string bossName;
+	std::string bossModelName = "Wizard";
 	std::string questInstruction;
 	std::string mapName; // Looks up Config/Maps/<mapName>.json (falls back to Default if missing)
 	int signatureClass3ID = 33;
@@ -1912,6 +1974,7 @@ static std::string getCampaignProgressPath() {
 static void saveCampaignProgress() {
 	ofJson j;
 	j["highestUnlocked"] = s_campaignHighestUnlocked;
+	j["equippedSkin"] = s_equippedPlayerSkin;
 
 	ofJson normArr = ofJson::array();
 	for (int lv : s_campaignCompletedNormal)
@@ -1955,6 +2018,7 @@ static void loadCampaignProgress() {
 	try {
 		ofJson j = ofLoadJson(path);
 		s_campaignHighestUnlocked = std::clamp(j.value("highestUnlocked", 1), 1, 15);
+		s_equippedPlayerSkin = j.value("equippedSkin", std::string("Wizard"));
 		if (j.contains("completedNormal") && j["completedNormal"].is_array()) {
 			for (const auto & v : j["completedNormal"])
 				s_campaignCompletedNormal.insert(v.get<int>());
@@ -1976,12 +2040,16 @@ static void loadCampaignProgress() {
 		ofLogError("Campaign") << "Failed to load campaign_progress.json";
 	}
 }
-
+static bool isPlayerSkinUnlocked(const PlayerSkinDef & def, int localLevel) {
+	if (def.requiredChallengeStage <= 0) return true;
+	if (localLevel < def.requiredPlayerLevel) return false;
+	return s_campaignCompletedChallenge.count(def.requiredChallengeStage) > 0;
+}
 static void ensureDefaultCampaignJson(const std::string & fullPath) {
 	if (ofFile(fullPath).exists()) return;
 
 	// PreSpawn tuple: { summonKind, x (-1=auto near boss), y, isBossTeam, hpOverride, variant }
-	auto makeLevelJson = [](int num, int act, const std::string & title, const std::string & boss,
+	auto makeLevelJson = [](int num, int act, const std::string & title, const std::string & boss, const std::string & bossModel,
 							 const std::string & quest, const std::string & mapName, int sigC3,
 							 int pHp, int bHp, int bLuck, int bTurn1Ap, bool fow,
 							 const std::vector<int> & bossDeck,
@@ -1994,6 +2062,7 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		lv["act"] = act;
 		lv["title"] = title;
 		lv["bossName"] = boss;
+		lv["bossModel"] = bossModel;
 		lv["questInstruction"] = quest;
 		lv["mapName"] = mapName;
 		lv["signatureClass3ID"] = sigC3;
@@ -2036,35 +2105,35 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 	ofJson levels = ofJson::array();
 
 	// Act I: The Apprentice Trials (1..5)
-	levels.push_back(makeLevelJson(1, 1, "Training Grounds", "Kickmaster Frank",
+	levels.push_back(makeLevelJson(1, 1, "Training Grounds", "Kickmaster Frank", "Wizard",
 		"Learn movement, melee combat, AP management. Collect keys to gain cards.",
 		"Campaign_01", 33, 15, 15, 0, 0, false,
 		{ 1, 1, 2, 2, 3, 3, 4, 7, 28, 40, 45, 65, 33 },
 		"Kickmaster Frank starts with +2 Luck.",
 		15, 2, 0, false, false, {}, {}));
 
-	levels.push_back(makeLevelJson(2, 1, "Grime Grove", "Moldmeist",
+	levels.push_back(makeLevelJson(2, 1, "Grime Grove", "Moldmeist", "WallUnit",
 		"Learn wall placement, chaining, pushing and pulling to control choke points.",
 		"Campaign_02", 60, 15, 15, 0, 0, false,
 		{ 25, 25, 47, 47, 50, 13, 57, 39, 54, 59, 60 },
 		"Moldmeist starts with his brother Wall Unit on the board.",
 		15, 0, 0, false, false, {}, { { 10, -1, -1, 1, 5, 0 } }));
 
-	levels.push_back(makeLevelJson(3, 1, "The Iron Lung", "Warden Ironsides",
+	levels.push_back(makeLevelJson(3, 1, "The Iron Lung", "Warden Ironsides", "Knight",
 		"Break high Defences with its Piercing weakness while avoiding Tortoise Shell Spikes.",
 		"Campaign_03", 46, 15, 15, 0, 0, false,
 		{ 3, 3, 5, 5, 14, 21, 59, 43, 39, 66, 46 },
 		"Warden Ironsides starts with Blocking Boon in their deck.",
 		15, 0, 0, false, false, { 3, 3, 5, 5, 14, 21, 59, 43, 39, 66, 29, 46 }, {}));
 
-	levels.push_back(makeLevelJson(4, 1, "Spectre Alley", "Shadowwalker",
+	levels.push_back(makeLevelJson(4, 1, "Spectre Alley", "Shadowwalker", "Revenant",
 		"Counter Ghost wall-phasing with Holy damage and watch out for deck disruption.",
 		"Campaign_04", 56, 15, 15, 0, 0, false,
 		{ 15, 65, 8, 8, 48, 48, 27, 26, 14, 69, 56 },
 		"Fog of War is enabled!",
 		15, 0, 0, true, false, {}, {}));
 
-	levels.push_back(makeLevelJson(5, 1, "Act I Boss: The Transhumanist", "Canon Phoenix",
+	levels.push_back(makeLevelJson(5, 1, "Act I Boss: The Transhumanist", "Canon Phoenix", "Paladin",
 		"ACT I BOSS: Deal damage before Canon Phoenix scales past 30 Max HP with Constitution Boon!",
 		"Campaign_05", 63, 15, 15, 0, 0, false,
 		{ 43, 43, 58, 58, 29, 42, 21, 68, 66, 64, 63 },
@@ -2072,35 +2141,35 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		25, 0, 0, false, false, {}, {}));
 
 	// Act II: The Arcane Crucible (6..10)
-	levels.push_back(makeLevelJson(6, 2, "The Hunting Grounds", "Packmaster Wulfric",
+	levels.push_back(makeLevelJson(6, 2, "The Hunting Grounds", "Packmaster Wulfric", "Shaman",
 		"Use radius attacks to clear the packs from replicating.",
 		"Campaign_06", 61, 15, 16, 0, 0, false,
 		{ 49, 49, 30, 30, 65, 7, 6, 62, 67, 59, 61 },
 		"Packmaster Wulfric starts with 2 Wolves and 4 Kobolds on the board.",
 		16, 0, 0, false, false, {}, { { 2, -1, -1, 1, 4, 0 }, { 2, -1, -1, 1, 4, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 } }));
 
-	levels.push_back(makeLevelJson(7, 2, "Undercroft", "Runewright Vance",
+	levels.push_back(makeLevelJson(7, 2, "Undercroft", "Runewright Vance", "Wizard",
 		"Don't let Runewright Vance play his powerful elemental cards and adapt his Golem.",
 		"Campaign_07", 23, 15, 18, 0, 0, false,
 		{ 13, 13, 12, 20, 25, 47, 18, 4, 21, 23 },
 		"Runewright Vance starts with an electric and fire Golem on the board.",
 		18, 0, 0, false, false, {}, { { 8, -1, -1, 1, 4, 3 }, { 8, -1, -1, 1, 6, 2 } }));
 
-	levels.push_back(makeLevelJson(8, 2, "Whisper Crypt", "Galvanist Rowan",
+	levels.push_back(makeLevelJson(8, 2, "Whisper Crypt", "Galvanist Rowan", "Wizard",
 		"Watch his powerful AP gaining electric cards.",
 		"Campaign_08", 24, 15, 18, 0, 0, false,
 		{ 12, 12, 41, 41, 19, 11, 17, 52, 54, 14, 24 },
 		"Galvanist Rowan starts with 3 Magic Wall Units.",
 		18, 0, 0, false, false, {}, { { 11, -1, -1, 1, 7, 0 }, { 11, -1, -1, 1, 7, 0 }, { 11, -1, -1, 1, 7, 0 } }));
 
-	levels.push_back(makeLevelJson(9, 2, "Volcanic Pit", "Warlock Oswin",
+	levels.push_back(makeLevelJson(9, 2, "Volcanic Pit", "Warlock Oswin", "Krampus",
 		"Survive Hasten + Sprint burst turns, cleanse Burning with Dispel, and punish Hellhound's Holy weakness.",
 		"Campaign_09", 36, 15, 18, 0, 0, false,
 		{ 20, 20, 11, 11, 35, 16, 65, 26, 51, 43, 36 },
 		"Warlock Oswin starts with a Hellhound on board.",
 		18, 0, 0, false, false, {}, { { 3, -1, -1, 1, 7, 0 } }));
 
-	levels.push_back(makeLevelJson(10, 2, "Act II Boss: The Geomancer", "Sorcerer Terra",
+	levels.push_back(makeLevelJson(10, 2, "Act II Boss: The Geomancer", "Sorcerer Terra", "Golem",
 		"ACT II BOSS: Magic Bolt targets through walls and Earthquake damages everyone!",
 		"Campaign_10", 34, 15, 20, 0, 0, false,
 		{ 55, 55, 13, 50, 54, 10, 21, 21, 47, 57, 34 },
@@ -2108,35 +2177,35 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		20, 0, 0, false, false, {}, { { 6, -1, -1, 1, 1, 0 }, { 6, -1, -1, 1, 1, 0 }, { 6, -1, -1, 1, 1, 0 } }));
 
 	// Act III: The Archmage Gauntlet (11..15)
-	levels.push_back(makeLevelJson(11, 3, "Lich Lord's Crypt", "Thane Godric",
+	levels.push_back(makeLevelJson(11, 3, "Lich Lord's Crypt", "Thane Godric", "Necromancer",
 		"Clear Skeleton waves with radius attacks and Holy spells before Dark Shield generates massive AP.",
 		"Campaign_11", 31, 15, 20, 0, 0, false,
 		{ 22, 22, 44, 44, 48, 26, 26, 67, 68, 35, 58, 31 },
 		"Thane Godric starts with 5 Skeletons on the board.",
 		20, 0, 0, false, false, {}, { { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 } }));
 
-	levels.push_back(makeLevelJson(12, 3, "Pendulum", "Wells, Chronos-Wright",
+	levels.push_back(makeLevelJson(12, 3, "Pendulum", "Wells, Chronos-Wright", "Elder",
 		"Stop Wells, Chronos-Wright from using their powerful time manipulation spell.",
 		"Campaign_12", 32, 15, 20, 0, 1, false,
 		{ 16, 16, 15, 17, 17, 52, 51, 64, 42, 21, 5, 32 },
 		"Wells, Chronos-Wright starts with 3x Hasten in his deck.",
 		20, 0, 1, false, false, { 16, 16, 16, 15, 17, 17, 52, 51, 64, 42, 21, 5, 32 }, {}));
 
-	levels.push_back(makeLevelJson(13, 3, "Vault of Unspoken Names", "Lady Evelynn, Seer",
+	levels.push_back(makeLevelJson(13, 3, "Vault of Unspoken Names", "Lady Evelynn, Seer", "Faerie",
 		"Keep up your defences and protect your deck from being stolen.",
 		"Campaign_13", 53, 15, 20, 0, 0, false,
 		{ 9, 9, 8, 8, 10, 19, 19, 18, 5, 5, 59, 53 },
 		"Fog of War is enabled! Lady Evelynn starts with 3 Sprints in her deck.",
 		20, 0, 0, true, false, { 9, 9, 8, 8, 10, 19, 19, 18, 5, 59, 65, 65, 65, 53 }, {}));
 
-	levels.push_back(makeLevelJson(14, 3, "Pillars of Tartarus", "Malakor, Void-summoner",
+	levels.push_back(makeLevelJson(14, 3, "Pillars of Tartarus", "Malakor, Void-summoner", "Demon",
 		"Eliminate his Faerie first to prevent resurrection, then burst Malakor or slay his Demon for a Class 3!",
 		"Campaign_14", 38, 15, 22, 0, 0, false,
 		{ 22, 22, 8, 19, 26, 26, 70, 70, 58, 66, 69, 38 },
 		"Malakor starts with 2 Faeries on the board and a Kobold King.",
 		22, 0, 0, false, false, {}, { { 7, -1, -1, 1, 5, 0 }, { 7, -1, -1, 1, 5, 0 }, { 5, -1, -1, 1, 2, 0 } }));
 
-	levels.push_back(makeLevelJson(15, 3, "Final Boss: The Final Culler", "Uther, The Bone-Harvester",
+	levels.push_back(makeLevelJson(15, 3, "Final Boss: The Final Culler", "Uther, The Bone-Harvester", "Death",
 		"FINAL EXAM: Remove his Assistant and pressure early before Luck + Death (1d20) executes you!",
 		"Campaign_15", 37, 15, 25, 1, 1, false,
 		{ 62, 62, 64, 64, 26, 26, 14, 66, 67, 69, 6, 37 },
@@ -2180,6 +2249,7 @@ static void loadCampaignData() {
 			lv.actNumber = item.value("act", 1);
 			lv.title = item.value("title", "Stage " + std::to_string(lv.levelNumber));
 			lv.bossName = item.value("bossName", "Mage Boss");
+			lv.bossModelName = item.value("bossModel", std::string("Wizard"));
 			lv.questInstruction = item.value("questInstruction", "");
 			lv.mapName = item.value("mapName", "Default");
 			lv.signatureClass3ID = item.value("signatureClass3ID", 33);
@@ -2451,6 +2521,26 @@ static void refreshSavedArenasFromDisk() {
 	s_availableMaps = updatedMaps;
 }
 
+static std::string findCampaignMapEncoding(const std::string & mapName) {
+	if (mapName.empty() || mapName == "Default") return "";
+
+	// 1. Primary (player-hidden): Config/Campaign/Maps/<mapName>.json
+	std::string campPath = ofToDataPath("Config/Campaign/Maps/" + mapName + ".json", true);
+	if (ofFile(campPath).exists()) {
+		try {
+			ofJson j = ofLoadJson(campPath);
+			std::string enc = j.value("compact", "");
+			if (!enc.empty()) return enc;
+		} catch (...) { }
+	}
+
+	// 2. Dev fallback while creating in Map Editor: Config/Maps/<mapName>.json
+	for (const auto & a : s_savedArenas) {
+		if (a.name == mapName) return a.compactEncoding;
+	}
+	return "";
+}
+
 static void initMapEditorGrid() {
 	if (s_mapGridInitialized) return;
 	for (int x = 0; x < BOARD_WIDTH; ++x) {
@@ -2549,6 +2639,26 @@ void broadcastLobbyState(SteamManager & steamManager) {
 		std::string payload = "\aMAP_DATA:" + curMapName + ":" + mapEncoding;
 		strncpy(mapPkt.message, payload.c_str(), sizeof(mapPkt.message) - 1);
 		steamManager.sendPacket(&mapPkt, sizeof(mapPkt));
+	}
+
+	std::string localName = steamManager.getLocalPlayerName();
+	int hostID = 0;
+	for (const auto & lp : g_lobbyPlayers) {
+		if (!lp.isBot && !localName.empty() && lp.name == localName) {
+			hostID = (int)lp.playerID;
+			break;
+		}
+	}
+	if (hostID >= 0 && hostID < 4) {
+		g_lobbyPlayerSkins[hostID] = s_equippedPlayerSkin;
+	}
+	{
+		ChatMessagePacket skinPkt = {};
+		skinPkt.type = PKT_CHAT_MESSAGE;
+		skinPkt.playerID = 0;
+		std::string payload = "\aLOBBY_SKINS:" + g_lobbyPlayerSkins[0] + "," + g_lobbyPlayerSkins[1] + "," + g_lobbyPlayerSkins[2] + "," + g_lobbyPlayerSkins[3];
+		strncpy(skinPkt.message, payload.c_str(), sizeof(skinPkt.message) - 1);
+		steamManager.sendPacket(&skinPkt, sizeof(skinPkt));
 	}
 
 	LobbyUpdatePacket lup = {};
@@ -14881,14 +14991,8 @@ void ofApp::startCampaignLevel(int levelNumber, bool challengeMode) {
 	s_campaignInspectingPile = 0;
 
 	std::string targetMapName = (challengeMode && !lv->challenge.mapName.empty()) ? lv->challenge.mapName : lv->mapName;
-	s_activeCustomMapEncoding = "";
 	refreshSavedArenasFromDisk();
-	for (const auto & a : s_savedArenas) {
-		if (a.name == targetMapName) {
-			s_activeCustomMapEncoding = a.compactEncoding;
-			break;
-		}
-	}
+	s_activeCustomMapEncoding = findCampaignMapEncoding(targetMapName);
 
 	bool useFow = challengeMode ? lv->challenge.fogOfWar : lv->fogOfWar;
 	bool useExpBal = challengeMode ? lv->challenge.experimentalBalancing : false;
@@ -14996,7 +15100,6 @@ void ofApp::drawCampaignPileViewOverlay() {
 
 	float rowStep = viewCardHeight + padding;
 	float totalContentWidth = (gridWidthInCards * viewCardWidth) + ((gridWidthInCards - 1) * padding);
-	float totalContentHeight = (gridHeightInCards * viewCardHeight) + ((gridHeightInCards - 1) * padding) + (2.0f * viewportPadY);
 	float visibleContentHeight = (visibleRows * viewCardHeight) + ((visibleRows - 1) * padding) + (2.0f * viewportPadY);
 	float panelHeight = visibleContentHeight + headerH + panelPadding;
 
@@ -15292,13 +15395,7 @@ void ofApp::drawSingleplayerMenu() {
 		float mapH = mapW * ((float)BOARD_HEIGHT / (float)BOARD_WIDTH);
 		MapEditorTile thumbGrid[BOARD_WIDTH][BOARD_HEIGHT];
 		std::string targetMapName = (s_campaignChallengeActive && !lv->challenge.mapName.empty()) ? lv->challenge.mapName : lv->mapName;
-		std::string mapEnc;
-		for (const auto & a : s_savedArenas) {
-			if (a.name == targetMapName) {
-				mapEnc = a.compactEncoding;
-				break;
-			}
-		}
+		std::string mapEnc = findCampaignMapEncoding(targetMapName);
 		if (!mapEnc.empty()) {
 			decodeCompactStringToMapGrid(mapEnc, thumbGrid);
 		} else {
@@ -15591,15 +15688,8 @@ void ofApp::drawSingleplayerMenu() {
 }
 
 static int s_customWizardModelIdx = 0;
-static int s_customMinionTypeIdx = 0;
-static int s_customMinionSkinIdx = 0;
-static const std::vector<std::string> s_wizardModels = { "Classic Wizard", "Archmage Robes", "Dark Sorcerer" };
-static const std::vector<std::string> s_minionTypes = { "Skeleton", "Golem", "Wolf", "Demon", "Hellhound" };
-static const std::vector<std::string> s_minionSkins = { "Default", "Golden Accent", "Shadow Core" };
-
 static ofRectangle s_customWizLeftBtn, s_customWizRightBtn;
-static ofRectangle s_customMinTypeLeftBtn, s_customMinTypeRightBtn;
-static ofRectangle s_customMinSkinLeftBtn, s_customMinSkinRightBtn;
+static ofRectangle s_customEquipBtn;
 static ofRectangle s_customBackBtn;
 
 void ofApp::drawCustomisationState() {
@@ -15610,7 +15700,10 @@ void ofApp::drawCustomisationState() {
 	int mx = ofGetMouseX();
 	int my = ofGetMouseY();
 
-	// Left Page: Wizard Customisation & Progression
+	s_customWizardModelIdx = std::clamp(s_customWizardModelIdx, 0, (int)s_playerSkinDefs.size() - 1);
+	const PlayerSkinDef & viewedSkin = s_playerSkinDefs[s_customWizardModelIdx];
+
+	// Left Page: Player Model Customisation & Unlock Requirements
 	float leftX = pa.leftPage.x + 8.0f;
 	float leftW = pa.leftPage.width - 16.0f;
 	float lY = pa.leftPage.y + 24.0f;
@@ -15633,52 +15726,116 @@ void ofApp::drawCustomisationState() {
 	if ((leftW - 8.0f) * xpPct > 1.0f) ofDrawRectRounded(leftX + 4.0f, lY, (leftW - 8.0f) * xpPct, 8.0f, 3.0f);
 	lY += 32.0f;
 
-	drawBookSectionUnderline(uiFont, "WIZARD MODEL", leftX, lY, kBookSubheaderScale, kBookBodyScale, 135.0f, ink);
+	drawBookSectionUnderline(uiFont, "PLAYER MODEL", leftX, lY, kBookSubheaderScale, kBookBodyScale, 135.0f, ink);
 	lY -= 12.0f;
 
-	float selectorH = 32.0f;
-	s_customWizLeftBtn.set(leftX + 4.0f, lY, 26.0f, selectorH);
-	s_customWizRightBtn.set(leftX + leftW - 30.0f, lY, 26.0f, selectorH);
+	float selectorH = 34.0f;
+	s_customWizLeftBtn.set(leftX + 4.0f, lY, 28.0f, selectorH);
+	s_customWizRightBtn.set(leftX + leftW - 32.0f, lY, 28.0f, selectorH);
 
 	ofSetColor(40, 30, 25, 20);
 	ofDrawRectRounded(leftX + 4.0f, lY, leftW - 8.0f, selectorH, 4.0f);
 	drawPixelTextCentered(uiFont, "<", s_customWizLeftBtn.getCenter().x, s_customWizLeftBtn.getCenter().y, 1.1f, ink);
 	drawPixelTextCentered(uiFont, ">", s_customWizRightBtn.getCenter().x, s_customWizRightBtn.getCenter().y, 1.1f, ink);
-	drawPixelTextCentered(uiFont, s_wizardModels[s_customWizardModelIdx], leftX + leftW * 0.5f, lY + selectorH * 0.5f, kBookBodyScale, ink);
+	drawPixelTextCentered(uiFont, viewedSkin.name, leftX + leftW * 0.5f, lY + selectorH * 0.5f, kBookBodyScale, ink);
 	lY += selectorH + 16.0f;
 
-	std::string wizUnlock = (s_customWizardModelIdx == 0) ? "Status: Equipped" : (s_customWizardModelIdx == 1 ? "Unlocks at Level 10" : "Unlocks at Level 25");
-	drawPixelTextBaseline(uiFont, wizUnlock, leftX + 8.0f, lY, kBookBodyScale, (s_customWizardModelIdx == 0 || curLvl >= 10) ? ofColor(25, 120, 35) : ofColor(130, 50, 30));
+	bool unlocked = isPlayerSkinUnlocked(viewedSkin, curLvl);
+	bool equipped = (s_equippedPlayerSkin == viewedSkin.name);
 
-	// Right Page: Minion Models & Spell Effects
+	if (viewedSkin.requiredChallengeStage > 0) {
+		bool lvlOk = (curLvl >= viewedSkin.requiredPlayerLevel);
+		bool chalOk = (s_campaignCompletedChallenge.count(viewedSkin.requiredChallengeStage) > 0);
+		std::string req1 = "- Player Level " + std::to_string(viewedSkin.requiredPlayerLevel) + (lvlOk ? " [OK]" : " [LOCKED]");
+		std::string req2 = "- Stage " + std::to_string(viewedSkin.requiredChallengeStage) + " Challenge" + (chalOk ? " [OK]" : " [LOCKED]");
+		drawPixelTextBaseline(uiFont, req1, leftX + 6.0f, lY, 0.90f, lvlOk ? ofColor(25, 120, 35) : ofColor(130, 45, 25));
+		lY += 22.0f;
+		drawPixelTextBaseline(uiFont, req2, leftX + 6.0f, lY, 0.90f, chalOk ? ofColor(25, 120, 35) : ofColor(130, 45, 25));
+		lY += 28.0f;
+	} else {
+		drawPixelTextBaseline(uiFont, "Default Player Model (Always Unlocked)", leftX + 6.0f, lY, 0.90f, ofColor(25, 120, 35));
+		lY += 32.0f;
+	}
+
+	s_customEquipBtn.set(leftX + 4.0f, lY, leftW - 8.0f, 38.0f);
+	bool hovEq = unlocked && !equipped && s_customEquipBtn.inside(mx, my);
+	ofSetColor(!unlocked ? ofColor(90, 85, 80, 22) : (equipped ? ofColor(30, 120, 40, 45) : (hovEq ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 22))));
+	ofDrawRectRounded(s_customEquipBtn, 5.0f);
+	ofNoFill();
+	ofSetLineWidth(1.8f);
+	ofSetColor(unlocked ? ink : ofColor(130, 125, 120));
+	ofDrawRectRounded(s_customEquipBtn, 5.0f);
+	ofFill();
+	std::string eqLabel = equipped ? "Equipped" : (unlocked ? "Equip Model" : "Locked");
+	drawPixelTextCentered(uiFont, eqLabel, s_customEquipBtn.getCenter().x, s_customEquipBtn.getCenter().y, 1.05f, unlocked ? ink : ofColor(130, 125, 120));
+
+	// Right Page: Live 3D Model Preview (loaded on demand when browsed)
 	float rightX = pa.rightPage.x + 8.0f;
 	float rightW = pa.rightPage.width - 16.0f;
 	float rY = pa.rightPage.y + 24.0f;
 
-	drawBookSectionUnderline(uiFont, "MINION MODELS", rightX, rY, kBookSubheaderScale, kBookBodyScale, 140.0f, ink);
-	rY -= 12.0f;
-
-	s_customMinTypeLeftBtn.set(rightX + 4.0f, rY, 26.0f, selectorH);
-	s_customMinTypeRightBtn.set(rightX + rightW - 30.0f, rY, 26.0f, selectorH);
-	ofSetColor(40, 30, 25, 20);
-	ofDrawRectRounded(rightX + 4.0f, rY, rightW - 8.0f, selectorH, 4.0f);
-	drawPixelTextCentered(uiFont, "<", s_customMinTypeLeftBtn.getCenter().x, s_customMinTypeLeftBtn.getCenter().y, 1.1f, ink);
-	drawPixelTextCentered(uiFont, ">", s_customMinTypeRightBtn.getCenter().x, s_customMinTypeRightBtn.getCenter().y, 1.1f, ink);
-	drawPixelTextCentered(uiFont, s_minionTypes[s_customMinionTypeIdx], rightX + rightW * 0.5f, rY + selectorH * 0.5f, kBookBodyScale, ink);
-	rY += selectorH + 10.0f;
-
-	s_customMinSkinLeftBtn.set(rightX + 4.0f, rY, 26.0f, selectorH);
-	s_customMinSkinRightBtn.set(rightX + rightW - 30.0f, rY, 26.0f, selectorH);
-	ofSetColor(40, 30, 25, 20);
-	ofDrawRectRounded(rightX + 4.0f, rY, rightW - 8.0f, selectorH, 4.0f);
-	drawPixelTextCentered(uiFont, "<", s_customMinSkinLeftBtn.getCenter().x, s_customMinSkinLeftBtn.getCenter().y, 1.1f, ink);
-	drawPixelTextCentered(uiFont, ">", s_customMinSkinRightBtn.getCenter().x, s_customMinSkinRightBtn.getCenter().y, 1.1f, ink);
-	drawPixelTextCentered(uiFont, "Skin: " + s_minionSkins[s_customMinionSkinIdx], rightX + rightW * 0.5f, rY + selectorH * 0.5f, kBookBodyScale, ink);
-	rY += selectorH + 34.0f;
-
-	drawBookSectionUnderline(uiFont, "SPELL EFFECTS", rightX, rY, kBookSubheaderScale, kBookBodyScale, 130.0f, ink);
+	drawBookSectionUnderline(uiFont, "MODEL PREVIEW", rightX, rY, kBookSubheaderScale, kBookBodyScale, 145.0f, ink);
 	rY -= 8.0f;
-	drawPixelTextBaseline(uiFont, "Custom Spell VFX coming in next update.", rightX + 8.0f, rY + 12.0f, kBookBodyScale, ofColor(105, 100, 95));
+
+	float boxH = std::max(140.0f, pa.rightPage.getBottom() - rY - 50.0f);
+	ofRectangle previewBox(rightX + 8.0f, rY, rightW - 16.0f, boxH);
+	ofSetColor(26, 24, 22, 35);
+	ofDrawRectRounded(previewBox, 8.0f);
+	ofNoFill();
+	ofSetLineWidth(1.5f);
+	ofSetColor(ink, 140);
+	ofDrawRectRounded(previewBox, 8.0f);
+	ofFill();
+
+	ofxAssimpModelLoader * previewMdl = (viewedSkin.name == "Wizard")
+		? &playerModel
+		: getOrLoadCustomSkinModel(viewedSkin.name, this);
+
+	if (previewMdl && previewMdl->getMeshCount() > 0) {
+		ofEnableDepthTest();
+		glClear(GL_DEPTH_BUFFER_BIT);
+		ofDisableLighting();
+
+		float sfX = (float)ofGetViewportWidth() / (float)ofGetWidth();
+		float sfY = (float)ofGetViewportHeight() / (float)ofGetHeight();
+		if (!g_isFboPass) {
+			glEnable(GL_SCISSOR_TEST);
+			glScissor((int)(previewBox.x * sfX), (int)((ofGetHeight() - previewBox.getBottom()) * sfY), (int)(previewBox.width * sfX), (int)(previewBox.height * sfY));
+		}
+
+		const CachedModelRenderData & mc = getOrBuildModelRenderCache(previewMdl);
+		glm::vec3 ext = mc.hasVerts ? (mc.meshMax - mc.meshMin) : glm::vec3(1.0f);
+		float maxD = std::max(0.001f, std::max(ext.x, std::max(ext.y, ext.z)));
+		float uScale = (previewBox.height * 0.68f) / maxD;
+		glm::vec3 anchor = mc.hasVerts ? glm::vec3((mc.meshMin.x + mc.meshMax.x) * 0.5f, mc.meshMin.y, (mc.meshMin.z + mc.meshMax.z) * 0.5f) : glm::vec3(0.0f);
+
+		ofPushMatrix();
+		ofTranslate(previewBox.getCenter().x, previewBox.getBottom() - previewBox.height * 0.14f);
+		ofScale(uScale, uScale, uScale);
+		ofRotateXDeg(14.0f);
+		ofRotateYDeg(180.0f + ofGetElapsedTimef() * -32.0f);
+		ofRotateZDeg(180.0f);
+		ofTranslate(-anchor.x, -anchor.y, -anchor.z);
+
+		glDisable(GL_CULL_FACE);
+		glEnable(GL_NORMALIZE);
+		ofSetColor(unlocked ? ofColor::white : ofColor(130, 130, 140));
+		for (unsigned int mi = 0; mi < previewMdl->getMeshCount(); ++mi) {
+			ofPushMatrix();
+			ofMultMatrix(previewMdl->getMeshHelper(mi).matrix);
+			bool hasTex = previewMdl->getMeshHelper(mi).hasTexture();
+			if (hasTex) previewMdl->getMeshHelper(mi).getTextureRef().bind();
+			drawCachedModelMeshFaces(previewMdl, mi);
+			if (hasTex) previewMdl->getMeshHelper(mi).getTextureRef().unbind();
+			ofPopMatrix();
+		}
+		glDisable(GL_NORMALIZE);
+		ofPopMatrix();
+
+		if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
+		ofDisableDepthTest();
+		ofSetColor(255);
+	}
 
 	// Back Button
 	float backH = 34.0f;
@@ -17385,10 +17542,25 @@ void ofApp::setupGame() {
 	globalTurnCounter = 0;
 	turnStartFrame = (int)simulationFrame;
 
-	/// --- CAMPAIGN DECKS, HP, AND PRE-SPAWNS ---
+	// --- APPLY PLAYER CUSTOM SKINS & PRELOAD ON-DEMAND ---
+	for (int i = 0; i < 4; ++i)
+		g_playerCustomSkins[i] = "Wizard";
+	if (isMultiplayer) {
+		for (int i = 0; i < 4; ++i) {
+			g_playerCustomSkins[i] = g_lobbyPlayerSkins[i];
+		}
+		if (myLocalPlayerID >= 0 && myLocalPlayerID < 4) {
+			g_playerCustomSkins[myLocalPlayerID] = s_equippedPlayerSkin;
+		}
+	} else {
+		g_playerCustomSkins[0] = s_equippedPlayerSkin;
+	}
+
+	// --- CAMPAIGN DECKS, HP, AND PRE-SPAWNS ---
 	if (s_isCampaignMode && players.size() >= 2) {
 		const CampaignLevelDef * lv = getCampaignLevelDef(s_currentCampaignLevel);
 		if (lv) {
+			g_playerCustomSkins[1] = lv->bossModelName;
 			int pMaxHP = s_campaignChallengeActive ? lv->challenge.playerMaxHP : lv->playerMaxHP;
 			int bMaxHP = s_campaignChallengeActive ? lv->challenge.bossMaxHP : lv->bossMaxHP;
 			int bLuck = s_campaignChallengeActive ? lv->challenge.bossBaseLuck : lv->bossBaseLuck;
@@ -17505,6 +17677,12 @@ void ofApp::setupGame() {
 					}
 				}
 			}
+		}
+	}
+
+	for (int i = 0; i < 4; ++i) {
+		if (!g_playerCustomSkins[i].empty() && g_playerCustomSkins[i] != "Wizard") {
+			getOrLoadCustomSkinModel(g_playerCustomSkins[i], this);
 		}
 	}
 
@@ -20118,6 +20296,18 @@ void ofApp::drawGame() {
 			if (p.isFaerie) return &faerieModel;
 			if (p.isWallUnit) return &wallUnitModel;
 			if (p.isAssistant) return &assistantModel;
+			if (!p.isMinion && p.playerID >= 0 && p.playerID < 4) {
+				const std::string & skin = g_playerCustomSkins[p.playerID];
+				if (skin == "WallUnit") return &wallUnitModel;
+				if (skin == "Golem") return &golemModel;
+				if (skin == "Faerie") return &faerieModel;
+				if (skin == "Demon") return &demonModel;
+				if (!skin.empty() && skin != "Wizard") {
+					if (ofxAssimpModelLoader * customMdl = getOrLoadCustomSkinModel(skin, this)) {
+						return customMdl;
+					}
+				}
+			}
 			return &playerModel;
 		};
 
@@ -20221,6 +20411,22 @@ void ofApp::drawGame() {
 					currentModel = &wallUnitModel;
 				else if (player.isAssistant)
 					currentModel = &assistantModel;
+				else if (!player.isMinion && player.playerID >= 0 && player.playerID < 4) {
+					const std::string & skin = g_playerCustomSkins[player.playerID];
+					if (skin == "WallUnit")
+						currentModel = &wallUnitModel;
+					else if (skin == "Golem")
+						currentModel = &golemModel;
+					else if (skin == "Faerie")
+						currentModel = &faerieModel;
+					else if (skin == "Demon")
+						currentModel = &demonModel;
+					else if (!skin.empty() && skin != "Wizard") {
+						if (ofxAssimpModelLoader * customMdl = getOrLoadCustomSkinModel(skin, this)) {
+							currentModel = customMdl;
+						}
+					}
+				}
 
 				// Build model matrix perfectly synced with main pass
 				glm::mat4 modelMat(1.0f);
@@ -20754,10 +20960,10 @@ void ofApp::drawGame() {
 			glm::vec3 meshExt = hasVerts ? (meshMax - meshMin) : glm::vec3(1.0f);
 			float maxMeshDim = std::max(meshExt.x, std::max(meshExt.y, meshExt.z));
 
-			// Use Wizard (playerModel) as the single reference scale so Blender relative sizes are preserved
+			// Use Wizard (playerModel) as reference for built-in units; normalize custom skin .glbs individually
 			const float baseWizardSize = 7.5f;
 			float refDim = maxMeshDim;
-			if (playerModel.getMeshCount() > 0) {
+			if (!isCustomSkinModelPtr(currentModel) && playerModel.getMeshCount() > 0) {
 				const CachedModelRenderData & wizCache = getOrBuildModelRenderCache(&playerModel);
 				if (wizCache.hasVerts) {
 					glm::vec3 wizExt = wizCache.meshMax - wizCache.meshMin;
@@ -21871,6 +22077,22 @@ void ofApp::drawGame() {
 							currentModel = &wallUnitModel;
 						else if (p.isAssistant)
 							currentModel = &assistantModel;
+						else if (!p.isMinion && p.playerID >= 0 && p.playerID < 4) {
+							const std::string & skin = g_playerCustomSkins[p.playerID];
+							if (skin == "WallUnit")
+								currentModel = &wallUnitModel;
+							else if (skin == "Golem")
+								currentModel = &golemModel;
+							else if (skin == "Faerie")
+								currentModel = &faerieModel;
+							else if (skin == "Demon")
+								currentModel = &demonModel;
+							else if (!skin.empty() && skin != "Wizard") {
+								if (ofxAssimpModelLoader * customMdl = getOrLoadCustomSkinModel(skin, this)) {
+									currentModel = customMdl;
+								}
+							}
+						}
 
 						glm::vec3 startWorld = gridToWorld(entry.fromX, entry.fromY);
 						glm::mat4 modelMat(1.0f);
@@ -26292,6 +26514,13 @@ void ofApp::mousePressed(int x, int y, int button) {
 					return;
 				} else if (s_mainMenuCustomisationBtn.inside(x, y)) {
 					clickedUI = true;
+					s_customWizardModelIdx = 0;
+					for (size_t si = 0; si < s_playerSkinDefs.size(); ++si) {
+						if (s_playerSkinDefs[si].name == s_equippedPlayerSkin) {
+							s_customWizardModelIdx = (int)si;
+							break;
+						}
+					}
 					currentState = STATE_CUSTOMISATION;
 					return;
 				} else if (s_mainMenuReplaysBtn.inside(x, y)) {
@@ -26313,27 +26542,19 @@ void ofApp::mousePressed(int x, int y, int button) {
 					return;
 				}
 				if (s_customWizLeftBtn.inside(x, y)) {
-					s_customWizardModelIdx = (s_customWizardModelIdx - 1 + s_wizardModels.size()) % s_wizardModels.size();
+					s_customWizardModelIdx = (s_customWizardModelIdx - 1 + (int)s_playerSkinDefs.size()) % (int)s_playerSkinDefs.size();
 					return;
 				}
 				if (s_customWizRightBtn.inside(x, y)) {
-					s_customWizardModelIdx = (s_customWizardModelIdx + 1) % s_wizardModels.size();
+					s_customWizardModelIdx = (s_customWizardModelIdx + 1) % (int)s_playerSkinDefs.size();
 					return;
 				}
-				if (s_customMinTypeLeftBtn.inside(x, y)) {
-					s_customMinionTypeIdx = (s_customMinionTypeIdx - 1 + s_minionTypes.size()) % s_minionTypes.size();
-					return;
-				}
-				if (s_customMinTypeRightBtn.inside(x, y)) {
-					s_customMinionTypeIdx = (s_customMinionTypeIdx + 1) % s_minionTypes.size();
-					return;
-				}
-				if (s_customMinSkinLeftBtn.inside(x, y)) {
-					s_customMinionSkinIdx = (s_customMinionSkinIdx - 1 + s_minionSkins.size()) % s_minionSkins.size();
-					return;
-				}
-				if (s_customMinSkinRightBtn.inside(x, y)) {
-					s_customMinionSkinIdx = (s_customMinionSkinIdx + 1) % s_minionSkins.size();
+				if (s_customEquipBtn.inside(x, y)) {
+					const PlayerSkinDef & def = s_playerSkinDefs[std::clamp(s_customWizardModelIdx, 0, (int)s_playerSkinDefs.size() - 1)];
+					if (isPlayerSkinUnlocked(def, steamManager.getLocalLevel())) {
+						s_equippedPlayerSkin = def.name;
+						saveCampaignProgress();
+					}
 					return;
 				}
 			} else if (currentState == STATE_SAVE_BROWSER) {
@@ -49158,6 +49379,8 @@ void ofApp::cleanupGame() {
 	s_campaignRewardPicksLeft = 0;
 	s_campaignRewardOptions.clear();
 	s_campaignRewardSelectedIdx = -1;
+	for (int i = 0; i < 4; ++i)
+		g_playerCustomSkins[i] = "Wizard";
 	s_isCampaignMode = false;
 	s_campaignMatchResultProcessed = false;
 	s_campaignRewardDraftActive = false;
@@ -53265,7 +53488,7 @@ void ofApp::processNetworkPackets() {
 					isChatOpen = true;
 					isChatMinimized = false;
 
-					// Sync our Steam name with the host
+					// Sync our Steam name & chosen player skin with the host
 					std::string myName = steamManager.getLocalPlayerName();
 					if (myName.empty()) myName = "Player " + std::to_string(myLocalPlayerID + 1);
 					ChatMessagePacket syncPkt = {};
@@ -53275,6 +53498,14 @@ void ofApp::processNetworkPackets() {
 					strncpy(syncPkt.message, payload.c_str(), sizeof(syncPkt.message) - 1);
 					syncPkt.message[sizeof(syncPkt.message) - 1] = '\0';
 					steamManager.sendPacket(&syncPkt, sizeof(syncPkt));
+
+					ChatMessagePacket skinSyncPkt = {};
+					skinSyncPkt.type = PKT_CHAT_MESSAGE;
+					skinSyncPkt.playerID = myLocalPlayerID;
+					std::string skinPayload = "\aSYNC_SKIN:" + s_equippedPlayerSkin;
+					strncpy(skinSyncPkt.message, skinPayload.c_str(), sizeof(skinSyncPkt.message) - 1);
+					skinSyncPkt.message[sizeof(skinSyncPkt.message) - 1] = '\0';
+					steamManager.sendPacket(&skinSyncPkt, sizeof(skinSyncPkt));
 				}
 				continue;
 			}
@@ -53328,6 +53559,24 @@ void ofApp::processNetworkPackets() {
 							s_availableMaps.push_back(mapName);
 							s_onlineMapIndex = (int)s_availableMaps.size() - 1;
 						}
+					}
+					continue;
+				}
+
+				// Handle player skin synchronization
+				if (strncmp(pkt->message, "\aSYNC_SKIN:", 11) == 0) {
+					std::string newSkin = std::string(pkt->message + 11);
+					if (pkt->playerID < 4 && !newSkin.empty()) {
+						g_lobbyPlayerSkins[pkt->playerID] = newSkin;
+						if (steamManager.isHost()) broadcastLobbyState(steamManager);
+					}
+					continue;
+				}
+				if (strncmp(pkt->message, "\aLOBBY_SKINS:", 13) == 0) {
+					std::stringstream sss(std::string(pkt->message + 13));
+					std::string tok;
+					for (int si = 0; si < 4 && std::getline(sss, tok, ','); ++si) {
+						if (!tok.empty()) g_lobbyPlayerSkins[si] = tok;
 					}
 					continue;
 				}
