@@ -144,6 +144,8 @@ static ofImage s_mainMenuTitleImg;
 static bool s_mainMenuTitleImgLoaded = false;
 static float s_pileViewRowStep = 0.0f;
 static float s_pileViewMaxScroll = 0.0f;
+static int s_pileViewPlayerID = -1;
+static ofRectangle s_pileSourceRect;
 
 // 115x160 Card Backing Frame & Book UI Tracking
 static ofImage s_cardBackgroundImg;
@@ -5496,7 +5498,7 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 
 	// Compute a fast 64-bit content hash of cards.md, language files, and art directory
 	auto computeCardSourceHash = [&]() -> uint64_t {
-		const uint64_t FNV_OFFSET = 14695981039346656037ULL ^ 0x4E4F54455854ULL; // Invalidate stale text cache
+		const uint64_t FNV_OFFSET = 14695981039346656037ULL ^ 0x4E4F54455855ULL; // Invalidate stale text cache
 		const uint64_t FNV_PRIME = 1099511628211ULL;
 		uint64_t h = FNV_OFFSET;
 
@@ -5598,6 +5600,10 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 	fboSettings.textureTarget = GL_TEXTURE_2D;
 	fbo.allocate(fboSettings);
 	fboText.allocate(fboSettings);
+
+	ofDisableLighting();
+	ofDisableDepthTest();
+	ofEnableAlphaBlending();
 
 	fbo.begin();
 	ofClear(0, 0, 0, 0);
@@ -7373,7 +7379,10 @@ void ofApp::handleOwnerForfeit(int loserOwnerId, const std::string & reason) {
 	}
 
 	// Force the game out of draft/initiative states so gameplay can resume (or end)
-	if (currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL) {
+	if (currentState == STATE_PAUSED && (pausedFromState == STATE_DRAFTING || pausedFromState == STATE_INITIATIVE_ROLL)) {
+		pausedFromState = STATE_GAMEPLAY;
+		requestStartNewTurn();
+	} else if (currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL) {
 		currentState = STATE_GAMEPLAY;
 		requestStartNewTurn();
 	}
@@ -10050,26 +10059,22 @@ void ofApp::setup() {
 			s_vfxSoul.load("UI/VFX/soul.png");
 
 			// CRITICAL FIX: Pass 'localPos' so fragment shader can map effects to the card, not the atlas!
-			std::string defaultVert = R"(
-		#version 150
+			std::string defaultVert = R"(#version 150
 		uniform mat4 modelViewProjectionMatrix;
 		uniform mat4 textureMatrix;
 		in vec4 position;
 		in vec2 texcoord;
 		in vec4 color;
 		out vec2 texCoordVarying;
-		out vec4 globalColor;
 		out vec2 localPos;
 		void main() {
 			texCoordVarying = (textureMatrix * vec4(texcoord.x, texcoord.y, 0.0, 1.0)).xy;
-			globalColor = color;
 			localPos = position.xy; // Pass the drawing coordinates down
 			gl_Position = modelViewProjectionMatrix * position;
 		}
 		)";
 
-			std::string foilFrag = R"(
-		#version 150
+			std::string foilFrag = R"(#version 150
 		uniform sampler2D tex0;
 		uniform sampler2D depthMaskTex;
 		uniform vec2 uMouseOffset;
@@ -10189,8 +10194,7 @@ void ofApp::setup() {
 			s_foilShader.bindDefaults();
 			s_foilShader.linkProgram();
 
-			std::string burnFrag = R"(
-		#version 150
+			std::string burnFrag = R"(#version 150
 		uniform sampler2D tex0;
 		uniform float uProgress;
 		uniform vec4 globalColor;
@@ -10670,6 +10674,7 @@ void ofApp::setup() {
 		headlight.disable();
 		keyLight.enable();
 		rimLight.enable();
+		ofDisableLighting();
 
 		// 6. UI LIGHT (For FBOs)
 		uiLight.setup();
@@ -11139,7 +11144,13 @@ void ofApp::updateStateMachine() {
 					}
 					waitingForReconnect = false;
 					reconnectForfeitStartTime = -1.0f;
-					currentState = STATE_GAMEPLAY;
+					if (currentState == STATE_PAUSED) {
+						pausedFromState = STATE_GAMEPLAY;
+					} else if (currentState == STATE_SETTINGS) {
+						stateBeforeSettings = STATE_GAMEPLAY;
+					} else {
+						currentState = STATE_GAMEPLAY;
+					}
 					// Defer authoritative turn-start to the deterministic tick
 					requestStartNewTurn();
 				} else {
@@ -11997,13 +12008,16 @@ void ofApp::update() {
 		}
 	}
 
-	// Reset transient UI hover/pile state when changing major states
+	// Reset transient UI hover/pile state only when leaving an active match
 	if (currentState != prevState) {
-		if (!(currentState == STATE_DRAFTING && isInGameDraft)) {
+		bool isMatchState = (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL || currentState == STATE_PAUSED || (currentState == STATE_SETTINGS && (stateBeforeSettings == STATE_PAUSED || stateBeforeSettings == STATE_GAMEPLAY || stateBeforeSettings == STATE_DRAFTING || stateBeforeSettings == STATE_INITIATIVE_ROLL)));
+		if (!isMatchState) {
 			isHoveringPile = false;
 			isShowingPileView = false;
 			hoveredPilePlayerIndex = -1;
 			currentPileViewPlayerIndex = -1;
+			s_pileViewPlayerID = -1;
+			s_pileSourceRect.set(0, 0, 0, 0);
 			hoveredPileType = VIEW_NONE;
 			currentPileView = VIEW_NONE;
 			pileHoverStartTime = 0.0f;
@@ -12376,6 +12390,7 @@ void ofApp::draw() {
 	ofSetupScreen();
 
 	// CRITICAL FIX: Reset Global OpenGL State to prevent black screens on Linux GPUs!
+	ofDisableLighting();
 	ofDisableDepthTest();
 	ofSetColor(255, 255, 255, 255);
 	glBindTexture(GL_TEXTURE_2D, 0);
@@ -13931,6 +13946,20 @@ void ofApp::draw() {
 		}
 
 		// 3. Unified standard full-size pile view drawn above the vignette
+		if (isShowingPileView && s_pileViewPlayerID != -1) {
+			int resolvedIdx = findPlayerIndexByID(s_pileViewPlayerID);
+			if (resolvedIdx >= 0) {
+				currentPileViewPlayerIndex = resolvedIdx;
+				hoveredPilePlayerIndex = resolvedIdx;
+			} else {
+				isShowingPileView = false;
+				isHoveringPile = false;
+				currentPileViewPlayerIndex = -1;
+				hoveredPilePlayerIndex = -1;
+				s_pileViewPlayerID = -1;
+			}
+		}
+
 		if (currentState == STATE_SINGLEPLAYER_MENU && s_soloMode == 2 && s_campaignInspectingPile != 0) {
 			drawCampaignPileViewOverlay();
 		} else if (isShowingPileView && currentPileViewPlayerIndex != -1) {
@@ -18898,7 +18927,11 @@ void ofApp::prepareGameVisualState() {
 								generateDraftOptions(draft.classTier, forcedIndices.empty() ? nullptr : &forcedIndices);
 								draftPicksRemaining = 1;
 								selectedDraftIndices.clear();
-								currentState = STATE_DRAFTING;
+								if (currentState == STATE_PAUSED || (currentState == STATE_SETTINGS && stateBeforeSettings == STATE_PAUSED)) {
+									pausedFromState = STATE_DRAFTING;
+								} else {
+									currentState = STATE_DRAFTING;
+								}
 
 								int activeOwner = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
 									? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID)
@@ -21382,6 +21415,7 @@ void ofApp::drawGame() {
 			if (player.inGhostForm) {
 				if (shaderWasBound) pbrShader.end();
 
+				ofDisableLighting();
 				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 				ofSetColor(255, 255, 255, 160);
 
@@ -21397,6 +21431,7 @@ void ofApp::drawGame() {
 
 				safeDisableBlendMode();
 				ofSetColor(255);
+				ofEnableLighting();
 
 				if (shaderWasBound) pbrShader.begin();
 			} else {
@@ -25436,128 +25471,130 @@ void ofApp::mouseMoved(int x, int y) {
 		// (no-op placeholder for UI hit tests)
 	}
 
-	// 3. Check for "Draggable" things (Cards in hand)
-	auto getLocalHandPlayer = [&]() -> Player * {
-		if (players.empty() || currentPlayerIndex < 0 || currentPlayerIndex >= (int)players.size()) return nullptr;
-		return &players[currentPlayerIndex];
-	};
+	if (currentState != STATE_PAUSED && !(isShowingPileView && pileViewRect.inside(x, y))) {
+		// 3. Check for "Draggable" things (Cards in hand)
+		auto getLocalHandPlayer = [&]() -> Player * {
+			if (players.empty() || currentPlayerIndex < 0 || currentPlayerIndex >= (int)players.size()) return nullptr;
+			return &players[currentPlayerIndex];
+		};
 
-	Player * handPlayer = getLocalHandPlayer();
-	if (handPlayer) {
-		Player & p = *handPlayer;
+		Player * handPlayer = getLocalHandPlayer();
+		if (handPlayer) {
+			Player & p = *handPlayer;
 
-		// Use exact layout math to guarantee pixel-perfect hitboxes matching the draw scale
-		HandLayout handLayout = computeHandLayout(p.hand.size(), (float)ofGetWidth(), (float)ofGetHeight());
-		float handBaseCardWidth = handLayout.cardW;
-		float baseCardHeight = handLayout.cardH;
+			// Use exact layout math to guarantee pixel-perfect hitboxes matching the draw scale
+			HandLayout handLayout = computeHandLayout(p.hand.size(), (float)ofGetWidth(), (float)ofGetHeight());
+			float handBaseCardWidth = handLayout.cardW;
+			float baseCardHeight = handLayout.cardH;
 
-		int foundHandHover = -1;
-		int numCards = (int)p.hand.size();
+			int foundHandHover = -1;
+			int numCards = (int)p.hand.size();
 
-		// Forcefully block card hovers when menus are open so Accept/Choice buttons get priority
-		bool isMenuOpen = (cardInteractionState == CARD_INTERACTION_STATE_MENU || cardInteractionState == CARD_INTERACTION_STATE_STATUS || opponentInteraction.open);
-		if (cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_RENEWED_INSPIRATION) {
-			isMenuOpen = false; // Allow hovering over cards in hand to select them
-		}
-		if (!isMenuOpen) {
-			// A. PRIORITY CHECK: Always check the currently popped-up/top card FIRST
-			int topCardIndex = (draggedCardIndex != -1) ? draggedCardIndex : hoveredCardIndex;
-			if (topCardIndex >= 0 && topCardIndex < numCards) {
-				Card & topCard = p.hand[topCardIndex];
-				float w = handBaseCardWidth * std::max(0.9f, topCard.currentScale);
-				float h = baseCardHeight * std::max(0.9f, topCard.currentScale);
-				ofRectangle hitRect(topCard.currentPos.x - w * 0.5f, topCard.currentPos.y - h * 0.5f, w, h);
-
-				hitRect.height = std::max(hitRect.height, (float)ofGetHeight() - hitRect.y);
-
-				if (hitRect.inside((float)x, (float)y)) {
-					foundHandHover = topCardIndex;
-				}
+			// Forcefully block card hovers when menus are open so Accept/Choice buttons get priority
+			bool isMenuOpen = (cardInteractionState == CARD_INTERACTION_STATE_MENU || cardInteractionState == CARD_INTERACTION_STATE_STATUS || opponentInteraction.open);
+			if (cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_RENEWED_INSPIRATION) {
+				isMenuOpen = false; // Allow hovering over cards in hand to select them
 			}
+			if (!isMenuOpen) {
+				// A. PRIORITY CHECK: Always check the currently popped-up/top card FIRST
+				int topCardIndex = (draggedCardIndex != -1) ? draggedCardIndex : hoveredCardIndex;
+				if (topCardIndex >= 0 && topCardIndex < numCards) {
+					Card & topCard = p.hand[topCardIndex];
+					float w = handBaseCardWidth * std::max(0.9f, topCard.currentScale);
+					float h = baseCardHeight * std::max(0.9f, topCard.currentScale);
+					ofRectangle hitRect(topCard.currentPos.x - w * 0.5f, topCard.currentPos.y - h * 0.5f, w, h);
 
-			// B. If we didn't hit the top card, check the rest of the hand normally
-			if (foundHandHover == -1) {
-				float bestDist = 999999.0f;
-				for (int i = numCards - 1; i >= 0; i--) {
-					if (i == topCardIndex) continue;
-
-					Card & card = p.hand[i];
-					float w = handBaseCardWidth * std::max(0.9f, card.currentScale);
-					float h = baseCardHeight * std::max(0.9f, card.currentScale);
-					ofRectangle hitRect(card.currentPos.x - w * 0.5f, card.currentPos.y - h * 0.5f, w, h);
+					hitRect.height = std::max(hitRect.height, (float)ofGetHeight() - hitRect.y);
 
 					if (hitRect.inside((float)x, (float)y)) {
-						float distX = std::abs(card.currentPos.x - x);
-						if (distX < bestDist) {
-							bestDist = distX;
-							foundHandHover = i;
-						}
-					}
-				}
-			}
-		}
-
-		// FIX: Deleted the duplicate block of card hover checks here that bypassed the !isMenuOpen safeguard!
-
-		if (foundHandHover != -1 && newHoverType == HOVER_NONE) {
-			currentCursor = CURSOR_GRAB;
-			int controlledID = p.isMinion ? p.ownerID : p.playerID;
-			// In multiplayer, permit local hover on opponent's turn for viewing purposes
-			if ((isMultiplayer && controlledID == myLocalPlayerID) || !isMultiplayer || (isMultiplayer && !isMyTurn())) {
-				newHoverType = HOVER_HAND_CARD;
-				newHoverCardIndex = foundHandHover;
-			}
-		}
-	}
-
-	// 4. Check Board Interactions (Strict)
-	if (currentState == STATE_GAMEPLAY && currentCursor == CURSOR_DEFAULT) {
-		ofVec2f boardPos = mouseToBoard(x, y);
-		int gx = floor(boardPos.x);
-		int gy = floor(boardPos.y);
-
-		if (gx >= 0 && gx < BOARD_WIDTH && gy >= 0 && gy < BOARD_HEIGHT) {
-			bool isTargetingMode = (draggedCardIndex != -1)
-				|| (selectedCardIndex != -1)
-				|| (cardInteractionState == CARD_INTERACTION_STATE_TARGETING)
-				|| (cardInteractionState == CARD_INTERACTION_STATE_PLACING);
-			bool isMovingMode = (playerAction == PIECE_SELECTED);
-
-			if (!isTargetingMode && board[gx][gy].hasPlayer && newHoverType == HOVER_NONE) {
-				// FOG OF WAR CHECK: Do not allow hovering units through the fog
-				bool tileVisible = true;
-				if (g_modifierFogOfWar && !g_visibleTiles[gx][gy]) {
-					int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
-					if (localTeam != 255) {
-						tileVisible = false;
+						foundHandHover = topCardIndex;
 					}
 				}
 
-				if (tileVisible) {
-					for (int i = 0; i < (int)players.size(); ++i) {
-						if (players[i].x == gx && players[i].y == gy) {
-							newHoverType = HOVER_UNIT;
-							newHoverGridX = gx;
-							newHoverGridY = gy;
-							if (players[i].playerID == myLocalPlayerID) {
-								currentCursor = CURSOR_CLICK;
+				// B. If we didn't hit the top card, check the rest of the hand normally
+				if (foundHandHover == -1) {
+					float bestDist = 999999.0f;
+					for (int i = numCards - 1; i >= 0; i--) {
+						if (i == topCardIndex) continue;
+
+						Card & card = p.hand[i];
+						float w = handBaseCardWidth * std::max(0.9f, card.currentScale);
+						float h = baseCardHeight * std::max(0.9f, card.currentScale);
+						ofRectangle hitRect(card.currentPos.x - w * 0.5f, card.currentPos.y - h * 0.5f, w, h);
+
+						if (hitRect.inside((float)x, (float)y)) {
+							float distX = std::abs(card.currentPos.x - x);
+							if (distX < bestDist) {
+								bestDist = distX;
+								foundHandHover = i;
 							}
-							break;
 						}
 					}
 				}
 			}
-			if (isMovingMode && board[gx][gy].isHighlighted) {
-				currentCursor = CURSOR_CLICK;
-				goto cursor_check_done;
-			}
-			if (isTargetingMode && board[gx][gy].isTargetable) {
-				currentCursor = CURSOR_CLICK;
-				goto cursor_check_done;
+
+			// FIX: Deleted the duplicate block of card hover checks here that bypassed the !isMenuOpen safeguard!
+
+			if (foundHandHover != -1 && newHoverType == HOVER_NONE) {
+				currentCursor = CURSOR_GRAB;
+				int controlledID = p.isMinion ? p.ownerID : p.playerID;
+				// In multiplayer, permit local hover on opponent's turn for viewing purposes
+				if ((isMultiplayer && controlledID == myLocalPlayerID) || !isMultiplayer || (isMultiplayer && !isMyTurn())) {
+					newHoverType = HOVER_HAND_CARD;
+					newHoverCardIndex = foundHandHover;
+				}
 			}
 		}
+
+		// 4. Check Board Interactions (Strict)
+		if (currentState == STATE_GAMEPLAY && currentCursor == CURSOR_DEFAULT) {
+			ofVec2f boardPos = mouseToBoard(x, y);
+			int gx = floor(boardPos.x);
+			int gy = floor(boardPos.y);
+
+			if (gx >= 0 && gx < BOARD_WIDTH && gy >= 0 && gy < BOARD_HEIGHT) {
+				bool isTargetingMode = (draggedCardIndex != -1)
+					|| (selectedCardIndex != -1)
+					|| (cardInteractionState == CARD_INTERACTION_STATE_TARGETING)
+					|| (cardInteractionState == CARD_INTERACTION_STATE_PLACING);
+				bool isMovingMode = (playerAction == PIECE_SELECTED);
+
+				if (!isTargetingMode && board[gx][gy].hasPlayer && newHoverType == HOVER_NONE) {
+					// FOG OF WAR CHECK: Do not allow hovering units through the fog
+					bool tileVisible = true;
+					if (g_modifierFogOfWar && !g_visibleTiles[gx][gy]) {
+						int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+						if (localTeam != 255) {
+							tileVisible = false;
+						}
+					}
+
+					if (tileVisible) {
+						for (int i = 0; i < (int)players.size(); ++i) {
+							if (players[i].x == gx && players[i].y == gy) {
+								newHoverType = HOVER_UNIT;
+								newHoverGridX = gx;
+								newHoverGridY = gy;
+								if (players[i].playerID == myLocalPlayerID) {
+									currentCursor = CURSOR_CLICK;
+								}
+								break;
+							}
+						}
+					}
+				}
+				if (isMovingMode && board[gx][gy].isHighlighted) {
+					currentCursor = CURSOR_CLICK;
+					goto cursor_check_done;
+				}
+				if (isTargetingMode && board[gx][gy].isTargetable) {
+					currentCursor = CURSOR_CLICK;
+					goto cursor_check_done;
+				}
+			}
+		}
+	cursor_check_done:;
 	}
-cursor_check_done:;
 
 	// --- OVERRIDE FOR DRAGGING/AIMING/DRAFTING HOVERS ---
 	if (currentState == STATE_GAMEPLAY) {
@@ -25790,7 +25827,9 @@ cursor_check_done:;
 			}
 		}
 
-		if (newHoveredPileIndex != -1) {
+		if (isShowingPileView && pileViewRect.inside(x, y)) {
+			currentCursor = CURSOR_DEFAULT;
+		} else if (newHoveredPileIndex != -1) {
 			if (!isHoveringPile || newHoveredPileIndex != hoveredPilePlayerIndex || newHoveredPileType != hoveredPileType) {
 				isHoveringPile = true;
 				isShowingPileView = false;
@@ -25802,10 +25841,19 @@ cursor_check_done:;
 			currentCursor = CURSOR_CLICK;
 		} else {
 			isHoveringPile = false;
-			if (isShowingPileView && !pileViewRect.inside(x, y)) {
+			bool inCorridor = false;
+			if (isShowingPileView && s_pileSourceRect.width > 0.0f && pileViewRect.width > 0.0f) {
+				float minX = std::min(s_pileSourceRect.x, pileViewRect.x);
+				float maxX = std::max(s_pileSourceRect.getRight(), pileViewRect.getRight());
+				ofRectangle bridge(minX, s_pileSourceRect.y, maxX - minX, s_pileSourceRect.height);
+				inCorridor = bridge.inside(x, y) || s_pileSourceRect.inside(x, y);
+			}
+			if (isShowingPileView && !pileViewRect.inside(x, y) && !inCorridor) {
 				isShowingPileView = false;
 				currentPileView = VIEW_NONE;
 				currentPileViewPlayerIndex = -1;
+				s_pileViewPlayerID = -1;
+				s_pileSourceRect.set(0, 0, 0, 0);
 			}
 		}
 
@@ -26182,7 +26230,9 @@ cursor_check_done:;
 			}
 		}
 
-		if (newHoveredPileIndex != -1) {
+		if (isShowingPileView && pileViewRect.inside(x, y)) {
+			currentCursor = CURSOR_DEFAULT;
+		} else if (newHoveredPileIndex != -1) {
 			if (!isHoveringPile || newHoveredPileIndex != hoveredPilePlayerIndex || newHoveredPileType != hoveredPileType) {
 				isHoveringPile = true;
 				isShowingPileView = false;
@@ -26194,10 +26244,19 @@ cursor_check_done:;
 			currentCursor = CURSOR_CLICK;
 		} else {
 			isHoveringPile = false;
-			if (isShowingPileView && !pileViewRect.inside(x, y)) {
+			bool inCorridor = false;
+			if (isShowingPileView && s_pileSourceRect.width > 0.0f && pileViewRect.width > 0.0f) {
+				float minX = std::min(s_pileSourceRect.x, pileViewRect.x);
+				float maxX = std::max(s_pileSourceRect.getRight(), pileViewRect.getRight());
+				ofRectangle bridge(minX, s_pileSourceRect.y, maxX - minX, s_pileSourceRect.height);
+				inCorridor = bridge.inside(x, y) || s_pileSourceRect.inside(x, y);
+			}
+			if (isShowingPileView && !pileViewRect.inside(x, y) && !inCorridor) {
 				isShowingPileView = false;
 				currentPileView = VIEW_NONE;
 				currentPileViewPlayerIndex = -1;
+				s_pileViewPlayerID = -1;
+				s_pileSourceRect.set(0, 0, 0, 0);
 			}
 		}
 		break;
@@ -26664,6 +26723,19 @@ void ofApp::mousePressed(int x, int y, int button) {
 			}
 		}
 		// While paused, swallow all clicks so card menus, drafts, and board tiles never interfere
+		return;
+	}
+
+	// While Pile View is open, prevent clicks inside it from triggering modals, draft cards, or board tiles underneath
+	if (isShowingPileView && pileViewRect.inside(x, y)) {
+		if (button == OF_MOUSE_BUTTON_RIGHT) {
+			isShowingPileView = false;
+			isHoveringPile = false;
+			currentPileView = VIEW_NONE;
+			currentPileViewPlayerIndex = -1;
+			s_pileViewPlayerID = -1;
+			s_pileSourceRect.set(0, 0, 0, 0);
+		}
 		return;
 	}
 
@@ -49576,6 +49648,10 @@ void ofApp::cleanupGame() {
 	// Reset all draft state completely
 	s_draftCardsHidden = false;
 	s_draftHideButtonRect.set(0, 0, 0, 0);
+	isHoveringPile = false;
+	isShowingPileView = false;
+	s_pileViewPlayerID = -1;
+	s_pileSourceRect.set(0, 0, 0, 0);
 	draftOptions.clear();
 	draftOptionUI.clear();
 	selectedDraftIndices.clear();
@@ -52774,7 +52850,7 @@ void ofApp::drawDraftScreen() {
 				}
 			}
 
-			bool isLocallyHovered = (!draftAcceptApplied && (i >= draftOptionUI.size() || !draftOptionUI[i].hidden) && cardRect.inside(mx, my));
+			bool isLocallyHovered = (currentState != STATE_PAUSED && !(isShowingPileView && pileViewRect.inside(mx, my)) && !draftAcceptApplied && (i >= draftOptionUI.size() || !draftOptionUI[i].hidden) && cardRect.inside(mx, my));
 
 			int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 			int drafterOwner = (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size())
@@ -53195,6 +53271,23 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 		}
 	}
 	float startY = std::round(((float)ofGetHeight() - panelHeight) * 0.5f);
+
+	s_pileViewPlayerID = viewPlayer.playerID;
+	s_pileSourceRect.set(0, 0, 0, 0);
+	if (viewPlayer.isMinion) {
+		for (const auto & mui : activeMinionUIs) {
+			if (mui.playerIndex == viewPlayerIndex) {
+				s_pileSourceRect = (viewMode == VIEW_DECK) ? mui.deckRect : mui.discardRect;
+				break;
+			}
+		}
+	} else {
+		bool viewingLocal = (viewPlayer.playerID == myLocalPlayerID);
+		if (viewMode == VIEW_DECK)
+			s_pileSourceRect = viewingLocal ? p0_deckRect : p1_deckRect;
+		else
+			s_pileSourceRect = viewingLocal ? p0_discardRect : p1_discardRect;
+	}
 
 	pileViewRect.set(startX, startY, totalContentWidth + (2.0f * panelPadding), panelHeight);
 	float cardStartY = startY + headerH;
@@ -54097,7 +54190,13 @@ void ofApp::processNetworkPackets() {
 						}
 						waitingForReconnect = false;
 						reconnectForfeitStartTime = -1.0f;
-						currentState = STATE_GAMEPLAY;
+						if (currentState == STATE_PAUSED) {
+							pausedFromState = STATE_GAMEPLAY;
+						} else if (currentState == STATE_SETTINGS) {
+							stateBeforeSettings = STATE_GAMEPLAY;
+						} else {
+							currentState = STATE_GAMEPLAY;
+						}
 					}
 					waitingForSnapshotStartTime = 0.0f;
 					incomingSnapshotBuffer.clear();

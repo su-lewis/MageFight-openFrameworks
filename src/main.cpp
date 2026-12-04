@@ -26,8 +26,9 @@ int main(int argc, char * argv[]) {
 		return 0;
 	}
 
-	// 2. Window Initialization (uses standard compatibility profile for legacy GL + GLSL #version 150)
+	// 2. Window Initialization (OpenGL 3.2+ Programmable Renderer for GLSL #version 150 shaders)
 	ofGLFWWindowSettings settings;
+	settings.setGLVersion(3, 2);
 	settings.setSize(1280, 720);
 	settings.windowMode = OF_WINDOW;
 	settings.title = "Mage Fight";
