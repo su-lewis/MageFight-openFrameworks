@@ -1830,20 +1830,22 @@ static std::vector<ofRectangle> s_soloLobbyPlayerRows;
 // --- CAMPAIGN SYSTEM ---
 struct CampaignPreSpawn {
 	int summonKind = 0; // 1=Kobold, 2=Wolf, 3=Hellhound, 6=Assistant, 7=Faerie, 8=Golem, 9=Skeleton, 10=WallUnit, 11=MagicWallUnit, -1=StaticWall
-	int x = 0;
-	int y = 0;
+	int x = -1; // -1 = auto-place on nearest open tile to boss
+	int y = -1;
 	bool isBossTeam = true;
 	int hpOverride = 0;
+	int variant = 0; // For Golem (kind 8): 0=Base, 1=Rock, 2=Fire, 3=Electric
 };
 
 struct CampaignChallengeConfig {
 	std::string description;
 	std::string mapName; // Optional alternate map; empty = use normal map
 	int playerMaxHP = 15;
-	int bossMaxHP = 20;
+	int bossMaxHP = 15;
 	int bossBaseLuck = 0;
 	int bossTurn1APBonus = 0;
 	bool fogOfWar = false;
+	bool bossStartsGhostForm = false;
 	bool experimentalBalancing = false;
 	std::vector<int> bossDeckIDs; // Optional override; empty = use normal bossDeckIDs
 	std::vector<CampaignPreSpawn> preSpawns;
@@ -1978,14 +1980,15 @@ static void loadCampaignProgress() {
 static void ensureDefaultCampaignJson(const std::string & fullPath) {
 	if (ofFile(fullPath).exists()) return;
 
+	// PreSpawn tuple: { summonKind, x (-1=auto near boss), y, isBossTeam, hpOverride, variant }
 	auto makeLevelJson = [](int num, int act, const std::string & title, const std::string & boss,
 							 const std::string & quest, const std::string & mapName, int sigC3,
 							 int pHp, int bHp, int bLuck, int bTurn1Ap, bool fow,
 							 const std::vector<int> & bossDeck,
 							 const std::string & chalDesc, int chalBossHp, int chalBossLuck,
-							 int chalTurn1Ap, bool chalFow,
+							 int chalTurn1Ap, bool chalFow, bool chalGhostForm,
 							 const std::vector<int> & chalDeck,
-							 const std::vector<std::array<int, 5>> & chalSpawns) {
+							 const std::vector<std::array<int, 6>> & chalSpawns) {
 		ofJson lv;
 		lv["level"] = num;
 		lv["act"] = act;
@@ -2010,6 +2013,7 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		ch["bossBaseLuck"] = chalBossLuck;
 		ch["bossTurn1APBonus"] = chalTurn1Ap;
 		ch["fogOfWar"] = chalFow;
+		ch["bossStartsGhostForm"] = chalGhostForm;
 		ch["experimentalBalancing"] = false;
 		ch["bossDeckIDs"] = chalDeck;
 		ofJson spArr = ofJson::array();
@@ -2020,6 +2024,7 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 			s["y"] = sp[2];
 			s["isBossTeam"] = (sp[3] != 0);
 			s["hpOverride"] = sp[4];
+			s["variant"] = sp[5];
 			spArr.push_back(s);
 		}
 		ch["preSpawns"] = spArr;
@@ -2034,109 +2039,109 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 	levels.push_back(makeLevelJson(1, 1, "Training Grounds", "Kickmaster Frank",
 		"Learn movement, melee combat, AP management. Collect keys to gain cards.",
 		"Campaign_01", 33, 15, 15, 0, 0, false,
-		{ 1, 1, 2, 2, 3, 3, 4, 7, 28, 45, 65, 33 },
+		{ 1, 1, 2, 2, 3, 3, 4, 7, 28, 40, 45, 65, 33 },
 		"Kickmaster Frank starts with +2 Luck.",
-		20, 1, 2, false, { 1, 2, 3, 4, 28, 45, 45, 65, 33, 33 }, {}));
+		15, 2, 0, false, false, {}, {}));
 
 	levels.push_back(makeLevelJson(2, 1, "Grime Grove", "Moldmeist",
 		"Learn wall placement, chaining, pushing and pulling to control choke points.",
 		"Campaign_02", 60, 15, 15, 0, 0, false,
-		{ 25, 25, 47, 47, 50, 13, 57, 39, 54, 60 },
+		{ 25, 25, 47, 47, 50, 13, 57, 39, 54, 59, 60 },
 		"Moldmeist starts with his brother Wall Unit on the board.",
-		20, 0, 0, false, { 25, 47, 47, 50, 13, 57, 57, 39, 60, 60 }, { { 10, 11, 1, 1, 5 }, { 10, 12, 1, 1, 5 } }));
+		15, 0, 0, false, false, {}, { { 10, -1, -1, 1, 5, 0 } }));
 
 	levels.push_back(makeLevelJson(3, 1, "The Iron Lung", "Warden Ironsides",
 		"Break high Defences with its Piercing weakness while avoiding Tortoise Shell Spikes.",
 		"Campaign_03", 46, 15, 15, 0, 0, false,
 		{ 3, 3, 5, 5, 14, 21, 59, 43, 39, 66, 46 },
 		"Warden Ironsides starts with Blocking Boon in their deck.",
-		22, 0, 2, false, { 3, 5, 5, 14, 21, 43, 39, 66, 46, 46 }, {}));
+		15, 0, 0, false, false, { 3, 3, 5, 5, 14, 21, 59, 43, 39, 66, 29, 46 }, {}));
 
 	levels.push_back(makeLevelJson(4, 1, "Spectre Alley", "Shadowwalker",
 		"Counter Ghost wall-phasing with Holy damage and watch out for deck disruption.",
 		"Campaign_04", 56, 15, 15, 0, 0, false,
-		{ 15, 65, 8, 8, 48, 48, 27, 26, 14, 56 },
+		{ 15, 65, 8, 8, 48, 48, 27, 26, 14, 69, 56 },
 		"Fog of War is enabled!",
-		18, 0, 2, true, { 15, 65, 8, 48, 27, 26, 56, 56 }, {}));
+		15, 0, 0, true, false, {}, {}));
 
 	levels.push_back(makeLevelJson(5, 1, "Act I Boss: The Transhumanist", "Canon Phoenix",
 		"ACT I BOSS: Deal damage before Canon Phoenix scales past 30 Max HP with Constitution Boon!",
 		"Campaign_05", 63, 15, 15, 0, 0, false,
 		{ 43, 43, 58, 58, 29, 42, 21, 68, 66, 64, 63 },
 		"Canon Phoenix starts with +10 max Health.",
-		15, 1, 1, false, { 43, 58, 58, 29, 42, 21, 68, 66, 64, 63, 63 }, { { 6, 11, 0, 1, 1 } }));
+		25, 0, 0, false, false, {}, {}));
 
 	// Act II: The Arcane Crucible (6..10)
 	levels.push_back(makeLevelJson(6, 2, "The Hunting Grounds", "Packmaster Wulfric",
 		"Use radius attacks to clear the packs from replicating.",
 		"Campaign_06", 61, 15, 16, 0, 0, false,
-		{ 49, 49, 30, 30, 65, 7, 6, 62, 67, 61 },
+		{ 49, 49, 30, 30, 65, 7, 6, 62, 67, 59, 61 },
 		"Packmaster Wulfric starts with 2 Wolves and 4 Kobolds on the board.",
-		20, 0, 0, false, { 49, 49, 30, 65, 7, 6, 61, 61 }, { { 1, 11, 0, 1, 1 }, { 1, 12, 1, 1, 1 } }));
+		16, 0, 0, false, false, {}, { { 2, -1, -1, 1, 4, 0 }, { 2, -1, -1, 1, 4, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 } }));
 
 	levels.push_back(makeLevelJson(7, 2, "Undercroft", "Runewright Vance",
 		"Don't let Runewright Vance play his powerful elemental cards and adapt his Golem.",
 		"Campaign_07", 23, 15, 18, 0, 0, false,
-		{ 13, 13, 12, 20, 25, 47, 18, 4, 23 },
+		{ 13, 13, 12, 20, 25, 47, 18, 4, 21, 23 },
 		"Runewright Vance starts with an electric and fire Golem on the board.",
-		22, 0, 0, false, { 13, 12, 20, 25, 47, 18, 23, 23 }, { { 8, 11, 1, 1, 10 } }));
+		18, 0, 0, false, false, {}, { { 8, -1, -1, 1, 4, 3 }, { 8, -1, -1, 1, 6, 2 } }));
 
 	levels.push_back(makeLevelJson(8, 2, "Whisper Crypt", "Galvanist Rowan",
 		"Watch his powerful AP gaining electric cards.",
 		"Campaign_08", 24, 15, 18, 0, 0, false,
-		{ 12, 12, 41, 41, 19, 11, 17, 52, 54, 24 },
-		"Galavanist Rowan starts with 3 Magic Wall Units.",
-		22, 1, 1, false, { 12, 41, 41, 19, 11, 17, 52, 24, 24 }, { { 11, 11, 1, 1, 7 } }));
+		{ 12, 12, 41, 41, 19, 11, 17, 52, 54, 14, 24 },
+		"Galvanist Rowan starts with 3 Magic Wall Units.",
+		18, 0, 0, false, false, {}, { { 11, -1, -1, 1, 7, 0 }, { 11, -1, -1, 1, 7, 0 }, { 11, -1, -1, 1, 7, 0 } }));
 
 	levels.push_back(makeLevelJson(9, 2, "Volcanic Pit", "Warlock Oswin",
 		"Survive Hasten + Sprint burst turns, cleanse Burning with Dispel, and punish Hellhound's Holy weakness.",
 		"Campaign_09", 36, 15, 18, 0, 0, false,
-		{ 20, 20, 11, 11, 35, 16, 65, 26, 51, 36 },
+		{ 20, 20, 11, 11, 35, 16, 65, 26, 51, 43, 36 },
 		"Warlock Oswin starts with a Hellhound on board.",
-		22, 0, 1, false, { 20, 11, 11, 35, 16, 65, 26, 36, 36 }, { { 3, 11, 1, 1, 8 } }));
+		18, 0, 0, false, false, {}, { { 3, -1, -1, 1, 7, 0 } }));
 
 	levels.push_back(makeLevelJson(10, 2, "Act II Boss: The Geomancer", "Sorcerer Terra",
 		"ACT II BOSS: Magic Bolt targets through walls and Earthquake damages everyone!",
 		"Campaign_10", 34, 15, 20, 0, 0, false,
-		{ 55, 55, 13, 50, 60, 54, 10, 21, 34 },
+		{ 55, 55, 13, 50, 54, 10, 21, 21, 47, 57, 34 },
 		"Terra starts with 3 Assistants on the board.",
-		25, 1, 2, false, { 55, 55, 13, 50, 60, 54, 10, 34, 34 }, {}));
+		20, 0, 0, false, false, {}, { { 6, -1, -1, 1, 1, 0 }, { 6, -1, -1, 1, 1, 0 }, { 6, -1, -1, 1, 1, 0 } }));
 
 	// Act III: The Archmage Gauntlet (11..15)
 	levels.push_back(makeLevelJson(11, 3, "Lich Lord's Crypt", "Thane Godric",
 		"Clear Skeleton waves with radius attacks and Holy spells before Dark Shield generates massive AP.",
 		"Campaign_11", 31, 15, 20, 0, 0, false,
-		{ 22, 22, 44, 48, 26, 26, 67, 68, 31 },
+		{ 22, 22, 44, 44, 48, 26, 26, 67, 68, 35, 58, 31 },
 		"Thane Godric starts with 5 Skeletons on the board.",
-		24, 0, 0, false, { 22, 22, 44, 48, 26, 67, 31, 31 }, { { 9, 11, 0, 1, 5 }, { 9, 12, 1, 1, 5 } }));
+		20, 0, 0, false, false, {}, { { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 } }));
 
 	levels.push_back(makeLevelJson(12, 3, "Pendulum", "Wells, Chronos-Wright",
 		"Stop Wells, Chronos-Wright from using their powerful time manipulation spell.",
 		"Campaign_12", 32, 15, 20, 0, 1, false,
-		{ 16, 16, 15, 17, 52, 51, 64, 42, 32 },
+		{ 16, 16, 15, 17, 17, 52, 51, 64, 42, 21, 5, 32 },
 		"Wells, Chronos-Wright starts with 3x Hasten in his deck.",
-		24, 1, 3, false, { 16, 15, 17, 52, 51, 64, 32, 32 }, {}));
+		20, 0, 1, false, false, { 16, 16, 16, 15, 17, 17, 52, 51, 64, 42, 21, 5, 32 }, {}));
 
 	levels.push_back(makeLevelJson(13, 3, "Vault of Unspoken Names", "Lady Evelynn, Seer",
 		"Keep up your defences and protect your deck from being stolen.",
 		"Campaign_13", 53, 15, 20, 0, 0, false,
-		{ 9, 9, 8, 34, 19, 18, 5, 53 },
+		{ 9, 9, 8, 8, 10, 19, 19, 18, 5, 5, 59, 53 },
 		"Fog of War is enabled! Lady Evelynn starts with 3 Sprints in her deck.",
-		24, 0, 2, true, { 9, 9, 8, 34, 19, 18, 53, 53 }, {}));
+		20, 0, 0, true, false, { 9, 9, 8, 8, 10, 19, 19, 18, 5, 59, 65, 65, 65, 53 }, {}));
 
 	levels.push_back(makeLevelJson(14, 3, "Pillars of Tartarus", "Malakor, Void-summoner",
 		"Eliminate his Faerie first to prevent resurrection, then burst Malakor or slay his Demon for a Class 3!",
 		"Campaign_14", 38, 15, 22, 0, 0, false,
-		{ 38, 22, 8, 19, 26, 70, 58, 36 },
+		{ 22, 22, 8, 19, 26, 26, 70, 70, 58, 66, 69, 38 },
 		"Malakor starts with 2 Faeries on the board and a Kobold King.",
-		26, 0, 2, false, { 38, 38, 22, 8, 19, 26, 58 }, { { 7, 11, 0, 1, 5 } }));
+		22, 0, 0, false, false, {}, { { 7, -1, -1, 1, 5, 0 }, { 7, -1, -1, 1, 5, 0 }, { 5, -1, -1, 1, 2, 0 } }));
 
 	levels.push_back(makeLevelJson(15, 3, "Final Boss: The Final Culler", "Uther, The Bone-Harvester",
 		"FINAL EXAM: Remove his Assistant and pressure early before Luck + Death (1d20) executes you!",
 		"Campaign_15", 37, 15, 25, 1, 1, false,
-		{ 37, 37, 62, 64, 26, 14, 34, 32, 66, 56 },
+		{ 62, 62, 64, 64, 26, 26, 14, 66, 67, 69, 6, 37 },
 		"Fog of War is enabled! Uther, The Bone-Harvester starts with 30 Max HP, +2 Luck, and in Ghost form.",
-		30, 2, 2, true, { 37, 37, 64, 64, 26, 14, 34, 32, 66, 56 }, { { 6, 11, 0, 1, 1 } }));
+		30, 2, 1, true, true, {}, {}));
 
 	root["levels"] = levels;
 	std::filesystem::create_directories(std::filesystem::path(fullPath).parent_path());
@@ -2156,10 +2161,11 @@ static void loadCampaignData() {
 		for (const auto & item : arr) {
 			CampaignPreSpawn sp;
 			sp.summonKind = item.value("summonKind", 0);
-			sp.x = item.value("x", 0);
-			sp.y = item.value("y", 0);
+			sp.x = item.value("x", -1);
+			sp.y = item.value("y", -1);
 			sp.isBossTeam = item.value("isBossTeam", true);
 			sp.hpOverride = item.value("hpOverride", 0);
+			sp.variant = item.value("variant", 0);
 			out.push_back(sp);
 		}
 		return out;
@@ -2193,10 +2199,11 @@ static void loadCampaignData() {
 				lv.challenge.description = ch.value("description", "Tougher boss rules.");
 				lv.challenge.mapName = ch.value("mapName", "");
 				lv.challenge.playerMaxHP = ch.value("playerMaxHP", lv.playerMaxHP);
-				lv.challenge.bossMaxHP = ch.value("bossMaxHP", lv.bossMaxHP + 5);
+				lv.challenge.bossMaxHP = ch.value("bossMaxHP", lv.bossMaxHP);
 				lv.challenge.bossBaseLuck = ch.value("bossBaseLuck", lv.bossBaseLuck);
 				lv.challenge.bossTurn1APBonus = ch.value("bossTurn1APBonus", lv.bossTurn1APBonus);
 				lv.challenge.fogOfWar = ch.value("fogOfWar", lv.fogOfWar);
+				lv.challenge.bossStartsGhostForm = ch.value("bossStartsGhostForm", false);
 				lv.challenge.experimentalBalancing = ch.value("experimentalBalancing", false);
 				if (ch.contains("bossDeckIDs") && ch["bossDeckIDs"].is_array()) {
 					for (const auto & id : ch["bossDeckIDs"])
@@ -17414,16 +17421,86 @@ void ofApp::setupGame() {
 			shuffleGameVector(players[1].deck, 1);
 			player1SteamName = lv->bossName;
 
+			// Challenge: Boss starts in Ghost Form (Stage 15: Uther)
+			if (s_campaignChallengeActive && lv->challenge.bossStartsGhostForm) {
+				players[1].inGhostForm = true;
+				players[1].ghostDamageTaken = 0;
+				players[1].hasRegeneration = true;
+				if (const Card * gc = findCardByName("Form of Ghost")) {
+					players[1].ghostFormCard = *gc;
+				}
+			}
+
+			// Helper: finds nearest open non-wall, non-void, unoccupied tile around an anchor
+			auto findNearestOpenSpawnTile = [&](int anchorX, int anchorY) -> glm::ivec2 {
+				bool vis[BOARD_WIDTH][BOARD_HEIGHT] = {};
+				std::queue<glm::ivec2> q;
+				q.push({ anchorX, anchorY });
+				vis[anchorX][anchorY] = true;
+				const int dx[4] = { -1, 1, 0, 0 };
+				const int dy[4] = { 0, 0, 1, -1 };
+				while (!q.empty()) {
+					glm::ivec2 cur = q.front();
+					q.pop();
+					if (!g_voidTiles[cur.x][cur.y] && !board[cur.x][cur.y].hasWall && !board[cur.x][cur.y].hasPlayer) {
+						return cur;
+					}
+					for (int d = 0; d < 4; ++d) {
+						int nx = cur.x + dx[d], ny = cur.y + dy[d];
+						if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !vis[nx][ny]) {
+							vis[nx][ny] = true;
+							q.push({ nx, ny });
+						}
+					}
+				}
+				return { -1, -1 };
+			};
+
 			for (const auto & sp : preSpawns) {
-				if (sp.x < 0 || sp.x >= BOARD_WIDTH || sp.y < 0 || sp.y >= BOARD_HEIGHT) continue;
+				int sx = sp.x;
+				int sy = sp.y;
+				if (sx < 0 || sx >= BOARD_WIDTH || sy < 0 || sy >= BOARD_HEIGHT
+					|| g_voidTiles[sx][sy] || board[sx][sy].hasWall || (sp.summonKind > 0 && board[sx][sy].hasPlayer)) {
+					int anchorIdx = sp.isBossTeam ? 1 : 0;
+					glm::ivec2 openPos = findNearestOpenSpawnTile(players[anchorIdx].x, players[anchorIdx].y);
+					sx = openPos.x;
+					sy = openPos.y;
+				}
+				if (sx < 0 || sy < 0) continue;
+
 				if (sp.summonKind == -1) {
-					board[sp.x][sp.y].hasWall = true;
+					board[sx][sy].hasWall = true;
 					buildLevelMesh();
-				} else if (sp.summonKind > 0 && !board[sp.x][sp.y].hasWall && !board[sp.x][sp.y].hasPlayer) {
+				} else if (sp.summonKind > 0) {
 					int ownID = sp.isBossTeam ? 1 : 0;
-					Player * spawned = spawnMinionDeterministically(sp.summonKind, sp.x, sp.y, ownID, sp.hpOverride, 0, ownID);
+					Player * spawned = spawnMinionDeterministically(sp.summonKind, sx, sy, ownID, sp.hpOverride, 0, ownID);
 					if (spawned) {
 						spawned->summonedOnTurnCycle = -1; // Ready to act immediately
+						// Apply Fire/Electric Golem variant decks & textures (Stage 7)
+						if (sp.summonKind == 8 && sp.variant > 0) {
+							std::vector<CardType> deckAdds;
+							if (sp.variant == 3) {
+								spawned->minionTexture = &golemTexElectric;
+								deckAdds = { CARD_SHOCK, CARD_SHOCK, CARD_SHOCK, CARD_HAND_BLOCK, CARD_HAND_BLOCK };
+							} else if (sp.variant == 2) {
+								spawned->minionTexture = &golemTexFire;
+								deckAdds = { CARD_FIREBALL, CARD_FLAME_HIT, CARD_FLAME_HIT, CARD_HAND_BLOCK, CARD_HAND_BLOCK };
+							} else if (sp.variant == 1) {
+								spawned->minionTexture = &golemTexRock;
+								deckAdds = { CARD_ROCK_CRUSH, CARD_ROCK_CRUSH, CARD_BASH, CARD_BASH, CARD_BASH, CARD_HAND_BLOCK, CARD_HAND_BLOCK };
+							}
+							if (!deckAdds.empty()) {
+								spawned->deck.clear();
+								for (CardType ct : deckAdds) {
+									for (const auto & c : allCards) {
+										if (c.type == ct) {
+											spawned->deck.push_back(c);
+											break;
+										}
+									}
+								}
+							}
+						}
 						if (!spawned->deck.empty()) deterministic_shuffle_gameplay(spawned->deck);
 					}
 				}
