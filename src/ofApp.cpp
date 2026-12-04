@@ -9869,7 +9869,10 @@ void ofApp::setup() {
 		// Verify license if connected
 		if (std::getenv("MAGEFIGHT_HEADLESS") == nullptr && SteamApps() && !SteamAPI_ISteamApps_BIsSubscribed((intptr_t)SteamApps())) {
 			ofLogError("SteamDRM") << "Active Steam account does not own App ID " << k_uSteamAppId;
-			std::exit(0);
+#ifdef _WIN32
+			MessageBoxA(nullptr, "Active Steam account does not own App ID 4329880.", "MageFight - Steam License Check", MB_OK | MB_ICONERROR);
+#endif
+			std::exit(1);
 			return;
 		}
 	} else {
@@ -10232,7 +10235,9 @@ void ofApp::setup() {
 		GLFWmonitor * primary = glfwGetPrimaryMonitor();
 		if (primary) {
 			const GLFWvidmode * mode = glfwGetVideoMode(primary);
-			monitorRefreshRate = mode->refreshRate;
+			if (mode && mode->refreshRate > 0) {
+				monitorRefreshRate = mode->refreshRate;
+			}
 		}
 		float fpsDefault = (float)monitorRefreshRate;
 		if (fpsDefault >= 300.0f) {
@@ -17046,7 +17051,7 @@ void ofApp::applySettings() {
 		return;
 	}
 
-	GLFWwindow * win = (GLFWwindow *)ofGetWindowPtr()->getWindowContext();
+	GLFWwindow * win = ofGetWindowPtr() ? (GLFWwindow *)ofGetWindowPtr()->getWindowContext() : nullptr;
 	GLFWmonitor * primary = glfwGetPrimaryMonitor();
 
 	int monitorX = 0, monitorY = 0;

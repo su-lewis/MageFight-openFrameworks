@@ -101,15 +101,23 @@ SteamManager::~SteamManager() {
 }
 
 void SteamManager::setup() {
+#ifdef _WIN32
+	char existingAppId[32] = { 0 };
+	if (GetEnvironmentVariableA("SteamAppId", existingAppId, sizeof(existingAppId)) == 0) {
+		std::ofstream appidFile("steam_appid.txt");
+		if (appidFile.is_open()) {
+			appidFile << "4329880";
+			appidFile.close();
+		}
+		SetEnvironmentVariableA("SteamAppId", "4329880");
+		SetEnvironmentVariableA("SteamGameId", "4329880");
+	}
+#else
 	std::ofstream appidFile("steam_appid.txt");
 	if (appidFile.is_open()) {
 		appidFile << "4329880";
 		appidFile.close();
 	}
-
-#ifdef _WIN32
-	SetEnvironmentVariableA("SteamAppId", "4329880");
-	SetEnvironmentVariableA("SteamGameId", "4329880");
 #endif
 
 	if (SteamAPI_Init()) {
