@@ -2287,9 +2287,15 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		30, 2, 1, true, true, {}, {}));
 
 	root["levels"] = levels;
-	std::filesystem::create_directories(std::filesystem::path(fullPath).parent_path());
-	ofSaveJson(fullPath, root);
-	ofLogNotice("Campaign") << "Generated default 15-stage campaign config at " << fullPath;
+	try {
+		std::filesystem::create_directories(std::filesystem::path(fullPath).parent_path());
+		ofSaveJson(fullPath, root);
+		ofLogNotice("Campaign") << "Generated default 15-stage campaign config at " << fullPath;
+	} catch (const std::exception & e) {
+		ofLogError("Campaign") << "Failed to write default campaign config at " << fullPath << ": " << e.what();
+	} catch (...) {
+		ofLogError("Campaign") << "Unknown error writing default campaign config at " << fullPath;
+	}
 }
 
 static void loadCampaignData() {
@@ -9854,6 +9860,8 @@ void ofApp::setup() {
 	const uint32_t k_uSteamAppId = 4329880;
 
 #ifdef _WIN32
+	SetEnvironmentVariableA("SteamAppId", "4329880");
+	SetEnvironmentVariableA("SteamGameId", "4329880");
 	_putenv("SteamAppId=4329880");
 	_putenv("SteamGameId=4329880");
 #else
@@ -11297,13 +11305,14 @@ void ofApp::update() {
 
 // --- WINDOWS ALT-TAB BUG FIX ---
 #ifdef _WIN32
-	// Windows GLFW often traps the game in an un-alt-tabbable "Topmost" state on boot.
+	// Ensure GLFW doesn't keep the window topmost without destroying/recreating fullscreen mode.
 	static bool s_bootFullscreenToggle = false;
 	if (!s_bootFullscreenToggle && ofGetFrameNum() > 5) {
 		s_bootFullscreenToggle = true;
-		if (g_windowModeState == 1) {
-			ofSetFullscreen(false);
-			ofSetFullscreen(true);
+		if (g_windowModeState == 1 && ofGetWindowPtr() && ofGetWindowPtr()->getWindowContext()) {
+			GLFWwindow * win = (GLFWwindow *)ofGetWindowPtr()->getWindowContext();
+			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
+			glfwSetWindowAttrib(win, GLFW_AUTO_ICONIFY, GLFW_TRUE);
 		}
 	}
 #endif
@@ -49849,7 +49858,18 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 		return out;
 	};
 
-	auto parseDiceFrom = [](const std::string & text, size_t startPos, int & outCount, int & outSides, int & outFlat) -> bool {
+	auto safeStoi = [](const std::string & s, int fallback = 0) -> int {
+		try {
+			std::string trimmed = trimCopy(s);
+			if (trimmed.empty()) return fallback;
+			size_t idx = 0;
+			return std::stoi(trimmed, &idx);
+		} catch (...) {
+			return fallback;
+		}
+	};
+
+	auto parseDiceFrom = [&](const std::string & text, size_t startPos, int & outCount, int & outSides, int & outFlat) -> bool {
 		for (size_t i = startPos; i < text.size(); ++i) {
 			if (!std::isdigit((unsigned char)text[i])) continue;
 
@@ -49866,7 +49886,7 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 					while (dScan < text.size() && std::isdigit((unsigned char)text[dScan]))
 						++dScan;
 					if (dScan < text.size() && (text[dScan] == 'd' || text[dScan] == 'D') && dScan + 1 < text.size() && std::isdigit((unsigned char)text[dScan + 1])) {
-						prefixFlat = std::stoi(text.substr(nStart, i - nStart));
+						prefixFlat = safeStoi(text.substr(nStart, i - nStart), 0);
 						nStart = afterPlus;
 						i = dScan;
 					}
@@ -49877,19 +49897,20 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 				// Safety check for isolated 'd' preceded by non-digit or space edge cases
 				std::string countStr = text.substr(nStart, i - nStart);
 				if (countStr.empty()) continue;
-				int count = std::stoi(countStr);
+				int count = safeStoi(countStr, 0);
+				if (count <= 0) continue;
 				++i;
 				size_t sStart = i;
 				while (i < text.size() && std::isdigit((unsigned char)text[i]))
 					++i;
-				int sides = std::stoi(text.substr(sStart, i - sStart));
+				int sides = safeStoi(text.substr(sStart, i - sStart), 0);
 				int flat = prefixFlat;
 				if (i < text.size() && text[i] == '+' && i + 1 < text.size() && std::isdigit((unsigned char)text[i + 1])) {
 					++i;
 					size_t fStart = i;
 					while (i < text.size() && std::isdigit((unsigned char)text[i]))
 						++i;
-					flat += std::stoi(text.substr(fStart, i - fStart));
+					flat += safeStoi(text.substr(fStart, i - fStart), 0);
 				}
 				outCount = count;
 				outSides = sides;
@@ -49900,7 +49921,7 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 		return false;
 	};
 
-	auto parseIntAfter = [](const std::string & text, const std::string & prefix, int & outVal) -> bool {
+	auto parseIntAfter = [&](const std::string & text, const std::string & prefix, int & outVal) -> bool {
 		size_t pos = text.find(prefix);
 		if (pos == std::string::npos) return false;
 		pos += prefix.size();
@@ -49910,7 +49931,7 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 		size_t end = pos;
 		while (end < text.size() && std::isdigit((unsigned char)text[end]))
 			++end;
-		outVal = std::stoi(text.substr(pos, end - pos));
+		outVal = safeStoi(text.substr(pos, end - pos), outVal);
 		return true;
 	};
 
@@ -49919,7 +49940,7 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 		c.name = rec.name;
 		c.type = stringToCardType(normalizeCardEnumName(rec.name));
 		c.cardClass = classTierFromLabel(rec.classLabel);
-		c.cost = rec.apCost.empty() ? 0 : std::stoi(rec.apCost);
+		c.cost = safeStoi(rec.apCost, 0);
 
 		std::string dt = toLowerCopy(rec.damageType);
 		if (dt.find("piercing") != std::string::npos)
@@ -50204,7 +50225,7 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 		if (barPos != std::string::npos) {
 			size_t plusPos = fullWallText.rfind('+', barPos);
 			if (plusPos != std::string::npos && barPos - plusPos < 8) {
-				c.endTurnSummonerBarrier = std::stoi(fullWallText.substr(plusPos + 1));
+				c.endTurnSummonerBarrier = safeStoi(fullWallText.substr(plusPos + 1), 0);
 			}
 		}
 		if (c.summonKind == 7) {
@@ -50255,7 +50276,7 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 				size_t numEnd = plusPos + 1;
 				while (numEnd < sub.size() && std::isdigit((unsigned char)sub[numEnd]))
 					++numEnd;
-				int val = std::stoi(sub.substr(plusPos + 1, numEnd - (plusPos + 1)));
+				int val = safeStoi(sub.substr(plusPos + 1, numEnd - (plusPos + 1)), 0);
 
 				size_t nextGain = sub.size();
 				size_t nextSearch = numEnd;
@@ -50317,7 +50338,7 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 					++afterShuf;
 				size_t xPos = eff.find('x', afterShuf);
 				if (xPos != std::string::npos && xPos < yourDeckPos && std::isdigit((unsigned char)eff[afterShuf])) {
-					c.shuffleCardCount = std::stoi(eff.substr(afterShuf, xPos - afterShuf));
+					c.shuffleCardCount = safeStoi(eff.substr(afterShuf, xPos - afterShuf), 0);
 					std::string rawName = trimCopy(eff.substr(xPos + 1, yourDeckPos - (xPos + 1)));
 					for (const auto & kv : parsedRecords) {
 						if (normalizeCardKey(kv.second.name) == normalizeCardKey(rawName)) {
@@ -50556,7 +50577,7 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 				item = trimCopy(item);
 				size_t xPos = item.find('x');
 				if (xPos != std::string::npos && xPos > 0) {
-					int cnt = std::stoi(trimCopy(item.substr(0, xPos)));
+					int cnt = safeStoi(item.substr(0, xPos), 1);
 					std::string cardName = trimCopy(item.substr(xPos + 1));
 					mt.deckRecipe.push_back({ cardName, cnt });
 				}

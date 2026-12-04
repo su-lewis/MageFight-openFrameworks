@@ -69,7 +69,6 @@ jobs:
         sed -i -E 's/[^[:space:]]*tools[^[:space:]]*//gI' install_dependencies.sh
         sed -i -E 's/[^[:space:]]*glfw[^[:space:]]*//gI' install_dependencies.sh
 
-        pacman -Su --noconfirm
         ./install_dependencies.sh --noconfirm
 
         mkdir -p /mingw64/lib/pkgconfig

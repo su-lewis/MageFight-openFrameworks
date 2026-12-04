@@ -3,7 +3,19 @@
 #include "ofMain.h"
 #include <cstdlib>
 
+#if defined(_WIN32)
+	#include <windows.h>
+#endif
+
 int main(int argc, char * argv[]) {
+#if defined(_WIN32)
+	// Attach to parent console if run from cmd/powershell so errors & logs are visible
+	if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+		freopen("CONOUT$", "w", stdout);
+		freopen("CONOUT$", "w", stderr);
+	}
+#endif
+
 	// 1. Check if we are running in Headless Mode
 	bool headless = (std::getenv("MAGEFIGHT_HEADLESS") != nullptr);
 
@@ -14,40 +26,14 @@ int main(int argc, char * argv[]) {
 		return 0;
 	}
 
-	// 2. Safe Wayland Window Initialization
+	// 2. Window Initialization (uses standard compatibility profile for legacy GL + GLSL #version 150)
 	ofGLFWWindowSettings settings;
-	settings.setGLVersion(3, 3);
-	settings.setSize(1280, 720); // Provide a safe explicit default size before maximizing
-
-	// Start as a window to prevent compositor initialization crashes
+	settings.setSize(1280, 720);
 	settings.windowMode = OF_WINDOW;
 	settings.title = "Mage Fight";
 	auto window = ofCreateWindow(settings);
 
-	// REMOVED: Instantly resize the window to perfectly match the monitor BEFORE drawing the first frame!
-	// Calling ofSetWindowShape() here breaks the GL context creation on Proton (Linux) and Whisky/Crossover (Mac).
-	// Window sizing and fullscreen will be handled safely during ofApp::setup() -> applySettings().
-
-	// 3. Sound Setup
-	ofSoundStreamSettings soundSettings;
-	soundSettings.numOutputChannels = 2;
-	soundSettings.numInputChannels = 0;
-	soundSettings.sampleRate = 44100;
-	soundSettings.bufferSize = 256;
-
-#if defined(_WIN32)
-	soundSettings.setApi(ofSoundDevice::Api::MS_WASAPI);
-#elif defined(__APPLE__)
-	soundSettings.setApi(ofSoundDevice::Api::OSX_CORE);
-#elif defined(__linux__)
-	soundSettings.setApi(ofSoundDevice::Api::UNSPECIFIED);
-#else
-	soundSettings.setApi(ofSoundDevice::Api::UNSPECIFIED);
-#endif
-
-	ofSoundStreamSetup(soundSettings);
-
-	// 4. Checksum Harness Logic
+	// 3. Checksum Harness Logic
 	bool checksumHarness = false;
 	const char * envHarness = getenv("MAGEFIGHT_CHECKSUM_HARNESS");
 	if (envHarness && std::string(envHarness) == "1") checksumHarness = true;
@@ -73,7 +59,7 @@ int main(int argc, char * argv[]) {
 		return 0;
 	}
 
-	// 5. Run Normal App
+	// 4. Run Normal App
 	auto app = std::make_shared<ofApp>();
 	ofRunApp(window, app);
 	return ofRunMainLoop();
