@@ -8277,11 +8277,11 @@ struct ValueNetwork {
 	float evaluateLegacy(const std::array<float, kLegacyInputDim> & x) const {
 		if (!loaded || !isLegacy) return 0.0f;
 
-		alignas(32) float h1[kLegacyHidden1];
-		alignas(32) float res[kLegacyHidden1];
-		alignas(32) float mid[kLegacyHidden1];
-		alignas(32) float h2[kLegacyHidden2];
-		alignas(32) float h3[kLegacyHidden3];
+		alignas(16) float h1[kLegacyHidden1];
+		alignas(16) float res[kLegacyHidden1];
+		alignas(16) float mid[kLegacyHidden1];
+		alignas(16) float h2[kLegacyHidden2];
+		alignas(16) float h3[kLegacyHidden3];
 
 		for (int i = 0; i < kLegacyHidden1; ++i) {
 			float sum = in_b[i];
@@ -8368,11 +8368,11 @@ struct ValueNetwork {
 	float evaluate(const std::array<float, kValueNetInputDim> & x) const {
 		if (!loaded || isLegacy) return 0.0f;
 
-		alignas(32) float h0[kGridW * kGridH * kConvCh];
-		alignas(32) float h1[kGridW * kGridH * kConvCh];
-		alignas(32) float mlpIn[kMlpInDim];
-		alignas(32) float f1[kFc1Dim];
-		alignas(32) float f2[kFc2Dim];
+		alignas(16) float h0[kGridW * kGridH * kConvCh];
+		alignas(16) float h1[kGridW * kGridH * kConvCh];
+		alignas(16) float mlpIn[kMlpInDim];
+		alignas(16) float f1[kFc1Dim];
+		alignas(16) float f2[kFc2Dim];
 
 		const int numTiles = kGridW * kGridH;
 
@@ -8475,11 +8475,11 @@ struct ValueNetwork {
 			return loaded ? evaluateStateRaw(x) : 0.0f;
 		}
 
-		alignas(32) float h0[kGridW * kGridH * kConvCh];
-		alignas(32) float h1[kGridW * kGridH * kConvCh];
-		alignas(32) float mlpIn[kMlpInDim];
-		alignas(32) float f1[kFc1Dim];
-		alignas(32) float f2[kFc2Dim];
+		alignas(16) float h0[kGridW * kGridH * kConvCh];
+		alignas(16) float h1[kGridW * kGridH * kConvCh];
+		alignas(16) float mlpIn[kMlpInDim];
+		alignas(16) float f1[kFc1Dim];
+		alignas(16) float f2[kFc2Dim];
 
 		const int numTiles = kGridW * kGridH;
 
@@ -8582,7 +8582,7 @@ struct ValueNetwork {
 			}
 		}
 
-		alignas(32) float tileVec[kNumTiles * kPolK];
+		alignas(16) float tileVec[kNumTiles * kPolK];
 		for (int p = 0; p < kNumTiles; ++p) {
 			if (!needTile[p]) continue;
 			const float * src = &h0[p * kConvCh];
@@ -8596,7 +8596,7 @@ struct ValueNetwork {
 			}
 		}
 
-		alignas(32) float cardVec[(kPolCards + 1) * kPolK];
+		alignas(16) float cardVec[(kPolCards + 1) * kPolK];
 		for (int c = 0; c <= kPolCards; ++c) {
 			if (!needCard[c]) continue;
 			const int base = c * kPolK;

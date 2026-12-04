@@ -201,6 +201,8 @@ jobs:
         rm dummy.cpp dummy.o
 
         cd ..
+        export USER_CFLAGS="-mstackrealign"
+        export USER_CXXFLAGS="-mstackrealign"
         make Release -j4
 
     - name: Package Dependencies and Clean Up
