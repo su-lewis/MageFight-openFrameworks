@@ -1836,14 +1836,19 @@ struct PlayerSkinDef {
 
 static const std::vector<PlayerSkinDef> s_playerSkinDefs = {
 	{ "Wizard", 1, 0 },
+	{ "Nutcracker", 1, 0 },
+	{ "Monk", 2, 1 },
 	{ "Knight", 3, 3 },
 	{ "Revenant", 4, 4 },
 	{ "Paladin", 5, 5 },
 	{ "Shaman", 6, 6 },
+	{ "Apprentice", 7, 7 },
 	{ "Krampus", 9, 9 },
 	{ "Necromancer", 11, 11 },
 	{ "Elder", 12, 12 },
-	{ "Death", 15, 15 }
+	{ "Tormentor", 14, 14 },
+	{ "Death", 15, 15 },
+	{ "Tank", 1, -1 } // -1 = requires all 15 Challenge stages completed
 };
 
 static std::string s_equippedPlayerSkin = "Wizard";
@@ -2041,6 +2046,12 @@ static void loadCampaignProgress() {
 	}
 }
 static bool isPlayerSkinUnlocked(const PlayerSkinDef & def, int localLevel) {
+	if (def.requiredChallengeStage == -1) {
+		for (int lv = 1; lv <= 15; ++lv) {
+			if (s_campaignCompletedChallenge.count(lv) == 0) return false;
+		}
+		return true;
+	}
 	if (def.requiredChallengeStage <= 0) return true;
 	if (localLevel < def.requiredPlayerLevel) return false;
 	return s_campaignCompletedChallenge.count(def.requiredChallengeStage) > 0;
@@ -2105,7 +2116,7 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 	ofJson levels = ofJson::array();
 
 	// Act I: The Apprentice Trials (1..5)
-	levels.push_back(makeLevelJson(1, 1, "Training Grounds", "Kickmaster Frank", "Wizard",
+	levels.push_back(makeLevelJson(1, 1, "Training Grounds", "Kickmaster Frank", "Monk",
 		"Learn movement, melee combat, AP management. Collect keys to gain cards.",
 		"Campaign_01", 33, 15, 15, 0, 0, false,
 		{ 1, 1, 2, 2, 3, 3, 4, 7, 28, 40, 45, 65, 33 },
@@ -2148,7 +2159,7 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		"Packmaster Wulfric starts with 2 Wolves and 4 Kobolds on the board.",
 		16, 0, 0, false, false, {}, { { 2, -1, -1, 1, 4, 0 }, { 2, -1, -1, 1, 4, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 } }));
 
-	levels.push_back(makeLevelJson(7, 2, "Undercroft", "Runewright Vance", "Wizard",
+	levels.push_back(makeLevelJson(7, 2, "Undercroft", "Runewright Vance", "Apprentice",
 		"Don't let Runewright Vance play his powerful elemental cards and adapt his Golem.",
 		"Campaign_07", 23, 15, 18, 0, 0, false,
 		{ 13, 13, 12, 20, 25, 47, 18, 4, 21, 23 },
@@ -2198,7 +2209,7 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		"Fog of War is enabled! Lady Evelynn starts with 3 Sprints in her deck.",
 		20, 0, 0, true, false, { 9, 9, 8, 8, 10, 19, 19, 18, 5, 59, 65, 65, 65, 53 }, {}));
 
-	levels.push_back(makeLevelJson(14, 3, "Pillars of Tartarus", "Malakor, Void-summoner", "Demon",
+	levels.push_back(makeLevelJson(14, 3, "Pillars of Tartarus", "Malakor, Void-summoner", "Tormentor",
 		"Eliminate his Faerie first to prevent resurrection, then burst Malakor or slay his Demon for a Class 3!",
 		"Campaign_14", 38, 15, 22, 0, 0, false,
 		{ 22, 22, 8, 19, 26, 26, 70, 70, 58, 66, 69, 38 },
@@ -7716,6 +7727,45 @@ static const CachedModelRenderData & getOrBuildModelRenderCache(ofxAssimpModelLo
 				stoneMesh.addColors(stoneCols);
 				stoneMesh.enableColors();
 				mv.vbo.setMesh(stoneMesh, GL_STATIC_DRAW);
+				mv.hasColors = true;
+			} else if (!bakeStoneIfUntextured && !helper.hasTexture() && !hasMeaningfulColors) {
+				// Untextured model (e.g. Nutcracker): read glTF baseColorFactor / diffuse material color and bake subtle shading
+				ofFloatColor matCol = helper.material.getDiffuseColor();
+				if (const aiScene * sc = mdl->getAssimpScene()) {
+					if (mi < sc->mNumMeshes && sc->mMeshes[mi] && sc->mMeshes[mi]->mMaterialIndex < sc->mNumMaterials) {
+						const aiMaterial * mat = sc->mMaterials[sc->mMeshes[mi]->mMaterialIndex];
+						if (mat) {
+							aiColor4D c4(1.0f, 1.0f, 1.0f, 1.0f);
+							if (mat->Get("$mat.gltf.pbrMetallicRoughness.baseColorFactor", 0, 0, c4) == AI_SUCCESS
+								|| mat->Get(AI_MATKEY_COLOR_DIFFUSE, c4) == AI_SUCCESS) {
+								matCol.set(c4.r, c4.g, c4.b, c4.a);
+							}
+						}
+					}
+				}
+
+				const auto & verts = mesh.getVertices();
+				const auto & norms = mesh.getNormals();
+				size_t nVerts = verts.size();
+				bool hasNorms = (norms.size() == nVerts);
+				std::vector<ofFloatColor> matVertCols(nVerts);
+				for (size_t vi = 0; vi < nVerts; ++vi) {
+					glm::vec3 n = hasNorms
+						? glm::normalize(glm::vec3(helper.matrix * glm::vec4(norms[vi], 0.0f)))
+						: glm::vec3(0.0f, 1.0f, 0.0f);
+					float shade = 0.76f + 0.24f * std::clamp(n.y * 0.65f + n.x * 0.25f + n.z * 0.20f, -1.0f, 1.0f);
+					matVertCols[vi] = ofFloatColor(
+						std::clamp(matCol.r * shade, 0.0f, 1.0f),
+						std::clamp(matCol.g * shade, 0.0f, 1.0f),
+						std::clamp(matCol.b * shade, 0.0f, 1.0f),
+						matCol.a);
+				}
+
+				ofMesh coloredMesh = mesh;
+				coloredMesh.clearColors();
+				coloredMesh.addColors(matVertCols);
+				coloredMesh.enableColors();
+				mv.vbo.setMesh(coloredMesh, GL_STATIC_DRAW);
 				mv.hasColors = true;
 			} else if (mesh.getNumColors() > 0 && !hasMeaningfulColors) {
 				ofMesh meshNoWhiteColors = mesh;
@@ -15311,22 +15361,32 @@ void ofApp::drawSingleplayerMenu() {
 
 			if (!unlocked) {
 				ofSetColor(90, 85, 80, 22);
+			} else if (doneChal) {
+				ofSetColor((hov || isSelected) ? ofColor(225, 175, 35, 120) : ofColor(210, 160, 25, 80));
+			} else if (doneNorm) {
+				ofSetColor((hov || isSelected) ? ofColor(45, 160, 60, 110) : ofColor(40, 135, 55, 70));
 			} else if (isSelected) {
 				ofSetColor(isBoss ? ofColor(165, 55, 25, 65) : ofColor(40, 30, 25, 55));
-			} else if (doneNorm) {
-				ofSetColor(hov ? ofColor(40, 125, 55, 55) : ofColor(40, 125, 55, 28));
 			} else {
 				ofSetColor(hov ? ofColor(40, 30, 25, 38) : ofColor(40, 30, 25, 16));
 			}
 			ofDrawRectRounded(s_campaignLevelBtns[i], 4.0f);
 
 			ofNoFill();
-			ofSetLineWidth(isSelected ? 2.4f : (isBoss ? 1.8f : 1.0f));
-			ofSetColor(!unlocked ? ofColor(125, 120, 115, 110) : (isBoss ? ofColor(150, 45, 20, 220) : ink));
+			ofSetLineWidth(isSelected ? 2.8f : (isBoss || doneChal || doneNorm ? 1.8f : 1.0f));
+			ofColor borderCol = !unlocked ? ofColor(125, 120, 115, 110)
+										  : (isSelected ? ink
+														: (doneChal ? ofColor(175, 125, 15, 235)
+																	: (doneNorm ? ofColor(30, 115, 45, 220)
+																				: (isBoss ? ofColor(150, 45, 20, 220) : ink))));
+			ofSetColor(borderCol);
 			ofDrawRectRounded(s_campaignLevelBtns[i], 4.0f);
 			ofFill();
 
-			ofColor numCol = !unlocked ? ofColor(135, 130, 125) : (isBoss ? ofColor(145, 35, 15) : ink);
+			ofColor numCol = !unlocked ? ofColor(135, 130, 125)
+									   : (doneChal ? ofColor(120, 75, 10)
+												   : (doneNorm ? ofColor(15, 75, 25)
+															   : (isBoss ? ofColor(145, 35, 15) : ink)));
 			drawPixelTextCentered(uiFont, std::to_string(lvNum), s_campaignLevelBtns[i].getCenter().x, s_campaignLevelBtns[i].getCenter().y, 0.95f, numCol);
 
 			// Small Star badge in top-right corner if Challenge completed
@@ -15743,7 +15803,15 @@ void ofApp::drawCustomisationState() {
 	bool unlocked = isPlayerSkinUnlocked(viewedSkin, curLvl);
 	bool equipped = (s_equippedPlayerSkin == viewedSkin.name);
 
-	if (viewedSkin.requiredChallengeStage > 0) {
+	if (viewedSkin.requiredChallengeStage == -1) {
+		int chalDone = 0;
+		for (int lv = 1; lv <= 15; ++lv) {
+			if (s_campaignCompletedChallenge.count(lv) > 0) chalDone++;
+		}
+		std::string reqAll = "- Beat All 15 Challenge Stages (" + std::to_string(chalDone) + "/15)";
+		drawPixelTextBaseline(uiFont, reqAll, leftX + 6.0f, lY, 0.90f, unlocked ? ofColor(25, 120, 35) : ofColor(130, 45, 25));
+		lY += 32.0f;
+	} else if (viewedSkin.requiredChallengeStage > 0) {
 		bool lvlOk = (curLvl >= viewedSkin.requiredPlayerLevel);
 		bool chalOk = (s_campaignCompletedChallenge.count(viewedSkin.requiredChallengeStage) > 0);
 		std::string req1 = "- Player Level " + std::to_string(viewedSkin.requiredPlayerLevel) + (lvlOk ? " [OK]" : " [LOCKED]");
@@ -15753,7 +15821,8 @@ void ofApp::drawCustomisationState() {
 		drawPixelTextBaseline(uiFont, req2, leftX + 6.0f, lY, 0.90f, chalOk ? ofColor(25, 120, 35) : ofColor(130, 45, 25));
 		lY += 28.0f;
 	} else {
-		drawPixelTextBaseline(uiFont, "Default Player Model (Always Unlocked)", leftX + 6.0f, lY, 0.90f, ofColor(25, 120, 35));
+		std::string desc = (viewedSkin.name == "Nutcracker") ? "Festive Special (Always Unlocked)" : "Default Player Model (Always Unlocked)";
+		drawPixelTextBaseline(uiFont, desc, leftX + 6.0f, lY, 0.90f, ofColor(25, 120, 35));
 		lY += 32.0f;
 	}
 
@@ -15819,6 +15888,8 @@ void ofApp::drawCustomisationState() {
 
 		glDisable(GL_CULL_FACE);
 		glEnable(GL_NORMALIZE);
+		glEnable(GL_COLOR_MATERIAL);
+		glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
 		ofSetColor(unlocked ? ofColor::white : ofColor(130, 130, 140));
 		for (unsigned int mi = 0; mi < previewMdl->getMeshCount(); ++mi) {
 			ofPushMatrix();
