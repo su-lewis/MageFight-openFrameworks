@@ -204,22 +204,30 @@ jobs:
         export USER_CFLAGS="-march=x86-64 -mtune=generic -mstackrealign -g"
         export USER_CXXFLAGS="-march=x86-64 -mtune=generic -mstackrealign -Werror=return-type -g"
         make Release -j4
+        echo "Checking MageFight.exe for non-baseline AVX/BMI instructions:"
+        objdump -d bin/MageFight.exe | grep -E '^\s*[0-9a-f]+:\s.*\b(vmov|vxor|vp|vadd|vmul|vsub|vzeroupper|vfmadd|popcnt|lzcnt|tzcnt)\b' | head -n 20 || true
 
     - name: Package Dependencies and Clean Up
       run: |
         cd openFrameworks/apps/myApps/MageFight/bin
         echo "Copying required non-Windows DLLs..."
-        ldd MageFight.exe | awk '/=> \//{print $3}' | grep -vi '^/c/windows/' | sort -u | xargs -I{} cp -u "{}" .
+        ldd MageFight.exe | tr -d '\r' | sed -n 's/^.*=> \(\/.*\) (0x[0-9a-fA-F]*)$/\1/p' | grep -vi '^/c/windows/' | sort -u | while IFS= read -r dll; do
+          dest="./$(basename "$dll")"
+          if [ ! -e "$dest" ] || [ "$(realpath "$dll")" != "$(realpath "$dest")" ]; then
+            cp -u "$dll" .
+          fi
+        done
         echo "Checking for any missing DLLs in isolated PATH:"
-        if env -i SYSTEMROOT="$SYSTEMROOT" WINDIR="$WINDIR" PATH="$PWD:/c/Windows/System32:/c/Windows" ldd MageFight.exe | grep -qi "not found"; then
-          env -i SYSTEMROOT="$SYSTEMROOT" WINDIR="$WINDIR" PATH="$PWD:/c/Windows/System32:/c/Windows" ldd MageFight.exe
+        LDD_OUT=$(env -i SYSTEMROOT="$SYSTEMROOT" WINDIR="$WINDIR" PATH="$PWD:/c/Windows/System32:/c/Windows" /usr/bin/ldd MageFight.exe | tr -d '\r')
+        if [ -z "$LDD_OUT" ] || echo "$LDD_OUT" | grep -qi "not found"; then
+          echo "$LDD_OUT"
           exit 1
         fi
         echo "Verifying Steam/FMOD imported symbols exist in DLL exports:"
         for dll in steam_api64.dll fmod.dll; do
           if [ -f "$dll" ]; then
-            objdump -p "$dll" | awk '/\[Ordinal\/Name Pointer\] Table/,/^$/{if ($0 ~ /^[[:space:]]*\[[[:space:]]*[0-9]+\]/) print $NF}' > "${dll}.exports"
-            objdump -p MageFight.exe | awk -v d="$dll" '
+            objdump -p "$dll" | tr -d '\r' | awk '/\[Ordinal\/Name Pointer\] Table/,/^$/{if ($0 ~ /^[[:space:]]*\[[[:space:]]*[0-9]+\]/) print $NF}' > "${dll}.exports"
+            objdump -p MageFight.exe | tr -d '\r' | awk -v d="$dll" '
               tolower($0) ~ "dll name: " tolower(d) {in_dll=1; next}
               /DLL Name:/ {in_dll=0}
               in_dll && /^[[:space:]]+[0-9a-fA-F]+[[:space:]]+[0-9]+[[:space:]]+/ {print $NF}
