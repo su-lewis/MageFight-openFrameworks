@@ -1092,6 +1092,69 @@ static aiNode * findHandNode(aiNode * root) {
 	return findNodeByNameSubstring(root, "LeftHandIndex2");
 }
 
+// --- MATCH HISTORY DATA STRUCTURES ---
+struct MatchHistoryEntry {
+	std::string dateStr;
+	std::string p0Name;
+	std::string p1Name;
+	uint64_t p0SteamID = 0;
+	uint64_t p1SteamID = 0;
+	int eloChange = 0;
+	int winnerID = 0; // 0 = P0, 1 = P1, 2 = Draw
+	std::string replayFilename = "";
+};
+
+static std::vector<MatchHistoryEntry> s_matchHistory;
+static ofRectangle s_mpLeaderboardRect;
+static ofRectangle s_mpHistoryRect;
+static float s_mpHistoryScroll = 0.0f;
+static std::vector<std::pair<ofRectangle, std::string>> s_historyReplayBtns;
+static std::map<uint64_t, ofImage> s_historyAvatarCache;
+
+static void saveMatchHistory() {
+	std::string path = ofToDataPath("Saves/match_history.json", true);
+	ofJson arr = ofJson::array();
+	for (const auto & m : s_matchHistory) {
+		ofJson j;
+		j["date"] = m.dateStr;
+		j["p0Name"] = m.p0Name;
+		j["p1Name"] = m.p1Name;
+		j["p0ID"] = m.p0SteamID;
+		j["p1ID"] = m.p1SteamID;
+		j["eloChange"] = m.eloChange;
+		j["winnerID"] = m.winnerID;
+		j["replay"] = m.replayFilename;
+		arr.push_back(j);
+	}
+	try {
+		std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+		ofSaveJson(path, arr);
+	} catch (...) { }
+}
+
+static void loadMatchHistory() {
+	s_matchHistory.clear();
+	std::string path = ofToDataPath("Saves/match_history.json", true);
+	if (!ofFile(path).exists()) return;
+	try {
+		ofJson arr = ofLoadJson(path);
+		if (arr.is_array()) {
+			for (const auto & j : arr) {
+				MatchHistoryEntry m;
+				m.dateStr = j.value("date", "");
+				m.p0Name = j.value("p0Name", "Player 1");
+				m.p1Name = j.value("p1Name", "Player 2");
+				m.p0SteamID = j.value("p0ID", (uint64_t)0);
+				m.p1SteamID = j.value("p1ID", (uint64_t)0);
+				m.eloChange = j.value("eloChange", 0);
+				m.winnerID = j.value("winnerID", 0);
+				m.replayFilename = j.value("replay", "");
+				s_matchHistory.push_back(m);
+			}
+		}
+	} catch (...) { }
+}
+
 // --- MAGE RANKINGS ---
 static std::pair<std::string, ofColor> getMageRank(int elo) {
 	// The Shame Tiers (When the dice betray you)
@@ -10637,6 +10700,7 @@ void ofApp::setup() {
 	refreshSavedArenasFromDisk();
 	loadCampaignData();
 	loadCampaignProgress();
+	loadMatchHistory();
 	{
 		const char * wEnv = std::getenv("MAGEFIGHT_WORKER_ID");
 		uint32_t wHash = wEnv ? (uint32_t)(std::atoi(wEnv) * 2654435761u) : 0u;
@@ -11612,6 +11676,29 @@ void ofApp::update() {
 			ofLogNotice("Elo") << "Solo / Bot Match Over. No ELO change.";
 		}
 
+		// Auto-save Match History entry (with timestamped replay)
+		if (!s_isCampaignMode) {
+			std::string replayName = "replay_" + ofGetTimestampString("%Y%m%d_%H%M%S") + ".json";
+			saveReplay(replayName);
+			replaySavedThisMatch = true;
+
+			MatchHistoryEntry entry;
+			entry.dateStr = ofGetTimestampString("%Y-%m-%d %H:%M");
+			entry.p0Name = player0SteamName.empty() ? "Player 1" : player0SteamName;
+			entry.p1Name = player1SteamName.empty() ? "Player 2" : player1SteamName;
+			if (steamManager.isConnected()) {
+				entry.p0SteamID = steamManager.getLocalSteamID().ConvertToUint64();
+				if (steamManager.hasOpponent()) entry.p1SteamID = steamManager.getOpponentSteamID().ConvertToUint64();
+			}
+			entry.eloChange = eloChange;
+			entry.winnerID = g_isDraw ? 2 : g_winnerID;
+			entry.replayFilename = replayName;
+
+			s_matchHistory.insert(s_matchHistory.begin(), entry);
+			if (s_matchHistory.size() > 50) s_matchHistory.pop_back(); // keep latest 50
+			saveMatchHistory();
+		}
+
 		// --- DISCORD GAME HISTORY WEBHOOK (HOST ONLY - HUMAN MATCHES ONLY) ---
 		if (steamManager.isHost() && matchHadHumanOpponents && hasHumanOpponents) {
 			std::string historyWebhook = "https://discord.com/api/webhooks/1519852851357028425/8KkKbpFAtvrjvu0B5XmKArUT3bHmdz4AeyBKkL9K5VWjcMzBIZbY_spi4-5NVVQvQ3mZ";
@@ -11645,7 +11732,20 @@ void ofApp::update() {
 				}
 			}
 
-			sendDiscordWebhook(historyWebhook, msg);
+			// Attach the generated replay file if it exists on disk
+			std::vector<std::string> replayFiles;
+			if (!s_matchHistory.empty() && !s_matchHistory.front().replayFilename.empty()) {
+				std::string fullReplayPath = getReplaysDirPath() + "/" + s_matchHistory.front().replayFilename;
+				if (ofFile(fullReplayPath).exists()) {
+					replayFiles.push_back(fullReplayPath);
+				}
+			}
+
+			if (!replayFiles.empty()) {
+				sendDiscordFileWebhook(historyWebhook, msg, replayFiles);
+			} else {
+				sendDiscordWebhook(historyWebhook, msg);
+			}
 		}
 	}
 
@@ -16429,44 +16529,240 @@ void ofApp::drawMultiplayerMenu() {
 	float rY = pa.rightPage.y + 24.0f;
 
 	if (!g_inLobby) {
-		// --- DEFAULT: GLOBAL LEADERBOARD ---
-		drawBookSectionUnderline(uiFont, "GLOBAL LEADERBOARD", rightX, rY, kBookHeaderScale, kBookBodyScale, 190.0f, ink);
-		rY -= 12.0f;
+		s_historyReplayBtns.clear();
+		float sfX = (float)ofGetViewportWidth() / (float)ofGetWidth();
+		float sfY = (float)ofGetViewportHeight() / (float)ofGetHeight();
+		float pageH = pa.rightPage.getBottom() - rY;
+		float sectionGap = 10.0f;
+		float halfH = (pageH - sectionGap) * 0.5f;
+
+		// =====================================================================
+		// 1. TOP HALF: SCROLLABLE GLOBAL LEADERBOARD
+		// =====================================================================
+		float lbTopY = rY;
+		drawBookSectionUnderline(uiFont, "GLOBAL LEADERBOARD", rightX, lbTopY, kBookSubheaderScale, 0.85f, 160.0f, ink);
+		lbTopY -= 14.0f;
+
+		drawPixelTextBaseline(uiFont, "MAGE", rightX + 8.0f, lbTopY + 12.0f, 0.75f, ofColor(100, 95, 90));
+		float hdrEloW = uiFont.getStringBoundingBox("ELO", 0, 0).width * 0.75f;
+		drawPixelTextBaseline(uiFont, "ELO", rightX + rightW - hdrEloW - 14.0f, lbTopY + 12.0f, 0.75f, ofColor(100, 95, 90));
+		lbTopY += 18.0f;
+
+		float lbViewH = std::max(60.0f, (rY + halfH) - lbTopY);
+		s_mpLeaderboardRect.set(rightX, lbTopY, rightW, lbViewH);
 
 		auto leaderboard = steamManager.getLeaderboardEntries();
 		if (leaderboard.empty()) {
-			drawPixelTextBaseline(uiFont, "Loading rankings...", rightX, rY + 14.0f, kBookBodyScale, ofColor(70, 65, 60));
+			drawPixelTextBaseline(uiFont, "Loading rankings...", rightX + 8.0f, lbTopY + 20.0f, 0.85f, ofColor(80, 75, 70));
 		} else {
-			std::string localName = steamManager.getLocalPlayerName();
-			drawPixelTextBaseline(uiFont, "MAGE", rightX + 8.0f, rY + 14.0f, 0.85f, ofColor(90, 85, 80));
-			float hdrEloW = uiFont.getStringBoundingBox("ELO", 0, 0).width * 0.85f;
-			drawPixelTextBaseline(uiFont, "ELO", rightX + rightW - hdrEloW - 8.0f, rY + 14.0f, 0.85f, ofColor(90, 85, 80));
-			rY += 22.0f;
+			float lbRowH = 22.0f;
+			float totalLbH = (float)leaderboard.size() * lbRowH;
+			float maxLbScroll = std::max(0.0f, totalLbH - lbViewH);
+			g_mpLeaderboardScroll = std::clamp(g_mpLeaderboardScroll, 0.0f, maxLbScroll);
 
-			float maxBoardY = pa.rightPage.getBottom() - 6.0f;
-			float rowH = 26.0f;
+			if (!g_isFboPass) {
+				glEnable(GL_SCISSOR_TEST);
+				glScissor((int)(rightX * sfX), (int)((ofGetHeight() - (lbTopY + lbViewH)) * sfY), (int)(rightW * sfX), (int)(lbViewH * sfY));
+			}
+
+			std::string localName = steamManager.getLocalPlayerName();
 			for (size_t i = 0; i < leaderboard.size(); ++i) {
-				if (rY + rowH > maxBoardY) break;
+				float rowY = lbTopY + (float)i * lbRowH - g_mpLeaderboardScroll;
+				if (rowY + lbRowH < lbTopY || rowY > lbTopY + lbViewH) continue;
+
 				const auto & entry = leaderboard[i];
 				bool isMe = (!localName.empty() && entry.name == localName);
+				ofRectangle rowR(rightX, rowY, rightW - 8.0f, lbRowH - 2.0f);
 
-				ofRectangle rowR(rightX, rY, rightW, rowH);
-				ofSetColor(isMe ? ofColor(120, 40, 20, 30) : (i % 2 == 0 ? ofColor(40, 30, 25, 18) : ofColor(40, 30, 25, 8)));
+				ofSetColor(isMe ? ofColor(120, 40, 20, 35) : (i % 2 == 0 ? ofColor(40, 30, 25, 18) : ofColor(40, 30, 25, 8)));
 				ofDrawRectRounded(rowR, 3.0f);
 
-				ofColor nameCol = ink;
-				if (isMe)
-					nameCol = ofColor(135, 35, 20);
-				else if (entry.rank == 1)
-					nameCol = ofColor(150, 105, 15);
+				ofColor nameCol = isMe ? ofColor(135, 35, 20) : (entry.rank == 1 ? ofColor(150, 105, 15) : ink);
 
-				std::string rankStr = "#" + std::to_string(entry.rank) + "  " + entry.name;
+				// 1. Rank Text (#1, #2, etc.)
+				std::string rankStr = "#" + std::to_string(entry.rank);
+				drawPixelTextBaseline(uiFont, rankStr, rightX + 6.0f, rowY + lbRowH * 0.68f, 0.75f, nameCol);
+
+				// 2. Profile Picture / Avatar
+				float avSize = 16.0f;
+				float avX = rightX + 34.0f;
+				float avY = rowY + (lbRowH - avSize) * 0.5f - 1.0f;
+				bool drewAv = false;
+
+				if (isMe && localAvatarReady && localAvatarImage.isAllocated()) {
+					ofSetColor(255);
+					localAvatarImage.draw(avX, avY, avSize, avSize);
+					drewAv = true;
+				} else if (entry.steamID > 0) {
+					auto itAv = s_historyAvatarCache.find(entry.steamID);
+					if (itAv != s_historyAvatarCache.end() && itAv->second.isAllocated()) {
+						ofSetColor(255);
+						itAv->second.draw(avX, avY, avSize, avSize);
+						drewAv = true;
+					} else if (steamManager.isConnected()) {
+						ofImage newAv;
+						CSteamID sID;
+						sID.SetFromUint64(entry.steamID);
+						if (steamManager.getAvatarImage(sID, newAv, 64)) {
+							s_historyAvatarCache[entry.steamID] = newAv;
+							ofSetColor(255);
+							newAv.draw(avX, avY, avSize, avSize);
+							drewAv = true;
+						}
+					}
+				}
+
+				if (!drewAv) {
+					ofSetColor(50, 45, 40);
+					ofDrawRectRounded(avX, avY, avSize, avSize, 2.0f);
+					std::string init = entry.name.empty() ? "?" : entry.name.substr(0, 1);
+					drawPixelTextCentered(uiFont, init, avX + avSize * 0.5f, avY + avSize * 0.5f, 0.65f, ofColor::white);
+				}
+
+				// 3. Player Name
+				float nameX = avX + avSize + 6.0f;
+				drawPixelTextBaseline(uiFont, entry.name, nameX, rowY + lbRowH * 0.68f, 0.78f, nameCol);
+
+				// 4. ELO Score
 				std::string scoreStr = std::to_string(entry.score);
-				float scoreW = uiFont.getStringBoundingBox(scoreStr, 0, 0).width;
+				float scoreW = uiFont.getStringBoundingBox(scoreStr, 0, 0).width * 0.78f;
+				drawPixelTextBaseline(uiFont, scoreStr, rightX + rightW - scoreW - 14.0f, rowY + lbRowH * 0.68f, 0.78f, nameCol);
+			}
 
-				drawPixelTextBaseline(uiFont, rankStr, rightX + 8.0f, rY + rowH * 0.72f, kBookBodyScale, nameCol);
-				drawPixelTextBaseline(uiFont, scoreStr, rightX + rightW - scoreW - 8.0f, rY + rowH * 0.72f, kBookBodyScale, nameCol);
-				rY += (rowH + 4.0f);
+			if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
+
+			// Scrollbar for leaderboard
+			if (maxLbScroll > 0.0f) {
+				float barH = std::max(18.0f, lbViewH * (lbViewH / totalLbH));
+				float barY = lbTopY + (g_mpLeaderboardScroll / maxLbScroll) * (lbViewH - barH);
+				ofSetColor(ink, 40);
+				ofDrawRectRounded(rightX + rightW - 6.0f, lbTopY, 4.0f, lbViewH, 2.0f);
+				ofSetColor(ink, 160);
+				ofDrawRectRounded(rightX + rightW - 6.0f, barY, 4.0f, barH, 2.0f);
+			}
+		}
+
+		// Divider Line
+		float dividerY = rY + halfH + 4.0f;
+		ofSetColor(ink, 80);
+		ofSetLineWidth(1.5f);
+		ofDrawLine(rightX, dividerY, rightX + rightW, dividerY);
+
+		// =====================================================================
+		// 2. BOTTOM HALF: SCROLLABLE MATCH / GAME HISTORY
+		// =====================================================================
+		float histTopY = dividerY + 18.0f;
+		drawBookSectionUnderline(uiFont, "MATCH HISTORY", rightX, histTopY, kBookSubheaderScale, 0.85f, 140.0f, ink);
+		histTopY -= 14.0f;
+
+		float histViewH = std::max(60.0f, pa.rightPage.getBottom() - histTopY - 4.0f);
+		s_mpHistoryRect.set(rightX, histTopY, rightW, histViewH);
+
+		if (s_matchHistory.empty()) {
+			drawPixelTextBaseline(uiFont, "No matches recorded yet.", rightX + 8.0f, histTopY + 24.0f, 0.85f, ofColor(90, 85, 80));
+		} else {
+			float histRowH = 46.0f;
+			float totalHistH = (float)s_matchHistory.size() * (histRowH + 4.0f);
+			float maxHistScroll = std::max(0.0f, totalHistH - histViewH);
+			s_mpHistoryScroll = std::clamp(s_mpHistoryScroll, 0.0f, maxHistScroll);
+
+			if (!g_isFboPass) {
+				glEnable(GL_SCISSOR_TEST);
+				glScissor((int)(rightX * sfX), (int)((ofGetHeight() - (histTopY + histViewH)) * sfY), (int)(rightW * sfX), (int)(histViewH * sfY));
+			}
+
+			for (size_t i = 0; i < s_matchHistory.size(); ++i) {
+				float rowY = histTopY + (float)i * (histRowH + 4.0f) - s_mpHistoryScroll;
+				if (rowY + histRowH < histTopY || rowY > histTopY + histViewH) continue;
+
+				const auto & m = s_matchHistory[i];
+				ofRectangle rowR(rightX, rowY, rightW - 8.0f, histRowH);
+
+				ofSetColor(40, 30, 25, 14);
+				ofDrawRectRounded(rowR, 4.0f);
+				ofNoFill();
+				ofSetLineWidth(1.0f);
+				ofSetColor(ink, 75);
+				ofDrawRectRounded(rowR, 4.0f);
+				ofFill();
+
+				// Mini Avatar
+				float avSize = 34.0f;
+				float avX = rightX + 6.0f;
+				float avY = rowY + (histRowH - avSize) * 0.5f;
+
+				bool drewAvatar = false;
+				if (m.p1SteamID > 0) {
+					auto itAv = s_historyAvatarCache.find(m.p1SteamID);
+					if (itAv != s_historyAvatarCache.end() && itAv->second.isAllocated()) {
+						ofSetColor(255);
+						itAv->second.draw(avX, avY, avSize, avSize);
+						drewAvatar = true;
+					} else if (steamManager.isConnected()) {
+						ofImage newAv;
+						CSteamID sID;
+						sID.SetFromUint64(m.p1SteamID);
+						if (steamManager.getAvatarImage(sID, newAv, 64)) {
+							s_historyAvatarCache[m.p1SteamID] = newAv;
+							ofSetColor(255);
+							newAv.draw(avX, avY, avSize, avSize);
+							drewAvatar = true;
+						}
+					}
+				}
+				if (!drewAvatar) {
+					ofSetColor(50, 45, 40);
+					ofDrawRectRounded(avX, avY, avSize, avSize, 3.0f);
+					std::string init = m.p1Name.empty() ? "?" : m.p1Name.substr(0, 1);
+					drawPixelTextCentered(uiFont, init, avX + avSize * 0.5f, avY + avSize * 0.5f, 0.85f, ofColor::white);
+				}
+
+				// Match Info Text
+				float textX = avX + avSize + 8.0f;
+				std::string matchNames = m.p0Name + " vs " + m.p1Name;
+				drawPixelTextBaseline(uiFont, matchNames, textX, rowY + 16.0f, 0.78f, ink);
+
+				// Outcome Tag + ELO badge
+				std::string outStr = (m.winnerID == 2) ? "DRAW" : (m.winnerID == 0 ? "VICTORY" : "DEFEAT");
+				ofColor outCol = (m.winnerID == 2) ? ofColor(150, 120, 20) : (m.winnerID == 0 ? ofColor(25, 120, 35) : ofColor(140, 35, 25));
+				drawPixelTextBaseline(uiFont, outStr, textX, rowY + 34.0f, 0.72f, outCol);
+
+				if (m.eloChange != 0) {
+					std::string eloSign = (m.eloChange > 0) ? "+" : "";
+					std::string eloTxt = eloSign + std::to_string(m.eloChange) + " ELO";
+					drawPixelTextBaseline(uiFont, eloTxt, textX + 65.0f, rowY + 34.0f, 0.72f, (m.eloChange > 0) ? ofColor(25, 120, 35) : ofColor(140, 35, 25));
+				}
+				drawPixelTextBaseline(uiFont, m.dateStr, textX + 130.0f, rowY + 34.0f, 0.65f, ofColor(110, 105, 100));
+
+				// Replay Button (Right-aligned)
+				if (!m.replayFilename.empty()) {
+					float repW = 58.0f;
+					float repH = 26.0f;
+					ofRectangle repBtn(rowR.getRight() - repW - 6.0f, rowY + (histRowH - repH) * 0.5f, repW, repH);
+					s_historyReplayBtns.push_back({ repBtn, m.replayFilename });
+
+					bool hovRep = repBtn.inside(mx, my);
+					ofSetColor(hovRep ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 20));
+					ofDrawRectRounded(repBtn, 3.0f);
+					ofNoFill();
+					ofSetLineWidth(1.0f);
+					ofSetColor(ink, 140);
+					ofDrawRectRounded(repBtn, 3.0f);
+					ofFill();
+					drawPixelTextCentered(uiFont, "Replay", repBtn.getCenter().x, repBtn.getCenter().y, 0.70f, ink);
+				}
+			}
+
+			if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
+
+			// Scrollbar for match history
+			if (maxHistScroll > 0.0f) {
+				float barH = std::max(18.0f, histViewH * (histViewH / totalHistH));
+				float barY = histTopY + (s_mpHistoryScroll / maxHistScroll) * (histViewH - barH);
+				ofSetColor(ink, 40);
+				ofDrawRectRounded(rightX + rightW - 6.0f, histTopY, 4.0f, histViewH, 2.0f);
+				ofSetColor(ink, 160);
+				ofDrawRectRounded(rightX + rightW - 6.0f, barY, 4.0f, barH, 2.0f);
 			}
 		}
 	} else {
@@ -26908,6 +27204,15 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 				// 2. Left Page Controls (Host, Refresh, Join Lobby - disabled while already inside a lobby)
 				if (!g_inLobby) {
+					// Check Replay buttons in Match History
+					for (const auto & rb : s_historyReplayBtns) {
+						if (rb.first.inside(x, y)) {
+							clickedUI = true;
+							loadReplay(rb.second);
+							return;
+						}
+					}
+
 					if (mpRefreshButton.inside(x, y)) {
 						clickedUI = true;
 						steamManager.refreshLobbies();
@@ -29678,20 +29983,16 @@ void ofApp::mouseScrolled(int x, int y, float scrollX, float scrollY) {
 		return;
 	}
 
-	// Handle Multiplayer Menu scrolling
-	if (currentState == STATE_MULTIPLAYER_MENU) {
-		float colW = ofGetWidth() * 0.4f;
-		float leftColX = ofGetWidth() * 0.05f;
-		float rightColX = ofGetWidth() * 0.55f;
-
-		if (x >= leftColX && x <= leftColX + colW) {
-			g_mpLobbyScroll -= scrollY * 40.0f;
-			g_mpLobbyScroll = std::max(0.0f, g_mpLobbyScroll);
-		} else if (x >= rightColX && x <= rightColX + colW) {
-			g_mpLeaderboardScroll -= scrollY * 40.0f;
-			g_mpLeaderboardScroll = std::max(0.0f, g_mpLeaderboardScroll);
+	// Handle Multiplayer Menu scrolling (Leaderboard Top Half / Match History Bottom Half)
+	if (currentState == STATE_MULTIPLAYER_MENU && !g_inLobby) {
+		if (s_mpLeaderboardRect.inside(x, y)) {
+			g_mpLeaderboardScroll -= scrollY * 26.0f;
+			return;
 		}
-		return;
+		if (s_mpHistoryRect.inside(x, y)) {
+			s_mpHistoryScroll -= scrollY * 34.0f;
+			return;
+		}
 	}
 
 	// Handle minion UI scrolling
@@ -36532,6 +36833,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			}
 			if (koboldsRemainingToPlace <= 0) break;
 			if (targetX < 0 || targetX >= BOARD_WIDTH || targetY < 0 || targetY >= BOARD_HEIGHT) break;
+			if (g_voidTiles[targetX][targetY]) break;
 			int dist = abs(targetX - koboldPlacementSourceX) + abs(targetY - koboldPlacementSourceY);
 			if (dist != 1) break;
 
@@ -36603,6 +36905,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			}
 			if (wolfSummonStage != 1 && wolfSummonStage != 2) break;
 			if (targetX < 0 || targetX >= BOARD_WIDTH || targetY < 0 || targetY >= BOARD_HEIGHT) break;
+			if (g_voidTiles[targetX][targetY]) break;
 			int dist = abs(targetX - wolfPlacementSourceX) + abs(targetY - wolfPlacementSourceY);
 			if (dist != 1) break;
 
@@ -38720,33 +39023,10 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				queueFloatingTextVisual(gridToWorld(target->x, target->y), "Executed!", ofColor::red);
 				spawnVfx(gridToWorld(target->x, target->y) + glm::vec3(0, 1.0f, 0), 3, 30); // Souls erupting from body
 
-				DeathMarker death;
-				death.x = target->x;
-				death.y = target->y;
-				death.turnDied = globalTurnCounter;
-				death.deck = target->deck;
-				graveyard.push_back(death);
+				int casterOwnerID = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) ? players[currentPlayerIndex].playerID : -1;
+				g_lastDamagerMap[target->playerID] = casterOwnerID;
 
-				bool hasOther = false;
-				for (size_t i = 0; i < players.size(); ++i) {
-					if (&players[i] != target && players[i].x == target->x && players[i].y == target->y && players[i].health > 0) {
-						hasOther = true;
-						break;
-					}
-				}
-				if (!hasOther) {
-					board[target->x][target->y].hasPlayer = false;
-				}
-
-				{
-					EffectOp kill = {};
-					kill.type = EffectOpType::MODIFY_STAT;
-					kill.data.modifyStat.targetIndex = currentCardOutcome.targetPlayerIndex;
-					kill.data.modifyStat.statType = 0; // HP
-					kill.data.modifyStat.delta = -players[currentCardOutcome.targetPlayerIndex].health;
-					kill.data.modifyStat.deltaFromSlot = -1;
-					processEffectOp(kill);
-				}
+				target->health = 0;
 			} else {
 				// FAIL: apply Sleep — consume authoritative sleep-duration from blackboard[1]
 				queueFloatingTextVisual(gridToWorld(target->x, target->y), "Sleep...", ofColor::cyan);
@@ -39295,7 +39575,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				for (const auto & c : allCards) {
 					if (c.type == (CardType)ctype) {
 						target.deck.push_back(c);
-						if (!headless && c.type != CARD_NONE) {
+						if (!headless && c.type != CARD_NONE && !target.isMinion) {
 							ofRectangle dRect = getUnitDeckScreenRect(tidx);
 							float cW, cH, sp, sx, sy;
 							getDraftCardMetrics(false, cW, cH, sp, sx, sy);
@@ -39519,7 +39799,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 		int tx = op.data.spawnUnit.toX;
 		int ty = op.data.spawnUnit.toY;
 		int sk = op.data.spawnUnit.summonKind;
-		if (tx >= 0 && tx < BOARD_WIDTH && ty >= 0 && ty < BOARD_HEIGHT) {
+		if (tx >= 0 && tx < BOARD_WIDTH && ty >= 0 && ty < BOARD_HEIGHT && !g_voidTiles[tx][ty]) {
 
 			// CRITICAL FIX: Do not rely on board[tx][ty].hasPlayer because placement clicks
 			// preemptively set it to true! Always check the authoritative players array directly.
@@ -42729,22 +43009,29 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		currentEffectSequence.blackboard[0] = deathRoll;
 		queueVisualDiceRoll(visPos, dN, dS, rawRoll, deathRoll, PURPOSE_DEATH_CHECK, currentPlayerIndex, 1.0f);
 
-		int sN = playedCard.utilityDiceNum > 0 ? playedCard.utilityDiceNum : 1;
-		int sS = playedCard.utilityDiceSides > 0 ? playedCard.utilityDiceSides : 6;
-		int rawSleepRoll = resolveDiceRollDetailed(sN, sS, rawSleep);
-		int headsTurns = 2;
-		int tailsTurns = 1;
-		auto itRec = g_cardTemplateRecords.find(normalizeCardKey(playedCard.name));
-		if (itRec != g_cardTemplateRecords.end()) {
-			std::string effLower = toLowerCopy(stripBoldTags(itRec->second.effectText));
-			if (effLower.find("heads 1") != std::string::npos && effLower.find("tails 2") != std::string::npos) {
-				headsTurns = 1;
-				tailsTurns = 2;
+		const Player * tgtP = (resolvedTargetIndex >= 0 && resolvedTargetIndex < (int)players.size()) ? &players[resolvedTargetIndex] : nullptr;
+		bool willExecute = tgtP && (deathRoll > tgtP->health || tgtP->sleepTurnsRemaining > 0);
+
+		if (!willExecute) {
+			int sN = playedCard.utilityDiceNum > 0 ? playedCard.utilityDiceNum : 1;
+			int sS = playedCard.utilityDiceSides > 0 ? playedCard.utilityDiceSides : 6;
+			int rawSleepRoll = resolveDiceRollDetailed(sN, sS, rawSleep);
+			int headsTurns = 2;
+			int tailsTurns = 1;
+			auto itRec = g_cardTemplateRecords.find(normalizeCardKey(playedCard.name));
+			if (itRec != g_cardTemplateRecords.end()) {
+				std::string effLower = toLowerCopy(stripBoldTags(itRec->second.effectText));
+				if (effLower.find("heads 1") != std::string::npos && effLower.find("tails 2") != std::string::npos) {
+					headsTurns = 1;
+					tailsTurns = 2;
+				}
 			}
+			int sleepVal = (sS == 2) ? (rawSleepRoll == 2 ? headsTurns : tailsTurns) : rawSleepRoll;
+			currentEffectSequence.blackboard[1] = sleepVal;
+			queueVisualDiceRoll(visPos, sN, sS, rawSleep, rawSleepRoll, (sS == 2) ? PURPOSE_COIN_FLIP : PURPOSE_SLEEP_DURATION, currentPlayerIndex, sS == 2 ? 0.8f : 1.0f);
+		} else {
+			currentEffectSequence.blackboard[1] = 0;
 		}
-		int sleepVal = (sS == 2) ? (rawSleepRoll == 2 ? headsTurns : tailsTurns) : rawSleepRoll;
-		currentEffectSequence.blackboard[1] = sleepVal;
-		queueVisualDiceRoll(visPos, sN, sS, rawSleep, rawSleepRoll, (sS == 2) ? PURPOSE_COIN_FLIP : PURPOSE_SLEEP_DURATION, currentPlayerIndex, sS == 2 ? 0.8f : 1.0f);
 
 		EffectOp wait = {};
 		wait.type = EffectOpType::WAIT_VISUAL;
@@ -43395,7 +43682,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 			int nx = wolfPlacementSourceX + (int)dir.x;
 			int ny = wolfPlacementSourceY + (int)dir.y;
 			if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT) {
-				if (!board[nx][ny].hasWall && !board[nx][ny].hasPlayer) {
+				if (!g_voidTiles[nx][ny] && !board[nx][ny].hasWall && !board[nx][ny].hasPlayer) {
 					board[nx][ny].isTargetable = true;
 					// Also make it green outline for visibility
 					board[nx][ny].isTargetPreview = true;
@@ -43412,7 +43699,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 			int nx = koboldPlacementSourceX + (int)dir.x;
 			int ny = koboldPlacementSourceY + (int)dir.y;
 			if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT) {
-				if (!board[nx][ny].hasWall && !board[nx][ny].hasPlayer) {
+				if (!g_voidTiles[nx][ny] && !board[nx][ny].hasWall && !board[nx][ny].hasPlayer) {
 					board[nx][ny].isTargetable = true;
 					board[nx][ny].isTargetPreview = true;
 				}
@@ -44085,7 +44372,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 
 					// 1. Special Case: Summon Walls
 					if (card.type == CARD_SUMMON_MAGIC_WALL || card.type == CARD_SUMMON_WALL || card.type == CARD_CREATE_WALL) {
-						if (!board[x][y].hasWall && !board[x][y].hasPlayer) {
+						if (!g_voidTiles[x][y] && !board[x][y].hasWall && !board[x][y].hasPlayer) {
 							isValidTarget = true;
 						}
 					}
@@ -44093,9 +44380,9 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 					else if (card.type == CARD_ROCK_CRUSH) {
 						bool rockChoiceActive = (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_ROCK_CRUSH && !interactionMenuChoice.empty());
 						if (rockChoiceActive && interactionMenuChoice == "damage") {
-							isValidTarget = (board[x][y].hasPlayer && !board[x][y].hasWall && tileHasOtherThan(x, y, currentPlayerIndex));
+							isValidTarget = (!g_voidTiles[x][y] && board[x][y].hasPlayer && !board[x][y].hasWall && tileHasOtherThan(x, y, currentPlayerIndex));
 						} else if (rockChoiceActive && interactionMenuChoice == "wall") {
-							isValidTarget = board[x][y].hasWall;
+							isValidTarget = !g_voidTiles[x][y] && board[x][y].hasWall;
 							if (!isValidTarget && board[x][y].hasPlayer) {
 								for (const auto & p : players) {
 									if (p.x == x && p.y == y && p.isWallUnit && p.health > 0) {
@@ -44105,13 +44392,13 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 								}
 							}
 						} else {
-							if (board[x][y].hasWall || board[x][y].hasPlayer) isValidTarget = true;
+							if (!g_voidTiles[x][y] && (board[x][y].hasWall || board[x][y].hasPlayer)) isValidTarget = true;
 						}
 					}
 					// 3. Default behaviors based on Targeting type
 					else {
 						if (card.targeting == TARGET_ADJACENT_UNIT) {
-							if (board[x][y].hasPlayer && !board[x][y].hasWall) {
+							if (!g_voidTiles[x][y] && board[x][y].hasPlayer && !board[x][y].hasWall) {
 								if (card.stealsTopCard) {
 									for (const auto & p : players) {
 										if (p.x == x && p.y == y && p.health > 0 && !p.deck.empty()) {
@@ -44124,9 +44411,9 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 								}
 							}
 						} else if (card.targeting == TARGET_ADJACENT_UNIT_OR_WALL) {
-							if (board[x][y].hasPlayer || board[x][y].hasWall) isValidTarget = true;
+							if (!g_voidTiles[x][y] && (board[x][y].hasPlayer || board[x][y].hasWall)) isValidTarget = true;
 						} else if (card.targeting == TARGET_EMPTY_ADJACENT) {
-							if (!board[x][y].hasPlayer && !board[x][y].hasWall) isValidTarget = true;
+							if (!g_voidTiles[x][y] && !board[x][y].hasPlayer && !board[x][y].hasWall) isValidTarget = true;
 						}
 					}
 				}

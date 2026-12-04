@@ -732,6 +732,7 @@ void SteamManager::OnLeaderboardScoresDownloaded(LeaderboardScoresDownloaded_t *
 		LeaderboardEntry entry;
 		entry.rank = leaderboardEntry.m_nGlobalRank;
 		entry.score = leaderboardEntry.m_nScore;
+		entry.steamID = leaderboardEntry.m_steamIDUser.ConvertToUint64();
 		const char * name = SteamAPI_ISteamFriends_GetFriendPersonaName((intptr_t)SteamFriends(), leaderboardEntry.m_steamIDUser.ConvertToUint64());
 		entry.name = name ? name : "Unknown";
 		currentLeaderboard.push_back(entry);

@@ -23,6 +23,7 @@ public:
 		int rank;
 		std::string name;
 		int score;
+		uint64_t steamID = 0;
 	};
 
 	SteamManager();
