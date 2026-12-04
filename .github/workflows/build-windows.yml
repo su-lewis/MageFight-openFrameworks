@@ -31,11 +31,11 @@ jobs:
         $tarExe = "C:\Program Files\Git\usr\bin\tar.exe"
         $cygpathExe = "C:\Program Files\Git\usr\bin\cygpath.exe"
 
-        gh release download toolchain-mingw64-v1 -R "${{ github.repository }}" -p "msys64-mingw64.tar.7z" -p "openFrameworks-0.12.0-mingw64.tar.7z" -D "$env:RUNNER_TEMP"
+        gh release download toolchain-ucrt64-v1 -R "${{ github.repository }}" -p "msys64-ucrt64.tar.7z" -p "openFrameworks-0.12.1-ucrt64.tar.7z" -D "$env:RUNNER_TEMP"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
         New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\msys64" | Out-Null
-        7z x "$env:RUNNER_TEMP\msys64-mingw64.tar.7z" "-o$env:RUNNER_TEMP" -y
+        7z x "$env:RUNNER_TEMP\msys64-ucrt64.tar.7z" "-o$env:RUNNER_TEMP" -y
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $msysTarPosix = (& $cygpathExe -u "$env:RUNNER_TEMP\msys64.tar").Trim()
         Push-Location "$env:RUNNER_TEMP\msys64"
@@ -43,10 +43,10 @@ jobs:
         $tarExit = $LASTEXITCODE
         Pop-Location
         if ($tarExit -ne 0) { exit $tarExit }
-        Remove-Item "$env:RUNNER_TEMP\msys64-mingw64.tar.7z", "$env:RUNNER_TEMP\msys64.tar"
+        Remove-Item "$env:RUNNER_TEMP\msys64-ucrt64.tar.7z", "$env:RUNNER_TEMP\msys64.tar"
 
         New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\openFrameworks" | Out-Null
-        7z x "$env:RUNNER_TEMP\openFrameworks-0.12.0-mingw64.tar.7z" "-o$env:RUNNER_TEMP" -y
+        7z x "$env:RUNNER_TEMP\openFrameworks-0.12.1-ucrt64.tar.7z" "-o$env:RUNNER_TEMP" -y
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $ofTarPosix = (& $cygpathExe -u "$env:RUNNER_TEMP\of.tar").Trim()
         Push-Location "$env:GITHUB_WORKSPACE\openFrameworks"
@@ -54,13 +54,13 @@ jobs:
         $tarExit = $LASTEXITCODE
         Pop-Location
         if ($tarExit -ne 0) { exit $tarExit }
-        Remove-Item "$env:RUNNER_TEMP\openFrameworks-0.12.0-mingw64.tar.7z", "$env:RUNNER_TEMP\of.tar"
+        Remove-Item "$env:RUNNER_TEMP\openFrameworks-0.12.1-ucrt64.tar.7z", "$env:RUNNER_TEMP\of.tar"
 
         $wrapDir = "$env:RUNNER_TEMP\msys2-wrap"
         New-Item -ItemType Directory -Force -Path $wrapDir | Out-Null
         @"
         @echo off
-        set MSYSTEM=MINGW64
+        set MSYSTEM=UCRT64
         set CHERE_INVOKING=1
         "$env:RUNNER_TEMP\msys64\usr\bin\bash.exe" -leo pipefail %*
         "@ | Set-Content -Path "$wrapDir\msys2.cmd" -Encoding ASCII
@@ -206,7 +206,7 @@ jobs:
       run: |
         cd openFrameworks/apps/myApps/MageFight/bin
         echo "Copying required MSYS2 DLLs..."
-        ldd MageFight.exe | grep -o '/mingw64/bin/[^ ]*\.dll' | sort -u | xargs -I{} cp "{}" .
+        ldd MageFight.exe | grep -o '/ucrt64/bin/[^ ]*\.dll' | sort -u | xargs -I{} cp "{}" .
         echo "Checking for any missing DLLs:"
         ldd MageFight.exe | grep -i "not found" && exit 1 || true
 

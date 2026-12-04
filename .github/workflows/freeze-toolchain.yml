@@ -19,21 +19,20 @@ jobs:
       id: msys2
       uses: msys2/setup-msys2@v2
       with:
-        msystem: MINGW64
+        msystem: UCRT64
         update: true
         cache: false
-        suppress-deprecation-warnings: msystem-mingw64
         install: >-
           base-devel
-          mingw-w64-x86_64-gcc
-          mingw-w64-x86_64-make
-          mingw-w64-x86_64-cmake
-          mingw-w64-x86_64-ninja
-          mingw-w64-x86_64-gdb
-          mingw-w64-x86_64-pkgconf
-          mingw-w64-x86_64-wget
-          mingw-w64-x86_64-zeromq
-          mingw-w64-x86_64-cppzmq
+          mingw-w64-ucrt-x86_64-gcc
+          mingw-w64-ucrt-x86_64-make
+          mingw-w64-ucrt-x86_64-cmake
+          mingw-w64-ucrt-x86_64-ninja
+          mingw-w64-ucrt-x86_64-gdb
+          mingw-w64-ucrt-x86_64-pkgconf
+          mingw-w64-ucrt-x86_64-wget
+          mingw-w64-ucrt-x86_64-zeromq
+          mingw-w64-ucrt-x86_64-cppzmq
           unzip
           curl
           rsync
@@ -43,7 +42,7 @@ jobs:
         curl -fL -o glfw-3.5.1.tar.gz https://github.com/glfw/glfw/archive/refs/tags/3.5.1.tar.gz
         tar -xzf glfw-3.5.1.tar.gz
         cmake -S glfw-3.5.1 -B glfw-build -G Ninja \
-          -DCMAKE_INSTALL_PREFIX=/mingw64 \
+          -DCMAKE_INSTALL_PREFIX=/ucrt64 \
           -DCMAKE_BUILD_TYPE=Release \
           -DBUILD_SHARED_LIBS=ON \
           -DGLFW_BUILD_EXAMPLES=OFF \
@@ -51,17 +50,18 @@ jobs:
           -DGLFW_BUILD_DOCS=OFF
         cmake --build glfw-build
         cmake --install glfw-build
-        cp -f /mingw64/lib/libglfw3dll.a /mingw64/lib/libglfw3.dll.a 2>/dev/null || true
+        cp -f /ucrt64/lib/libglfw3dll.a /ucrt64/lib/libglfw3.dll.a 2>/dev/null || true
         rm -rf glfw-3.5.1 glfw-build glfw-3.5.1.tar.gz
 
     - name: Download, Patch, and Build Core OF
       run: |
-        curl -L -o of.zip https://github.com/openframeworks/openFrameworks/releases/download/0.12.0/of_v0.12.0_msys2_mingw64_release.zip
+        curl -fL -o of.zip https://github.com/openframeworks/openFrameworks/releases/download/0.12.1/of_v0.12.1_msys2_ucrt64_release.zip
         unzip -q of.zip
-        mv of_v0.12.0_msys2_mingw64_release openFrameworks
+        mv of_v0.12.1_msys2_ucrt64_release openFrameworks
         rm -f of.zip
         cd openFrameworks/scripts/msys2
 
+        sed -i 's/mingw-w64-x86_64-/mingw-w64-ucrt-x86_64-/g' install_dependencies.sh
         sed -i 's/FreeImage/freeimage/g' install_dependencies.sh
         sed -i -E 's/[^[:space:]]*rtaudio[^[:space:]]*//gI' install_dependencies.sh
         sed -i -E 's/[^[:space:]]*libusb[^[:space:]]*//gI' install_dependencies.sh
@@ -72,9 +72,9 @@ jobs:
         pacman -Su --noconfirm
         ./install_dependencies.sh --noconfirm
 
-        mkdir -p /mingw64/lib/pkgconfig
-        cat << 'EOF' > /mingw64/lib/pkgconfig/glm.pc
-        prefix=/mingw64
+        mkdir -p /ucrt64/lib/pkgconfig
+        cat << 'EOF' > /ucrt64/lib/pkgconfig/glm.pc
+        prefix=/ucrt64
         includedir=${prefix}/include
         Name: GLM
         Description: OpenGL Mathematics
@@ -82,8 +82,8 @@ jobs:
         Cflags: -I${includedir}
         EOF
 
-        cat << 'EOF' > /mingw64/lib/pkgconfig/rtaudio.pc
-        prefix=/mingw64
+        cat << 'EOF' > /ucrt64/lib/pkgconfig/rtaudio.pc
+        prefix=/ucrt64
         includedir=${prefix}/include
         Name: rtaudio
         Description: RtAudio dummy
@@ -91,7 +91,7 @@ jobs:
         Libs:
         Cflags:
         EOF
-        ar cr /mingw64/lib/librtaudio.a
+        ar cr /ucrt64/lib/librtaudio.a
 
         find ../../libs/openFrameworksCompiled/ -type f -name "*.mk" -exec sed -i -E 's/[^[:space:]]*rtaudio[^[:space:]]*//gI' {} +
         find ../../libs/openFrameworks/ -type f \( -name "*.h" -o -name "*.cpp" \) -exec sed -i 's/#define OF_SOUNDSTREAM_RTAUDIO/\/\/#define OF_SOUNDSTREAM_RTAUDIO/g' {} +
@@ -139,13 +139,13 @@ jobs:
 
         & "C:\Program Files\Git\usr\bin\tar.exe" --force-local -cf "$env:RUNNER_TEMP\msys64.tar" -C $msysPath .
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        7z a -mx=5 -mmt=on "$env:RUNNER_TEMP\msys64-mingw64.tar.7z" "$env:RUNNER_TEMP\msys64.tar"
+        7z a -mx=5 -mmt=on "$env:RUNNER_TEMP\msys64-ucrt64.tar.7z" "$env:RUNNER_TEMP\msys64.tar"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Remove-Item "$env:RUNNER_TEMP\msys64.tar"
 
         & "C:\Program Files\Git\usr\bin\tar.exe" --force-local -cf "$env:RUNNER_TEMP\of.tar" -C "$env:GITHUB_WORKSPACE\openFrameworks" .
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        7z a -mx=5 -mmt=on "$env:RUNNER_TEMP\openFrameworks-0.12.0-mingw64.tar.7z" "$env:RUNNER_TEMP\of.tar"
+        7z a -mx=5 -mmt=on "$env:RUNNER_TEMP\openFrameworks-0.12.1-ucrt64.tar.7z" "$env:RUNNER_TEMP\of.tar"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Remove-Item "$env:RUNNER_TEMP\of.tar"
 
@@ -154,17 +154,17 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        TAG="toolchain-mingw64-v1"
+        TAG="toolchain-ucrt64-v1"
         if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
           gh release upload "$TAG" -R "${{ github.repository }}" \
-            "$RUNNER_TEMP/msys64-mingw64.tar.7z" \
-            "$RUNNER_TEMP/openFrameworks-0.12.0-mingw64.tar.7z" \
+            "$RUNNER_TEMP/msys64-ucrt64.tar.7z" \
+            "$RUNNER_TEMP/openFrameworks-0.12.1-ucrt64.tar.7z" \
             --clobber
         else
           gh release create "$TAG" -R "${{ github.repository }}" \
-            "$RUNNER_TEMP/msys64-mingw64.tar.7z" \
-            "$RUNNER_TEMP/openFrameworks-0.12.0-mingw64.tar.7z" \
+            "$RUNNER_TEMP/msys64-ucrt64.tar.7z" \
+            "$RUNNER_TEMP/openFrameworks-0.12.1-ucrt64.tar.7z" \
             --prerelease \
-            --title "Frozen Windows Toolchain (MINGW64 + OF 0.12.0)" \
-            --notes "Self-contained MSYS2 MINGW64 + openFrameworks 0.12.0 + GLFW 3.5.1 snapshot."
+            --title "Frozen Windows Toolchain (UCRT64 + OF 0.12.1)" \
+            --notes "Self-contained MSYS2 UCRT64 + openFrameworks 0.12.1 + GLFW 3.5.1 snapshot."
         fi
