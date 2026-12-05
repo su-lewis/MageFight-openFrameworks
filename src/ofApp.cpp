@@ -817,6 +817,9 @@ static int settingsInWorldHPMode = 0; // 0 = Always, 1 = On Hover, 2 = Off
 static ofRectangle settingsInWorldHPBtn;
 static ofRectangle settingsInWorldHPLeftBtn;
 static ofRectangle settingsInWorldHPRightBtn;
+static bool s_settingsOneTileMove = false;
+static ofRectangle s_settingsMoveModeLeftBtn;
+static ofRectangle s_settingsMoveModeRightBtn;
 
 // File-scope UI scale so free helper functions (like getUIScaleFromHeight) can access it
 static float g_settingsUIScale = 1.0f;
@@ -2261,6 +2264,15 @@ static ofRectangle s_campaignBossDeckRect;
 static int s_campaignInspectingPile = 0; // 0=None, 1=Permanent Deck, 2=Boss Deck
 static float s_campaignPileHoverLeaveTime = 0.0f;
 
+static bool isDevCampaignBuild() {
+#if !defined(NDEBUG) || defined(MAGEFIGHT_DEV_BUILD)
+	return true;
+#else
+	const char * devEnv = std::getenv("MAGEFIGHT_DEV_CAMPAIGN");
+	return (devEnv != nullptr && std::strcmp(devEnv, "1") == 0);
+#endif
+}
+
 static std::string getCampaignProgressPath() {
 	std::string dir = ofToDataPath("", true);
 	for (char & c : dir) {
@@ -2272,7 +2284,7 @@ static std::string getCampaignProgressPath() {
 	dir += "/Saves";
 	ofDirectory d(dir);
 	if (!d.exists()) d.create(true);
-	return dir + "/campaign_progress.json";
+	return dir + (isDevCampaignBuild() ? "/campaign_progress_dev.json" : "/campaign_progress.json");
 }
 
 static void saveCampaignProgress() {
@@ -2303,7 +2315,7 @@ static void saveCampaignProgress() {
 	try {
 		ofSaveJson(getCampaignProgressPath(), j);
 	} catch (...) {
-		ofLogError("Campaign") << "Failed to save campaign_progress.json";
+		ofLogError("Campaign") << "Failed to save campaign progress";
 	}
 }
 
@@ -2315,33 +2327,42 @@ static void loadCampaignProgress() {
 	s_campaignPermanentDeckIDs.clear();
 
 	std::string path = getCampaignProgressPath();
-	if (!ofFile(path).exists()) {
-		saveCampaignProgress();
-		return;
+	if (ofFile(path).exists()) {
+		try {
+			ofJson j = ofLoadJson(path);
+			s_campaignHighestUnlocked = std::clamp(j.value("highestUnlocked", 1), 1, 15);
+			s_equippedPlayerSkin = j.value("equippedSkin", std::string("Wizard"));
+			if (j.contains("completedNormal") && j["completedNormal"].is_array()) {
+				for (const auto & v : j["completedNormal"])
+					s_campaignCompletedNormal.insert(v.get<int>());
+			}
+			if (j.contains("completedChallenge") && j["completedChallenge"].is_array()) {
+				for (const auto & v : j["completedChallenge"])
+					s_campaignCompletedChallenge.insert(v.get<int>());
+			}
+			if (j.contains("rewardClaimed") && j["rewardClaimed"].is_array()) {
+				for (const auto & v : j["rewardClaimed"])
+					s_campaignRewardClaimedLevels.insert(v.get<int>());
+			}
+			if (j.contains("permanentDeck") && j["permanentDeck"].is_array()) {
+				for (const auto & v : j["permanentDeck"])
+					s_campaignPermanentDeckIDs.push_back(v.get<int>());
+			}
+			s_selectedCampaignLevel = s_campaignHighestUnlocked;
+		} catch (...) {
+			ofLogError("Campaign") << "Failed to load campaign progress";
+		}
 	}
-	try {
-		ofJson j = ofLoadJson(path);
-		s_campaignHighestUnlocked = std::clamp(j.value("highestUnlocked", 1), 1, 15);
-		s_equippedPlayerSkin = j.value("equippedSkin", std::string("Wizard"));
-		if (j.contains("completedNormal") && j["completedNormal"].is_array()) {
-			for (const auto & v : j["completedNormal"])
-				s_campaignCompletedNormal.insert(v.get<int>());
+
+	if (isDevCampaignBuild()) {
+		s_campaignHighestUnlocked = 15;
+		for (int lv = 1; lv <= 15; ++lv) {
+			s_campaignCompletedNormal.insert(lv);
+			s_campaignCompletedChallenge.insert(lv);
 		}
-		if (j.contains("completedChallenge") && j["completedChallenge"].is_array()) {
-			for (const auto & v : j["completedChallenge"])
-				s_campaignCompletedChallenge.insert(v.get<int>());
-		}
-		if (j.contains("rewardClaimed") && j["rewardClaimed"].is_array()) {
-			for (const auto & v : j["rewardClaimed"])
-				s_campaignRewardClaimedLevels.insert(v.get<int>());
-		}
-		if (j.contains("permanentDeck") && j["permanentDeck"].is_array()) {
-			for (const auto & v : j["permanentDeck"])
-				s_campaignPermanentDeckIDs.push_back(v.get<int>());
-		}
-		s_selectedCampaignLevel = s_campaignHighestUnlocked;
-	} catch (...) {
-		ofLogError("Campaign") << "Failed to load campaign_progress.json";
+		s_selectedCampaignLevel = 15;
+	} else if (!ofFile(path).exists()) {
+		saveCampaignProgress();
 	}
 }
 static bool isPlayerSkinUnlocked(const PlayerSkinDef & def, int localLevel) {
@@ -15409,10 +15430,28 @@ void ofApp::drawSettingsMenu() {
 
 	std::string scaleTxt = "UI Scale: " + std::to_string((int)std::round(settingsUIScale * 100.0f)) + "%";
 	drawPixelTextCentered(uiFont, scaleTxt, rightX + (rightW * 0.5f), rY + btnH * 0.5f, kBookBodyScale, ink);
-	rY += (btnH + 20.0f);
+	rY += (btnH + 8.0f);
+
+	// 3. Movement Mode Toggle (Path vs 1-Tile Always On)
+	s_settingsMoveModeLeftBtn.set(rightX, rY, arrowW, btnH);
+	s_settingsMoveModeRightBtn.set(rightX + rightW - arrowW, rY, arrowW, btnH);
+	bool hovMoveL = s_settingsMoveModeLeftBtn.inside(mx, my);
+	bool hovMoveR = s_settingsMoveModeRightBtn.inside(mx, my);
+
+	ofSetColor(hovMoveL ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
+	ofDrawRectRounded(s_settingsMoveModeLeftBtn, 3.0f);
+	drawPixelTextCentered(uiFont, "<", s_settingsMoveModeLeftBtn.getCenter().x, s_settingsMoveModeLeftBtn.getCenter().y, kBookSubheaderScale, ink);
+
+	ofSetColor(hovMoveR ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
+	ofDrawRectRounded(s_settingsMoveModeRightBtn, 3.0f);
+	drawPixelTextCentered(uiFont, ">", s_settingsMoveModeRightBtn.getCenter().x, s_settingsMoveModeRightBtn.getCenter().y, kBookSubheaderScale, ink);
+
+	std::string moveModeTxt = s_settingsOneTileMove ? "Movement: 1-Tile" : "Movement: Path";
+	drawPixelTextCentered(uiFont, moveModeTxt, rightX + (rightW * 0.5f), rY + btnH * 0.5f, kBookBodyScale, ink);
+	rY += (btnH + 12.0f);
 
 	// --- CONTROLS REFERENCE TABLE ---
-	rY += 14.0f;
+	rY += 6.0f;
 	drawBookSectionHeader("CONTROLS", rY, rightX, 110.0f);
 
 	std::vector<std::pair<std::string, std::string>> keys = {
@@ -19573,6 +19612,27 @@ void ofApp::prepareGameVisualState() {
 	updateDebugRects();
 
 	if (hasUnlimitedAP) currentAP = 99;
+
+	if (s_settingsOneTileMove && currentState == STATE_GAMEPLAY && !g_isGameOver && !isReplayMode
+		&& isMyTurn() && isCurrentPlayerLocal() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()
+		&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1) {
+		selectedPieceGridX = players[currentPlayerIndex].x;
+		selectedPieceGridY = players[currentPlayerIndex].y;
+		calculateHighlights();
+
+		if (hoveredCardIndex == -1 && !isPlayerAnimating && !isProcessingEffect && !isEarthquakeActive && currentAP >= 1) {
+			ofVec2f bPos = mouseToBoard(ofGetMouseX(), ofGetMouseY());
+			int gx = (int)floor(bPos.x);
+			int gy = (int)floor(bPos.y);
+			if (gx >= 0 && gx < BOARD_WIDTH && gy >= 0 && gy < BOARD_HEIGHT && board[gx][gy].isHighlighted) {
+				hoverPath = findShortestPath({ (float)selectedPieceGridX, (float)selectedPieceGridY }, { (float)gx, (float)gy });
+			} else {
+				hoverPath.clear();
+			}
+		} else {
+			hoverPath.clear();
+		}
+	}
 }
 
 #define CHECK_NEEDS_RELOCATE_INLINE(playerIdx, outNeeds)                                                                          \
@@ -22999,7 +23059,9 @@ void ofApp::drawGame() {
 		// (Outlines drawn earlier before per-tile loop)
 
 		// 5. Tactical Dungeon Trail: Clean connected path with directional step chevrons
-		if ((playerAction == PIECE_SELECTED) && hoverPath.size() > 1) {
+		bool showOneTilePath = s_settingsOneTileMove && isMyTurn() && isCurrentPlayerLocal()
+			&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1 && hoveredCardIndex == -1 && !isPlayerAnimating;
+		if ((playerAction == PIECE_SELECTED || showOneTilePath) && hoverPath.size() > 1) {
 			glDepthMask(GL_FALSE);
 			ofEnableDepthTest();
 			ofPushStyle();
@@ -24333,7 +24395,9 @@ void ofApp::drawGame() {
 	};
 
 	// --- 1. MOVEMENT PATH AP COST BADGE (CIRCULAR WITH -X NUMBER) ---
-	if ((playerAction == PIECE_SELECTED) && hoverPath.size() > 1) {
+	bool showOneTileBadge = s_settingsOneTileMove && isMyTurn() && isCurrentPlayerLocal()
+		&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1 && hoveredCardIndex == -1 && !isPlayerAnimating;
+	if ((playerAction == PIECE_SELECTED || showOneTileBadge) && hoverPath.size() > 1) {
 		int apCost = (int)hoverPath.size() - 1;
 		glm::vec3 destWorld = gridToWorld(hoverPath.back().x, hoverPath.back().y);
 		glm::vec3 destScreen = getActiveCamera().worldToScreen(destWorld + glm::vec3(0, 0.4f, 0));
@@ -25910,7 +25974,8 @@ void ofApp::mouseMoved(int x, int y) {
 					|| (selectedCardIndex != -1)
 					|| (cardInteractionState == CARD_INTERACTION_STATE_TARGETING)
 					|| (cardInteractionState == CARD_INTERACTION_STATE_PLACING);
-				bool isMovingMode = (playerAction == PIECE_SELECTED);
+				bool isMovingMode = (playerAction == PIECE_SELECTED)
+					|| (s_settingsOneTileMove && isMyTurn() && isCurrentPlayerLocal() && !isTargetingMode && hoveredCardIndex == -1 && currentAP >= 1 && !isPlayerAnimating);
 
 				if (!isTargetingMode && board[gx][gy].hasPlayer && newHoverType == HOVER_NONE) {
 					// FOG OF WAR CHECK: Do not allow hovering units through the fog
@@ -25997,7 +26062,13 @@ void ofApp::mouseMoved(int x, int y) {
 		// FIX: Removed the isDiceSpinning lock here!
 		// You can now freely hover over decks, tooltips, and the UI while dice spin!
 
-		if (playerAction == PIECE_SELECTED) {
+		bool isOneTileMoving = s_settingsOneTileMove && isMyTurn() && isCurrentPlayerLocal()
+			&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1 && hoveredCardIndex == -1 && currentAP >= 1 && !isPlayerAnimating;
+		if (playerAction == PIECE_SELECTED || isOneTileMoving) {
+			if (s_settingsOneTileMove && !players.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+				selectedPieceGridX = players[currentPlayerIndex].x;
+				selectedPieceGridY = players[currentPlayerIndex].y;
+			}
 			ofVec2f boardPos = mouseToBoard(x, y);
 			int gridX = floor(boardPos.x), gridY = floor(boardPos.y);
 			if (gridX != lastHoverGridPos.x || gridY != lastHoverGridPos.y) {
@@ -26061,9 +26132,8 @@ void ofApp::mouseMoved(int x, int y) {
 				} else {
 					// SECURITY FIX: Do not clear board highlights if the player is actively aiming a spell or placing a unit!
 					if (cardInteractionState != CARD_INTERACTION_STATE_TARGETING && cardInteractionState != CARD_INTERACTION_STATE_PLACING) {
-						if (playerAction == PIECE_SELECTED) {
-							// If a unit is selected for movement, ONLY wipe the red/green card preview tiles,
-							// do NOT call clearHighlights() as that wipes the movement path!
+						if (playerAction == PIECE_SELECTED || s_settingsOneTileMove) {
+							// Keep movement highlights intact when unhovering a card
 							calculateTargetHighlights(-1);
 						} else {
 							clearHighlights();
@@ -28107,6 +28177,15 @@ void ofApp::mousePressed(int x, int y, int button) {
 				saveSettings();
 				return;
 			}
+			if (s_settingsMoveModeLeftBtn.inside(x, y) || s_settingsMoveModeRightBtn.inside(x, y)) {
+				s_settingsOneTileMove = !s_settingsOneTileMove;
+				if (!s_settingsOneTileMove) {
+					playerAction = NONE;
+					clearHighlights();
+				}
+				saveSettings();
+				return;
+			}
 		}
 		return; // Consume settings clicks
 	}
@@ -28275,7 +28354,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 		if (playerAction == PIECE_SELECTED) {
 			playerAction = NONE;
-			clearHighlights();
+			if (!s_settingsOneTileMove) clearHighlights();
 		}
 		return;
 	}
@@ -29527,8 +29606,10 @@ void ofApp::mousePressed(int x, int y, int button) {
 		if (button == OF_MOUSE_BUTTON_LEFT) {
 			int foundClickIndex = hoveredCardIndex;
 			if (foundClickIndex != -1) {
-				playerAction = NONE;
-				clearHighlights();
+				if (!s_settingsOneTileMove) {
+					playerAction = NONE;
+					clearHighlights();
+				}
 				return;
 			}
 		}
@@ -29746,9 +29827,8 @@ void ofApp::mousePressed(int x, int y, int button) {
 				}
 			}
 
-			// Clicked Self? Select for Movement.
-			// When PIECE_SELECTED is already active, only unselect if clicking own tile, never if clicking destination
-			if (board[gridX][gridY].hasPlayer && gridX == controlledPlayer->x && gridY == controlledPlayer->y && playerAction != PIECE_SELECTED) {
+			// Clicked Self? Select for Movement (only needed in Path movement mode).
+			if (!s_settingsOneTileMove && board[gridX][gridY].hasPlayer && gridX == controlledPlayer->x && gridY == controlledPlayer->y && playerAction != PIECE_SELECTED) {
 				selectedPieceGridX = controlledPlayer->x;
 				selectedPieceGridY = controlledPlayer->y;
 				playerAction = PIECE_SELECTED;
@@ -29759,7 +29839,10 @@ void ofApp::mousePressed(int x, int y, int button) {
 			}
 
 			// Clicked Move Destination?
-			if (playerAction == PIECE_SELECTED) {
+			if (playerAction == PIECE_SELECTED || s_settingsOneTileMove) {
+				if (board[gridX][gridY].isHighlighted && hoverPath.size() <= 1) {
+					hoverPath = findShortestPath({ (float)controlledPlayer->x, (float)controlledPlayer->y }, { (float)gridX, (float)gridY });
+				}
 				if (board[gridX][gridY].isHighlighted && !hoverPath.empty()) {
 
 					// --- GHOST FORM LOGIC: Check if destination is valid ---
@@ -30285,7 +30368,7 @@ void ofApp::mouseReleased(int x, int y, int button) {
 		}
 		if (playerAction == PIECE_SELECTED) {
 			playerAction = NONE;
-			clearHighlights();
+			if (!s_settingsOneTileMove) clearHighlights();
 		}
 		return;
 	}
@@ -35637,10 +35720,19 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 		// Execute deterministic move: find the unit at fromX,fromY and apply movement
 		ofLogNotice("Lockstep") << "Execute CMD_MOVE_UNIT: from=(" << fromX << "," << fromY << ") to=(" << toX << "," << toY << ")";
 		int unitIndex = -1;
-		for (size_t i = 0; i < players.size(); ++i) {
-			if (players[i].x == fromX && players[i].y == fromY) {
-				unitIndex = (int)i;
-				break;
+		if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()
+			&& players[currentPlayerIndex].health > 0
+			&& players[currentPlayerIndex].x == fromX && players[currentPlayerIndex].y == fromY) {
+			unitIndex = currentPlayerIndex;
+		} else {
+			for (size_t i = 0; i < players.size(); ++i) {
+				if (players[i].health > 0 && players[i].x == fromX && players[i].y == fromY) {
+					int owner = players[i].isMinion ? players[i].ownerID : players[i].playerID;
+					if (!isMultiplayer || owner == (int)cmd.playerID) {
+						unitIndex = (int)i;
+						break;
+					}
+				}
 			}
 		}
 		if (unitIndex < 0) {
@@ -47492,13 +47584,21 @@ void ofApp::calculateHighlights() {
 		}
 	}
 
+	if (players.empty() || currentPlayerIndex < 0 || currentPlayerIndex >= (int)players.size()) return;
+	Player & p = players[currentPlayerIndex]; // Get current player
+
+	int originX = s_settingsOneTileMove ? p.x : selectedPieceGridX;
+	int originY = s_settingsOneTileMove ? p.y : selectedPieceGridY;
+	if (originX < 0 || originX >= BOARD_WIDTH || originY < 0 || originY >= BOARD_HEIGHT) return;
+
+	int maxMoveRange = s_settingsOneTileMove ? std::min(1, currentAP) : currentAP;
+	if (maxMoveRange <= 0) return;
+
 	std::queue<std::pair<glm::vec2, int>> q;
-	glm::vec2 startPos = { (float)selectedPieceGridX, (float)selectedPieceGridY };
+	glm::vec2 startPos = { (float)originX, (float)originY };
 
 	q.push({ startPos, 0 });
 	board[(int)startPos.x][(int)startPos.y].visited = true;
-
-	Player & p = players[currentPlayerIndex]; // Get current player
 
 	while (!q.empty()) {
 		auto current = q.front();
@@ -47516,7 +47616,7 @@ void ofApp::calculateHighlights() {
 			int nextCost = currentCost + 1;
 
 			// Basic Bounds Check
-			if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !g_voidTiles[nx][ny] && !board[nx][ny].visited && nextCost <= currentAP) {
+			if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !g_voidTiles[nx][ny] && !board[nx][ny].visited && nextCost <= maxMoveRange) {
 
 				// --- GHOST WALL LOGIC ---
 				bool isWall = board[nx][ny].hasWall;
@@ -51071,6 +51171,7 @@ void ofApp::saveSettings() {
 	ofJson json;
 	json["settingsVersion"] = 2; // Incremented settings format
 	json["inWorldHPMode"] = settingsInWorldHPMode;
+	json["oneTileMove"] = s_settingsOneTileMove;
 	json["masterVolume"] = settingsMasterVolume;
 	json["menuVolume"] = settingsMenuVolume;
 	json["sfxVolume"] = settingsSfxVolume;
@@ -51149,6 +51250,7 @@ void ofApp::loadSettings() {
 		}
 
 		settingsInWorldHPMode = json.value("inWorldHPMode", settingsInWorldHPMode);
+		s_settingsOneTileMove = json.value("oneTileMove", false);
 		settingsMasterVolume = json.value("masterVolume", settingsMasterVolume);
 		settingsMenuVolume = json.value("menuVolume", settingsMenuVolume);
 		settingsSfxVolume = json.value("sfxVolume", settingsSfxVolume);
