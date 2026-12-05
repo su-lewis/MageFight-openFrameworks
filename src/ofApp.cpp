@@ -817,7 +817,7 @@ static int settingsInWorldHPMode = 0; // 0 = Always, 1 = On Hover, 2 = Off
 static ofRectangle settingsInWorldHPBtn;
 static ofRectangle settingsInWorldHPLeftBtn;
 static ofRectangle settingsInWorldHPRightBtn;
-static bool s_settingsOneTileMove = false;
+static bool s_settingsOneTileMove = true;
 static ofRectangle s_settingsMoveModeLeftBtn;
 static ofRectangle s_settingsMoveModeRightBtn;
 
@@ -2265,12 +2265,43 @@ static int s_campaignInspectingPile = 0; // 0=None, 1=Permanent Deck, 2=Boss Dec
 static float s_campaignPileHoverLeaveTime = 0.0f;
 
 static bool isDevCampaignBuild() {
+	if (const char * devEnv = std::getenv("MAGEFIGHT_DEV_CAMPAIGN")) {
+		if (std::strcmp(devEnv, "0") == 0) return false;
+		if (std::strcmp(devEnv, "1") == 0) return true;
+	}
 #if !defined(NDEBUG) || defined(MAGEFIGHT_DEV_BUILD)
 	return true;
 #else
-	const char * devEnv = std::getenv("MAGEFIGHT_DEV_CAMPAIGN");
-	return (devEnv != nullptr && std::strcmp(devEnv, "1") == 0);
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	auto hasSrcOfAppUpward = [&](fs::path p) -> bool {
+		if (p.empty()) return false;
+		p = fs::weakly_canonical(p, ec);
+		for (int up = 0; up < 6; ++up) {
+			if (fs::exists(p / "src" / "ofApp.cpp", ec)) return true;
+			if (!p.has_parent_path() || p == p.parent_path()) break;
+			p = p.parent_path();
+		}
+		return false;
+	};
+
+	if (hasSrcOfAppUpward(fs::current_path(ec))) return true;
+	if (hasSrcOfAppUpward(fs::path(ofToDataPath("", true)))) return true;
+	if (hasSrcOfAppUpward(fs::path(ofFilePath::getCurrentExeDir()))) return true;
+	return false;
 #endif
+}
+
+static int getEffectiveLocalLevel(SteamManager & sm) {
+	return isDevCampaignBuild() ? 999 : sm.getLocalLevel();
+}
+
+static int getEffectiveLocalXP(SteamManager & sm) {
+	return isDevCampaignBuild() ? 999 : sm.getLocalXP();
+}
+
+static int getEffectiveXPRequiredForLevel(SteamManager & sm, int lvl) {
+	return isDevCampaignBuild() ? 999 : sm.getXPRequiredForLevel(lvl);
 }
 
 static std::string getCampaignProgressPath() {
@@ -2361,11 +2392,13 @@ static void loadCampaignProgress() {
 			s_campaignCompletedChallenge.insert(lv);
 		}
 		s_selectedCampaignLevel = 15;
+		ofLogNotice("Campaign") << "Dev build detected: unlocked all 15 stages & Level/XP 999.";
 	} else if (!ofFile(path).exists()) {
 		saveCampaignProgress();
 	}
 }
 static bool isPlayerSkinUnlocked(const PlayerSkinDef & def, int localLevel) {
+	if (isDevCampaignBuild()) return true;
 	if (def.requiredChallengeStage == -1) {
 		for (int lv = 1; lv <= 15; ++lv) {
 			if (s_campaignCompletedChallenge.count(lv) == 0) return false;
@@ -10495,7 +10528,7 @@ void ofApp::setup() {
 		}
 
 		// --- SET DEFAULTS BEFORE LOADING ---
-		g_windowModeState = 1; // Default to True Fullscreen (Guarantees Alt+Tab in Proton)
+		g_windowModeState = 2; // Default to Borderless Fullscreen
 		isFullscreen = true;
 
 		int monitorRefreshRate = 60;
@@ -13992,9 +14025,9 @@ void ofApp::draw() {
 				ofDrawRectRounded(panel, 16.0f * uiScaleL);
 				ofFill();
 
-				int curLvl = steamManager.getLocalLevel();
-				int curXP = steamManager.getLocalXP();
-				int nextReq = steamManager.getXPRequiredForLevel(curLvl);
+				int curLvl = getEffectiveLocalLevel(steamManager);
+				int curXP = getEffectiveLocalXP(steamManager);
+				int nextReq = getEffectiveXPRequiredForLevel(steamManager, curLvl);
 				float xpPct = (nextReq > 0) ? std::clamp((float)curXP / (float)nextReq, 0.0f, 1.0f) : 1.0f;
 
 				float xpBarW = panelW * 0.70f;
@@ -15212,7 +15245,7 @@ void ofApp::drawMainMenu() {
 	int localElo = steamManager.getLocalElo();
 	int displayElo = (localElo > 0) ? localElo : 1000;
 	auto rank = getMageRank(displayElo);
-	int localLvl = steamManager.getLocalLevel();
+	int localLvl = getEffectiveLocalLevel(steamManager);
 
 	std::string rankStr = "Lv." + std::to_string(localLvl) + "  " + rank.first;
 	std::string eloStr = std::to_string(displayElo) + " ELO";
@@ -16215,9 +16248,9 @@ void ofApp::drawCustomisationState() {
 	drawBookSectionUnderline(uiFont, "CUSTOMISATION", leftX, lY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
 	lY -= 10.0f;
 
-	int curLvl = steamManager.getLocalLevel();
-	int curXP = steamManager.getLocalXP();
-	int nextReq = steamManager.getXPRequiredForLevel(curLvl);
+	int curLvl = getEffectiveLocalLevel(steamManager);
+	int curXP = getEffectiveLocalXP(steamManager);
+	int nextReq = getEffectiveXPRequiredForLevel(steamManager, curLvl);
 	float xpPct = (nextReq > 0) ? std::clamp((float)curXP / (float)nextReq, 0.0f, 1.0f) : 1.0f;
 
 	std::string xpText = "Level " + std::to_string(curLvl) + "  (" + std::to_string(curXP) + "/" + std::to_string(nextReq) + " XP)";
@@ -16743,9 +16776,9 @@ void ofApp::drawMultiplayerMenu() {
 	lY -= 12.0f;
 
 	// Styled Profile Card with Level, Rank, ELO & XP Bar
-	int curLvl = steamManager.getLocalLevel();
-	int curXP = steamManager.getLocalXP();
-	int nextReq = steamManager.getXPRequiredForLevel(curLvl);
+	int curLvl = getEffectiveLocalLevel(steamManager);
+	int curXP = getEffectiveLocalXP(steamManager);
+	int nextReq = getEffectiveXPRequiredForLevel(steamManager, curLvl);
 	float xpPct = (nextReq > 0) ? std::clamp((float)curXP / (float)nextReq, 0.0f, 1.0f) : 1.0f;
 	int curElo = steamManager.getLocalElo();
 	int displayElo = (curElo > 0) ? curElo : 1000;
@@ -23995,7 +24028,7 @@ void ofApp::drawGame() {
 		if (elo >= 0) {
 			if (logThisDraw) persistCrashReason("drawProfile", "before getMageRank / getLocalLevel");
 			auto rank = getMageRank(elo);
-			int playerLevel = isLocal ? steamManager.getLocalLevel() : 1;
+			int playerLevel = isLocal ? getEffectiveLocalLevel(steamManager) : 1;
 			std::string rankStr = "Lv." + std::to_string(playerLevel) + " " + rank.first + " (" + std::to_string(elo) + ")";
 
 			std::string h2hStr = "";
@@ -27427,7 +27460,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 				}
 				if (s_customEquipBtn.inside(x, y)) {
 					const PlayerSkinDef & def = s_playerSkinDefs[std::clamp(s_customWizardModelIdx, 0, (int)s_playerSkinDefs.size() - 1)];
-					if (isPlayerSkinUnlocked(def, steamManager.getLocalLevel())) {
+					if (isPlayerSkinUnlocked(def, getEffectiveLocalLevel(steamManager))) {
 						s_equippedPlayerSkin = def.name;
 						saveCampaignProgress();
 					}
@@ -51169,7 +51202,7 @@ void ofApp::loadCardData(const std::string & filePath) {
 
 void ofApp::saveSettings() {
 	ofJson json;
-	json["settingsVersion"] = 2; // Incremented settings format
+	json["settingsVersion"] = 3; // Incremented settings format
 	json["inWorldHPMode"] = settingsInWorldHPMode;
 	json["oneTileMove"] = s_settingsOneTileMove;
 	json["masterVolume"] = settingsMasterVolume;
@@ -51221,11 +51254,12 @@ void ofApp::loadSettings() {
 	std::string path = "Config/settings.json";
 
 	// Forced standard baseline defaults for all players:
-	// VSync: ON, Window: Fullscreen (1), In-World HP: Always (0), Master: 100%, Music: 50%, SFX: 100%
+	// VSync: ON, Window: Borderless (2), In-World HP: Always (0), 1-Tile Move: ON, Master: 100%, Music: 50%, SFX: 100%
 	settingsUseVSync = true;
-	g_windowModeState = 1;
+	g_windowModeState = 2;
 	isFullscreen = true;
 	settingsInWorldHPMode = 0;
+	s_settingsOneTileMove = true;
 	settingsMasterVolume = 1.0f;
 	settingsMenuVolume = 0.5f;
 	settingsSfxVolume = 1.0f;
@@ -51242,15 +51276,15 @@ void ofApp::loadSettings() {
 		int version = json.value("settingsVersion", 0);
 
 		// Overwrite old configurations once to apply the requested baseline
-		if (version < 2) {
-			ofLogNotice("Settings") << "Migrating settings to version 2 baseline defaults.";
+		if (version < 3) {
+			ofLogNotice("Settings") << "Migrating settings to version 3 baseline defaults.";
 			saveSettings();
 			updateAudioVolumes();
 			return;
 		}
 
 		settingsInWorldHPMode = json.value("inWorldHPMode", settingsInWorldHPMode);
-		s_settingsOneTileMove = json.value("oneTileMove", false);
+		s_settingsOneTileMove = json.value("oneTileMove", true);
 		settingsMasterVolume = json.value("masterVolume", settingsMasterVolume);
 		settingsMenuVolume = json.value("menuVolume", settingsMenuVolume);
 		settingsSfxVolume = json.value("sfxVolume", settingsSfxVolume);
