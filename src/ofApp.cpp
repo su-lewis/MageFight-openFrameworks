@@ -1540,6 +1540,241 @@ static ofSoundPlayer s_sfxHeal;
 static ofSoundPlayer s_sfxFireball;
 static ofSoundPlayer s_sfxHoverButton;
 static ofSoundPlayer s_sfxTurnStart;
+static ofSoundPlayer s_sfxGhostSwoosh;
+static std::vector<ofSoundPlayer> s_footstepMedSounds;
+static std::vector<ofSoundPlayer> s_footstepHeavySounds;
+
+static bool writeWav16PCM(const std::string & fullPath, const std::vector<float> & samples, uint16_t numChannels, uint32_t sampleRate) {
+	if (samples.empty() || numChannels == 0 || sampleRate == 0) return false;
+	try {
+		std::filesystem::create_directories(std::filesystem::path(fullPath).parent_path());
+	} catch (...) { }
+
+	std::ofstream ofs(fullPath, std::ios::binary | std::ios::trunc);
+	if (!ofs.is_open()) return false;
+
+	uint32_t dataBytes = (uint32_t)(samples.size() * sizeof(int16_t));
+	uint32_t riffSize = 36u + dataBytes;
+	uint16_t audioFmt = 1;
+	uint32_t fmtSize = 16;
+	uint16_t bitsPerSample = 16;
+	uint16_t blockAlign = numChannels * 2;
+	uint32_t byteRate = sampleRate * blockAlign;
+
+	auto writeU16 = [&](uint16_t v) {
+		unsigned char b[2] = { (unsigned char)(v & 0xFF), (unsigned char)((v >> 8) & 0xFF) };
+		ofs.write((const char *)b, 2);
+	};
+	auto writeU32 = [&](uint32_t v) {
+		unsigned char b[4] = { (unsigned char)(v & 0xFF), (unsigned char)((v >> 8) & 0xFF), (unsigned char)((v >> 16) & 0xFF), (unsigned char)((v >> 24) & 0xFF) };
+		ofs.write((const char *)b, 4);
+	};
+
+	ofs.write("RIFF", 4);
+	writeU32(riffSize);
+	ofs.write("WAVE", 4);
+	ofs.write("fmt ", 4);
+	writeU32(fmtSize);
+	writeU16(audioFmt);
+	writeU16(numChannels);
+	writeU32(sampleRate);
+	writeU32(byteRate);
+	writeU16(blockAlign);
+	writeU16(bitsPerSample);
+	ofs.write("data", 4);
+	writeU32(dataBytes);
+
+	std::vector<int16_t> pcm(samples.size());
+	for (size_t i = 0; i < samples.size(); ++i) {
+		float clamped = std::clamp(samples[i], -1.0f, 1.0f);
+		pcm[i] = (int16_t)std::round(clamped * 32767.0f);
+	}
+	ofs.write((const char *)pcm.data(), dataBytes);
+	return ofs.good();
+}
+
+static bool manufactureDeeperFootstepWav(const std::string & srcRelPath, const std::string & dstRelPath, float pitchFactor, float lpAlpha, float subMix, float startHz, float endHz, float decayRate) {
+	ofBuffer buf = ofBufferFromFile(srcRelPath, true);
+	if (buf.size() < 44) return false;
+	const unsigned char * raw = (const unsigned char *)buf.getData();
+	size_t len = buf.size();
+	if (std::memcmp(raw, "RIFF", 4) != 0 || std::memcmp(raw + 8, "WAVE", 4) != 0) return false;
+
+	auto readU16 = [&](size_t off) -> uint16_t { return (uint16_t)raw[off] | ((uint16_t)raw[off + 1] << 8); };
+	auto readU32 = [&](size_t off) -> uint32_t {
+		return (uint32_t)raw[off] | ((uint32_t)raw[off + 1] << 8) | ((uint32_t)raw[off + 2] << 16) | ((uint32_t)raw[off + 3] << 24);
+	};
+
+	uint16_t audioFmt = 0, numChannels = 0, bitsPerSample = 0;
+	uint32_t sampleRate = 0;
+	size_t pcmOffset = 0, pcmBytes = 0;
+
+	size_t off = 12;
+	while (off + 8 <= len) {
+		uint32_t cSize = readU32(off + 4);
+		size_t payload = off + 8;
+		size_t avail = std::min((size_t)cSize, len - payload);
+		if (std::memcmp(raw + off, "fmt ", 4) == 0 && avail >= 16) {
+			audioFmt = readU16(payload);
+			numChannels = readU16(payload + 2);
+			sampleRate = readU32(payload + 4);
+			bitsPerSample = readU16(payload + 14);
+			if (audioFmt == 0xFFFE && avail >= 40) audioFmt = readU16(payload + 24);
+		} else if (std::memcmp(raw + off, "data", 4) == 0) {
+			pcmOffset = payload;
+			pcmBytes = avail;
+		}
+		off = payload + cSize + (cSize & 1u);
+	}
+
+	if (pcmBytes == 0 || numChannels == 0 || sampleRate == 0) return false;
+	if (!((audioFmt == 1 && (bitsPerSample == 8 || bitsPerSample == 16 || bitsPerSample == 24 || bitsPerSample == 32))
+			|| (audioFmt == 3 && bitsPerSample == 32))) {
+		return false;
+	}
+
+	size_t bytesPerSample = bitsPerSample / 8;
+	int inFrames = (int)(pcmBytes / (numChannels * bytesPerSample));
+	if (inFrames < 4) return false;
+
+	std::vector<float> inSamples((size_t)inFrames * numChannels, 0.0f);
+	for (int f = 0; f < inFrames; ++f) {
+		for (int c = 0; c < (int)numChannels; ++c) {
+			size_t p = pcmOffset + ((size_t)f * numChannels + c) * bytesPerSample;
+			float v = 0.0f;
+			if (audioFmt == 1 && bitsPerSample == 16) {
+				int16_t s = (int16_t)((uint16_t)raw[p] | ((uint16_t)raw[p + 1] << 8));
+				v = (float)s / 32768.0f;
+			} else if (audioFmt == 1 && bitsPerSample == 24) {
+				int32_t s = (int32_t)raw[p] | ((int32_t)raw[p + 1] << 8) | ((int32_t)((int8_t)raw[p + 2]) << 16);
+				v = (float)s / 8388608.0f;
+			} else if (audioFmt == 1 && bitsPerSample == 32) {
+				int32_t s = (int32_t)readU32(p);
+				v = (float)s / 2147483648.0f;
+			} else if (audioFmt == 3 && bitsPerSample == 32) {
+				std::memcpy(&v, raw + p, sizeof(float));
+			} else if (audioFmt == 1 && bitsPerSample == 8) {
+				v = ((float)raw[p] - 128.0f) / 128.0f;
+			}
+			inSamples[(size_t)f * numChannels + c] = v;
+		}
+	}
+
+	float peakAmp = 0.0f;
+	for (int f = 0; f < inFrames; ++f) {
+		for (int c = 0; c < (int)numChannels; ++c) {
+			peakAmp = std::max(peakAmp, std::abs(inSamples[(size_t)f * numChannels + c]));
+		}
+	}
+	int onsetInFrame = 0;
+	for (int f = 0; f < inFrames; ++f) {
+		float a = 0.0f;
+		for (int c = 0; c < (int)numChannels; ++c)
+			a = std::max(a, std::abs(inSamples[(size_t)f * numChannels + c]));
+		if (a >= peakAmp * 0.35f) {
+			onsetInFrame = f;
+			break;
+		}
+	}
+
+	int outFrames = std::max(1, (int)std::ceil((double)inFrames / (double)pitchFactor));
+	int onsetOutFrame = (int)((double)onsetInFrame / (double)pitchFactor);
+	std::vector<float> outSamples((size_t)outFrames * numChannels, 0.0f);
+	std::vector<float> lp(numChannels, 0.0f);
+	float thumpPhase = 0.0f;
+	float maxOut = 0.0001f;
+
+	for (int f = 0; f < outFrames; ++f) {
+		double srcPos = (double)f * (double)pitchFactor;
+		int i0 = std::clamp((int)std::floor(srcPos), 0, inFrames - 1);
+		int i1 = std::min(i0 + 1, inFrames - 1);
+		float frac = (float)(srcPos - (double)i0);
+
+		float thump = 0.0f;
+		if (f >= onsetOutFrame && subMix > 0.0f) {
+			float tImpact = (float)(f - onsetOutFrame) / (float)sampleRate;
+			float attack = std::min(1.0f, tImpact / 0.004f);
+			float thumpEnv = std::exp(-tImpact * decayRate) * attack;
+			float freq = startHz + (endHz - startHz) * std::min(1.0f, tImpact / 0.09f);
+			thumpPhase += 2.0f * PI * freq / (float)sampleRate;
+			thump = std::sin(thumpPhase) * thumpEnv * subMix * peakAmp;
+		}
+
+		int fadeOutSamples = std::min(outFrames / 4, (int)(0.012f * (float)sampleRate));
+		float tailEnv = (f > outFrames - fadeOutSamples && fadeOutSamples > 0)
+			? (float)(outFrames - f) / (float)fadeOutSamples
+			: 1.0f;
+
+		for (int c = 0; c < (int)numChannels; ++c) {
+			float s0 = inSamples[(size_t)i0 * numChannels + c];
+			float s1 = inSamples[(size_t)i1 * numChannels + c];
+			float interp = s0 + (s1 - s0) * frac;
+			lp[c] = lp[c] + lpAlpha * (interp - lp[c]);
+			float mixed = (lp[c] + thump) * tailEnv;
+			outSamples[(size_t)f * numChannels + c] = mixed;
+			maxOut = std::max(maxOut, std::abs(mixed));
+		}
+	}
+
+	float normGain = (maxOut > 0.90f) ? (0.90f / maxOut) : std::min(1.35f, 0.85f / maxOut);
+	for (float & s : outSamples)
+		s = std::tanh(s * normGain);
+
+	return writeWav16PCM(ofToDataPath(dstRelPath, true), outSamples, numChannels, sampleRate);
+}
+
+static bool manufactureGhostSwooshWav(const std::string & dstRelPath) {
+	const uint32_t sampleRate = 44100;
+	const float durationSec = 0.24f;
+	const int totalFrames = (int)(sampleRate * durationSec);
+	std::vector<float> samples((size_t)totalFrames, 0.0f);
+
+	std::mt19937 rng(0x6405751u);
+	std::uniform_real_distribution<float> noiseDist(-1.0f, 1.0f);
+
+	float low = 0.0f;
+	float band = 0.0f;
+	float tonePhase1 = 0.0f;
+	float tonePhase2 = 0.0f;
+	float maxVal = 0.0001f;
+
+	for (int i = 0; i < totalFrames; ++i) {
+		float u = (float)i / (float)(totalFrames - 1);
+
+		// Smooth whoosh envelope: quick airy swell in, soft breathy tail out
+		float env = std::pow(std::sin(PI * u), 1.15f);
+
+		// Sweeping band-pass center frequency: 260 Hz -> 1150 Hz -> 300 Hz
+		float sweep = (u < 0.36f)
+			? (260.0f + (1150.0f - 260.0f) * std::sin((u / 0.36f) * (PI * 0.5f)))
+			: (300.0f + (1150.0f - 300.0f) * std::cos(((u - 0.36f) / 0.64f) * (PI * 0.5f)));
+
+		float f = 2.0f * std::sin(PI * sweep / (float)sampleRate);
+		const float q = 0.48f; // Q ~ 2.1
+
+		float noise = noiseDist(rng);
+		low += f * band;
+		float high = noise - low - q * band;
+		band += f * high;
+
+		// Faint hollow spectral shimmer underneath the air rush
+		float freq1 = 215.0f - 60.0f * u;
+		float freq2 = 430.0f - 120.0f * u;
+		tonePhase1 += 2.0f * PI * freq1 / (float)sampleRate;
+		tonePhase2 += 2.0f * PI * freq2 / (float)sampleRate;
+		float shimmer = (std::sin(tonePhase1) * 0.14f + std::sin(tonePhase2) * 0.05f);
+
+		float val = (band * 0.85f + shimmer) * env;
+		samples[i] = val;
+		maxVal = std::max(maxVal, std::abs(val));
+	}
+
+	float gain = 0.78f / maxVal;
+	for (float & s : samples)
+		s *= gain;
+
+	return writeWav16PCM(ofToDataPath(dstRelPath, true), samples, 1, sampleRate);
+}
 static std::string g_hoveredButtonId = "";
 bool g_isHostingLobby = false;
 bool g_isConnectingToLobby = false;
@@ -10421,15 +10656,43 @@ void ofApp::setup() {
 
 		// --- 5. SOUNDS ---
 		// Note: Path points to Sounds/Player/
+		s_footstepMedSounds.clear();
+		s_footstepHeavySounds.clear();
 		for (int i = 1; i <= 6; i++) {
+			std::string srcRel = "Sounds/SFX/Player/step" + ofToString(i) + ".wav";
 			ofSoundPlayer step;
-			if (step.load("Sounds/SFX/Player/step" + ofToString(i) + ".wav")) {
+			if (step.load(srcRel)) {
 				step.setMultiPlay(true);
 				step.setVolume(0.5f);
 				footstepSounds.push_back(step);
+
+				std::string medRel = "Sounds/SFX/Player/step" + ofToString(i) + "_med.wav";
+				if (manufactureDeeperFootstepWav(srcRel, medRel, 0.62f, 0.45f, 0.25f, 75.0f, 42.0f, 40.0f)) {
+					ofSoundPlayer medStep;
+					if (medStep.load(medRel)) {
+						medStep.setMultiPlay(true);
+						s_footstepMedSounds.push_back(medStep);
+					}
+				}
+
+				std::string heavyRel = "Sounds/SFX/Player/step" + ofToString(i) + "_heavy.wav";
+				if (manufactureDeeperFootstepWav(srcRel, heavyRel, 0.40f, 0.28f, 0.50f, 62.0f, 32.0f, 26.0f)) {
+					ofSoundPlayer heavyStep;
+					if (heavyStep.load(heavyRel)) {
+						heavyStep.setMultiPlay(true);
+						s_footstepHeavySounds.push_back(heavyStep);
+					}
+				}
 			} else {
-				ofLogError("Sound") << "Could not load Sounds/SFX/Player/step" << i << ".wav";
+				ofLogError("Sound") << "Could not load " << srcRel;
 			}
+		}
+
+		std::string ghostSwooshRel = "Sounds/SFX/Player/ghost_swoosh.wav";
+		if (manufactureGhostSwooshWav(ghostSwooshRel) && s_sfxGhostSwoosh.load(ghostSwooshRel)) {
+			s_sfxGhostSwoosh.setMultiPlay(true);
+		} else if (s_sfxGhostSwoosh.load("Sounds/SFX/Hand/CardHover.ogg")) {
+			s_sfxGhostSwoosh.setMultiPlay(true);
 		}
 
 		// --- Dragging loop sound (Hand) ---
@@ -18285,6 +18548,47 @@ void ofApp::updateGame() {
 	updateGameLogic();
 }
 
+enum class UnitFootstepWeight {
+	LIGHT,
+	MEDIUM,
+	HEAVY,
+	GHOST
+};
+
+static UnitFootstepWeight getUnitFootstepWeight(const Player & p) {
+	// Forms take priority (matches getModelForPlayer)
+	if (p.inTortoiseForm) return UnitFootstepWeight::MEDIUM;
+	if (p.inGhostForm) return UnitFootstepWeight::GHOST;
+
+	// Minions
+	if (p.isMinion) {
+		if (p.isDemon) return UnitFootstepWeight::HEAVY;
+		if (p.isGolem || p.isHellhound || p.isKoboldKing || p.isWallUnit || p.isWolf || p.isMagicWallUnit) {
+			return UnitFootstepWeight::MEDIUM;
+		}
+		return UnitFootstepWeight::LIGHT;
+	}
+
+	// Main player / Campaign boss skins
+	if (p.playerID >= 0 && p.playerID < 4) {
+		const std::string & skin = g_playerCustomSkins[p.playerID];
+		if (skin == "Death" || skin == "Demon" || skin == "Tank" || skin == "Tormentor") {
+			return UnitFootstepWeight::HEAVY;
+		}
+		if (skin == "Golem" || skin == "Hellhound" || skin == "Knight" || skin == "KoboldKing"
+			|| skin == "Krampus" || skin == "Tortoise" || skin == "WallUnit") {
+			return UnitFootstepWeight::MEDIUM;
+		}
+		if (skin == "Ghost") {
+			return UnitFootstepWeight::GHOST;
+		}
+	}
+
+	// Default Light: Apprentice, Assistant, Elder, Wizard, Faerie, Kobold,
+	// Monk, Necromancer, Nutcracker, Paladin, Revenant, Shaman, Skeleton
+	return UnitFootstepWeight::LIGHT;
+}
+
 // --- NEW: 3D SPATIAL AUDIO PANNER ---
 static void playOnBoardSound(ofCamera & cam, ofSoundPlayer & sound, glm::vec3 worldPos, float volume, float speed) {
 	if (!sound.isLoaded()) return;
@@ -18902,14 +19206,61 @@ void ofApp::prepareGameVisualState() {
 				if (t >= 0.999f) {
 					playerVisualPos = targetPos;
 
-					// Play footstep sound for arriving at this tile
-					if (currentPathIndex < static_cast<int>(animationPath.size()) && !footstepSounds.empty() && !isFastForwarding) {
-						std::uniform_int_distribution<int> footIdx(0, (int)footstepSounds.size() - 1);
-						int idx = footIdx(visualRNG);
-						std::uniform_real_distribution<float> footSpeed(0.9f, 1.1f);
+					// Play footstep / swoosh sound based on moving unit weight
+					if (currentPathIndex < static_cast<int>(animationPath.size()) && !isFastForwarding) {
+						UnitFootstepWeight weight = getUnitFootstepWeight(players[animatingPlayerIndex]);
+						float vol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.70f, 0.0f, 1.0f);
 
-						float vol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.5f, 0.0f, 1.0f);
-						playOnBoardSound(getActiveCamera(), footstepSounds[idx], targetPos, vol, footSpeed(visualRNG));
+						if (weight == UnitFootstepWeight::GHOST) {
+							if (s_sfxGhostSwoosh.isLoaded()) {
+								std::uniform_real_distribution<float> swooshSpeed(0.92f, 1.08f);
+								float spd = swooshSpeed(visualRNG);
+								s_sfxGhostSwoosh.setVolume(std::clamp(vol * 0.65f, 0.0f, 1.0f));
+								s_sfxGhostSwoosh.setSpeed(spd);
+								s_sfxGhostSwoosh.play();
+								s_sfxGhostSwoosh.setSpeed(spd);
+							}
+						} else {
+							std::vector<ofSoundPlayer> * activeSteps = &footstepSounds;
+							bool usingBakedVariant = false;
+							float fallbackPitch = 1.0f;
+							float weightVol = 1.0f;
+
+							if (weight == UnitFootstepWeight::MEDIUM) {
+								weightVol = 1.15f;
+								if (!s_footstepMedSounds.empty()) {
+									activeSteps = &s_footstepMedSounds;
+									usingBakedVariant = true;
+								} else {
+									fallbackPitch = 0.62f;
+								}
+							} else if (weight == UnitFootstepWeight::HEAVY) {
+								weightVol = 1.35f;
+								if (!s_footstepHeavySounds.empty()) {
+									activeSteps = &s_footstepHeavySounds;
+									usingBakedVariant = true;
+								} else {
+									fallbackPitch = 0.40f;
+								}
+							}
+
+							if (!activeSteps->empty()) {
+								std::uniform_int_distribution<int> footIdx(0, (int)activeSteps->size() - 1);
+								int idx = footIdx(visualRNG);
+								std::uniform_real_distribution<float> footSpeed(0.93f, 1.07f);
+								float spd = footSpeed(visualRNG) * (usingBakedVariant ? 1.0f : fallbackPitch);
+								ofSoundPlayer & snd = (*activeSteps)[idx];
+
+								if (usingBakedVariant) {
+									snd.setVolume(std::clamp(vol * weightVol * 0.55f, 0.0f, 1.0f));
+									snd.setSpeed(spd);
+									snd.play();
+									snd.setSpeed(spd);
+								} else {
+									playOnBoardSound(getActiveCamera(), snd, targetPos, std::clamp(vol * weightVol, 0.0f, 1.0f), spd);
+								}
+							}
+						}
 					}
 
 					{
