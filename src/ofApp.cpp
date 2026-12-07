@@ -211,7 +211,54 @@ static ofImage s_armourHolyStartImg;
 static ofImage s_armourHolyTileImg;
 static ofImage s_armourWardStartImg;
 static ofImage s_armourWardTileImg;
+static ofImage s_apOrbTilesetImg;
+static ofImage s_chatDotsIconImg;
 static bool s_healthSpritesLoaded = false;
+
+static ofRectangle s_chatToggleIconRect;
+static ofRectangle s_chatTabBtnRect;
+static ofRectangle s_debugTabBtnRect;
+static int s_chatMaxScrollLines = 0;
+
+static ofRectangle s_p0ApOrbRect;
+static ofRectangle s_p1ApOrbRect;
+static float s_hudHandLeftLimit = -1.0f;
+static float s_hudHandRightLimit = -1.0f;
+
+static bool s_useDarkCursor = false;
+static GLFWcursor * s_glfwArrowDark = nullptr;
+static GLFWcursor * s_glfwHandPointDark = nullptr;
+static GLFWcursor * s_glfwHandOpenDark = nullptr;
+static GLFWcursor * s_glfwHandClosedDark = nullptr;
+static ofRectangle s_customCursorLeftBtn, s_customCursorRightBtn, s_customCursorRowRect;
+static ofImage s_cursorPreviewLight[4];
+static ofImage s_cursorPreviewDark[4];
+static bool s_cursorPreviewsLoaded = false;
+
+static void loadCursorPreviewImages() {
+	if (s_cursorPreviewsLoaded) return;
+	const char * lightFiles[4] = {
+		"UI/Cursors/pointer.png",
+		"UI/Cursors/link.png",
+		"UI/Cursors/grab_hover.png",
+		"UI/Cursors/grab.png"
+	};
+	const char * darkFiles[4] = {
+		"UI/Cursors/Dpointer.png",
+		"UI/Cursors/Dlink.png",
+		"UI/Cursors/Dgrab_hover.png",
+		"UI/Cursors/Dgrab.png"
+	};
+	for (int i = 0; i < 4; ++i) {
+		if (ofFile(lightFiles[i]).exists() && s_cursorPreviewLight[i].load(lightFiles[i])) {
+			s_cursorPreviewLight[i].getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
+		}
+		if (ofFile(darkFiles[i]).exists() && s_cursorPreviewDark[i].load(darkFiles[i])) {
+			s_cursorPreviewDark[i].getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
+		}
+	}
+	s_cursorPreviewsLoaded = true;
+}
 
 static void loadHealthSprites() {
 	if (s_healthSpritesLoaded && s_healthTotalImg.isAllocated()) return;
@@ -259,6 +306,8 @@ static void loadHealthSprites() {
 	loadNearest(s_armourHolyTileImg, "UI/HUD/Armour_holyblock_tile.png");
 	loadNearest(s_armourWardStartImg, "UI/HUD/Armour_ward_start.png");
 	loadNearest(s_armourWardTileImg, "UI/HUD/Armour_ward_tile.png");
+	loadNearest(s_apOrbTilesetImg, "UI/HUD/orb_fill_stamina.png");
+	loadNearest(s_chatDotsIconImg, "UI/HUD/message_dots_square.png");
 
 	s_healthSpritesLoaded = true;
 	ofLogNotice("UI") << "Loaded modular pixel-art health & armour UI sprites.";
@@ -4140,7 +4189,7 @@ static float effectiveBottomGap(const UILayoutSpacing & ui) {
 }
 
 static ofRectangle computeHandAreaRect(float screenW, float screenH) {
-	// Synchronize base scale with drawGame() so hand bounds exactly track health bar positions
+	// Synchronize base scale with drawGame() so hand bounds stop cleanly before both AP orbs
 	float baseScale = (screenH / 1080.0f) * g_settingsUIScale;
 	float handScale = getUIScaleFromHeight(screenH);
 	float handBoost = getHandCardVisualBoost(screenH);
@@ -4148,23 +4197,32 @@ static ofRectangle computeHandAreaRect(float screenW, float screenH) {
 
 	float handCardH = kCardPixelHeight * kHandCardVisualScale * handBoost * handScale;
 
-	// Exact UI metrics matching drawGame()
 	float handBaseCardWidth = kCardPixelWidth;
 	float staticUICardWidth = (handBaseCardWidth * 0.45f) * baseScale;
 	float deckBottomGap = effectiveBottomGap(ui);
 	float sideInset = deckBottomGap;
-	float healthBarW = 220.0f * baseScale;
-	float gap = ui.healthBarSideGap;
-	float healthBarInwardNudge = ui.healthBarInwardNudge;
 
-	// Inner edges of Left and Right HP bars
-	float p0_healthRight = sideInset + staticUICardWidth + gap + healthBarInwardNudge + healthBarW;
-	float p1_healthLeft = screenW - staticUICardWidth - sideInset - gap - healthBarW - healthBarInwardNudge;
+	float barPixelScale = std::max(2.0f, std::round(baseScale * 2.0f));
+	float heartW = 36.0f * barPixelScale;
+	float barOverlap = 4.0f * barPixelScale;
+	float maxHealthSpan = (11.0f + 14.0f * 9.0f) * barPixelScale; // 15-pip health bar width
+	float orbSize = 32.0f * barPixelScale;
+	float apOrbGap = 8.0f * baseScale;
 
-	// Dynamic clearance buffer ensures cards fan out without clipping health bars
-	float padding = 20.0f * baseScale;
-	float left = p0_healthRight + padding;
-	float right = p1_healthLeft - padding;
+	float p0_heartX = sideInset + staticUICardWidth + (16.0f * baseScale);
+	float p0_apRight = p0_heartX + heartW - barOverlap + maxHealthSpan + apOrbGap + orbSize;
+
+	float p1_deckLeft = screenW - staticUICardWidth - sideInset;
+	float p1_heartX = p1_deckLeft - (16.0f * baseScale) - heartW;
+	float p1_apLeft = p1_heartX + barOverlap - maxHealthSpan - apOrbGap - orbSize;
+
+	if (s_hudHandLeftLimit > 0.0f) p0_apRight = std::max(p0_apRight, s_hudHandLeftLimit);
+	if (s_hudHandRightLimit > 0.0f) p1_apLeft = std::min(p1_apLeft, s_hudHandRightLimit);
+
+	// Clearance buffer so cards never cross the right edge of P0's AP orb or left edge of P1's AP orb
+	float padding = 14.0f * baseScale;
+	float left = p0_apRight + padding;
+	float right = p1_apLeft - padding;
 
 	float handAreaWidth = std::max(0.0f, right - left);
 
@@ -4179,12 +4237,18 @@ static HandLayout computeHandLayout(size_t numCards, float screenW, float screen
 	HandLayout l;
 	float scale = getUIScaleFromHeight(screenH);
 	float handBoost = getHandCardVisualBoost(screenH);
-	// Scaled larger for 1440p displays while keeping full dynamic resolution scaling
 	float resolutionFactor = screenH / 1080.0f;
 	l.cardW = kCardPixelWidth * 0.50f * resolutionFactor * g_settingsUIScale * handBoost;
 	l.cardH = kCardPixelHeight * 0.50f * resolutionFactor * g_settingsUIScale * handBoost;
 	l.handAreaRect = computeHandAreaRect(screenW, screenH);
 	l.restY = screenH - 80.0f * scale;
+
+	float handAreaWidth = std::max(0.0f, l.handAreaRect.getWidth());
+	if (handAreaWidth > 20.0f && l.cardW > handAreaWidth) {
+		l.cardW = handAreaWidth;
+		l.cardH = l.cardW * kCardAspectRatio;
+	}
+
 	if (numCards <= 1) {
 		l.spacing = 0.0f;
 		l.totalWidth = l.cardW;
@@ -4192,21 +4256,21 @@ static HandLayout computeHandLayout(size_t numCards, float screenW, float screen
 		return l;
 	}
 
-	float handAreaWidth = std::max(0.0f, l.handAreaRect.getWidth());
 	float smallGap = std::clamp(screenH * 0.008f * scale, 6.0f * scale, 12.0f * scale);
+	float centerStepToFit = std::max(1.0f, (handAreaWidth - l.cardW) / (float)(numCards - 1));
+	float centerStep = l.cardW + smallGap;
 
 	if (numCards <= 3) {
-		// 1-3 cards: keep cards adjacent (no overlap), with a small positive gap.
-		l.spacing = smallGap;
+		// 1-3 cards: keep adjacent when room permits, or overlap cleanly to stay strictly inside AP bounds.
+		centerStep = std::min(centerStep, centerStepToFit);
 	} else {
-		// 4+ cards: always overlap (Hearthstone-like fan), while still fitting.
-		float centerStepToFit = (handAreaWidth - l.cardW) / (float)(numCards - 1);
-		float minCenterStep = 1.0f;
-		float maxCenterStep = std::max(1.0f, l.cardW - std::max(8.0f * scale, screenH * 0.006f * scale)); // force overlap
-		float centerStep = ofClamp(centerStepToFit, minCenterStep, maxCenterStep);
-		l.spacing = centerStep - l.cardW;
+		// 4+ cards: always overlap (Hearthstone-like fan), while strictly fitting inside AP bounds.
+		float maxOverlapStep = std::max(1.0f, l.cardW - std::max(8.0f * scale, screenH * 0.006f * scale));
+		centerStep = std::min(centerStepToFit, maxOverlapStep);
 	}
 
+	centerStep = std::max(1.0f, centerStep);
+	l.spacing = centerStep - l.cardW;
 	l.totalWidth = (float)numCards * l.cardW + (float)(numCards - 1) * l.spacing;
 	l.startX = l.handAreaRect.getCenter().x - (l.totalWidth * 0.5f);
 	return l;
@@ -11161,10 +11225,17 @@ void ofApp::setup() {
 		glfwHandOpen = createGLFWCursorFromPNG("UI/Cursors/grab_hover.png", 6, 6); // grab_hover.png, hotspot center (24x24)
 		glfwHandClosed = createGLFWCursorFromPNG("UI/Cursors/grab.png", 6, 6); // grab.png, hotspot center (24x24)
 
+		// Load dark PNG cursors from UI/Cursors folder
+		s_glfwArrowDark = createGLFWCursorFromPNG("UI/Cursors/Dpointer.png", 0, 0);
+		s_glfwHandPointDark = createGLFWCursorFromPNG("UI/Cursors/Dlink.png", 0, 0);
+		s_glfwHandOpenDark = createGLFWCursorFromPNG("UI/Cursors/Dgrab_hover.png", 6, 6);
+		s_glfwHandClosedDark = createGLFWCursorFromPNG("UI/Cursors/Dgrab.png", 6, 6);
+
 		// Set initial cursor
 		if (ofGetWindowPtr() && ofGetWindowPtr()->getWindowContext()) {
 			GLFWwindow * window = (GLFWwindow *)ofGetWindowPtr()->getWindowContext();
-			if (glfwArrow) glfwSetCursor(window, glfwArrow);
+			GLFWcursor * initCursor = (s_useDarkCursor && s_glfwArrowDark) ? s_glfwArrowDark : glfwArrow;
+			if (initCursor) glfwSetCursor(window, initCursor);
 		}
 	}
 
@@ -12588,20 +12659,22 @@ void ofApp::update() {
 			}
 
 			if (currentCursor != previousCursor) {
+				GLFWcursor * targetCursor = nullptr;
 				switch (currentCursor) {
 				case CURSOR_DEFAULT:
-					if (glfwArrow) glfwSetCursor(window, glfwArrow);
+					targetCursor = (s_useDarkCursor && s_glfwArrowDark) ? s_glfwArrowDark : glfwArrow;
 					break;
 				case CURSOR_CLICK:
-					if (glfwHandPoint) glfwSetCursor(window, glfwHandPoint);
+					targetCursor = (s_useDarkCursor && s_glfwHandPointDark) ? s_glfwHandPointDark : glfwHandPoint;
 					break;
 				case CURSOR_GRAB:
-					if (glfwHandOpen) glfwSetCursor(window, glfwHandOpen);
+					targetCursor = (s_useDarkCursor && s_glfwHandOpenDark) ? s_glfwHandOpenDark : glfwHandOpen;
 					break;
 				case CURSOR_HOLD:
-					if (glfwHandClosed) glfwSetCursor(window, glfwHandClosed);
+					targetCursor = (s_useDarkCursor && s_glfwHandClosedDark) ? s_glfwHandClosedDark : glfwHandClosed;
 					break;
 				}
+				if (targetCursor) glfwSetCursor(window, targetCursor);
 				previousCursor = currentCursor;
 			}
 		}
@@ -13061,42 +13134,103 @@ void ofApp::draw() {
 			drawActiveCardInteractionUI();
 			// --- Chat System ---
 			{
-				float currentTime = ofGetElapsedTimef();
-				bool hasLingering = false;
+				if (!s_chatDotsIconImg.isAllocated()) {
+					loadHealthSprites();
+				}
 
-				float chatMaxWidth = 300 * scale;
+				float currentTime = ofGetElapsedTimef();
+				float tabHeight = 28 * scale;
 				float chatBoxHeight = 360 * scale;
-				float tabHeight = 25 * scale;
-				float messageHeight = 18 * scale;
+				float messageHeight = std::max(18.0f * scale, uiFont.getLineHeight() * 0.92f);
 				float contentPadding = 8.0f * scale;
 
+				const UILayoutSpacing uiLayout = buildUILayoutSpacing(scale, turnTimerEnabled);
+				float margin = uiLayout.chatInset + uiLayout.timerBarHeight;
+				float chatY = margin + tabHeight + chatBoxHeight;
+				float chatX = margin;
+				float chatMaxWidth = 360 * scale;
+
+				if (g_inLobby) {
+					chatX = lobbyChatPanelRect.x + 8.0f;
+					chatMaxWidth = lobbyChatPanelRect.width - 16.0f;
+					chatBoxHeight = lobbyChatPanelRect.height - tabHeight - 16.0f;
+					chatY = lobbyChatPanelRect.y + tabHeight + chatBoxHeight;
+					isChatOpen = true;
+					isChatMinimized = false;
+					s_chatToggleIconRect.set(0, 0, 0, 0);
+				} else {
+					float smallGap = 12.0f * scale;
+					float expectedMinionRight = p0_minionLeft + minionPanelW;
+					if (expectedMinionRight <= 0.0f) expectedMinionRight = effectiveBottomGap(uiLayout) + (510.0f * scale);
+					float endTurnLeft = endTurnButtonRect.x > 0 ? endTurnButtonRect.x : (ofGetWidth() / 2.0f);
+					float historyIconSize = 46.0f * scale;
+					float historySpacing = 8.0f * scale;
+					float maxHistoryW = 8.0f * historyIconSize + 7.0f * historySpacing;
+					float historyLeft = (ofGetWidth() / 2.0f) - (maxHistoryW / 2.0f);
+					float rightLimit = std::min(historyLeft, endTurnLeft) - (10.0f * scale);
+
+					bool inGameplayArea = (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL || currentState == STATE_PAUSED);
+					if (inGameplayArea && (rightLimit - (expectedMinionRight + smallGap)) > 160.0f * scale) {
+						chatX = expectedMinionRight + smallGap;
+					} else {
+						chatX = margin;
+					}
+
+					chatMaxWidth = std::clamp(rightLimit - chatX, 160.0f * scale, 520.0f * scale);
+					s_chatToggleIconRect.set(chatX, margin, tabHeight, tabHeight);
+				}
+
+				if (currentChatTab == ChatTab::LOG || (currentChatTab == ChatTab::DEBUG && (isMultiplayer || g_inLobby))) {
+					currentChatTab = ChatTab::CHAT;
+				}
+
+				// Wraps cleanly at spaces AND splits long spaceless words character-by-character
 				auto wrapText = [&](const std::string & text, float maxWidth) {
 					std::vector<std::string> lines;
+					maxWidth = std::max(24.0f, maxWidth);
 					std::stringstream ss(text);
 					std::string paragraph;
 
 					while (std::getline(ss, paragraph, '\n')) {
-						std::stringstream wordStream(paragraph);
-						std::string word;
 						std::string currentLine;
+						size_t pos = 0;
+						while (pos < paragraph.size()) {
+							while (pos < paragraph.size() && paragraph[pos] == ' ')
+								++pos;
+							if (pos >= paragraph.size()) break;
+							size_t nextSpace = paragraph.find(' ', pos);
+							std::string word = (nextSpace == std::string::npos) ? paragraph.substr(pos) : paragraph.substr(pos, nextSpace - pos);
+							pos = (nextSpace == std::string::npos) ? paragraph.size() : nextSpace;
 
-						while (wordStream >> word) {
-							// If word is pure punctuation, keep it glued to the current line
 							bool isPurePunct = (word.size() == 1 && (word[0] == ',' || word[0] == '.' || word[0] == ';' || word[0] == ':' || word[0] == '!' || word[0] == '?'));
-							if (isPurePunct && !currentLine.empty()) {
+							if (isPurePunct && !currentLine.empty() && uiFont.stringWidth(currentLine + word) <= maxWidth) {
 								currentLine += word;
 								continue;
 							}
 
-							std::string testLine = currentLine.empty() ? word : (currentLine + " " + word);
-							if (uiFont.stringWidth(testLine) <= maxWidth) {
-								currentLine = testLine;
+							std::string candidate = currentLine.empty() ? word : (currentLine + " " + word);
+							if (uiFont.stringWidth(candidate) <= maxWidth) {
+								currentLine = candidate;
 							} else {
 								if (!currentLine.empty()) {
 									lines.push_back(currentLine);
+									currentLine.clear();
 								}
-								// Wrap whole word to the new line without splitting letters
-								currentLine = word;
+								if (uiFont.stringWidth(word) <= maxWidth) {
+									currentLine = word;
+								} else {
+									std::string chunk;
+									for (char ch : word) {
+										std::string nextChunk = chunk + ch;
+										if (!chunk.empty() && uiFont.stringWidth(nextChunk) > maxWidth) {
+											lines.push_back(chunk);
+											chunk = std::string(1, ch);
+										} else {
+											chunk = nextChunk;
+										}
+									}
+									currentLine = chunk;
+								}
 							}
 						}
 						if (!currentLine.empty() || lines.empty()) {
@@ -13107,19 +13241,37 @@ void ofApp::draw() {
 					return lines;
 				};
 
+				// Draw message_dots_square.png toggle button at the top of the chat area
+				if (!g_inLobby && s_chatToggleIconRect.width > 0.0f) {
+					ofPushStyle();
+					bool iconHov = s_chatToggleIconRect.inside(ofGetMouseX(), ofGetMouseY());
+					if (s_chatDotsIconImg.isAllocated()) {
+						if (!(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofSetColor(iconHov || isChatOpen ? ofColor(255, 255, 255, 255) : ofColor(225, 225, 235, 225));
+							s_chatDotsIconImg.draw(s_chatToggleIconRect);
+							TEXT_PASS_END()
+						}
+					} else {
+						ofSetColor(iconHov ? ofColor(70, 75, 90, 230) : ofColor(30, 32, 40, 220));
+						ofDrawRectRounded(s_chatToggleIconRect, 4.0f);
+					}
+					safePopStyle();
+				}
+
+				bool hasLingering = false;
 				std::vector<std::vector<std::string>> visibleWrappedBlocks;
 				std::vector<float> visibleAlphas;
 				if (!isChatOpen && !g_inLobby) {
+					float closedWrapW = std::max(40.0f, chatMaxWidth - 20.0f);
 					for (int i = (int)chatHistory.size() - 1; i >= 0; --i) {
 						const ChatMessage & msg = chatHistory[i];
-						string fullMsg = msg.playerName + ": " + msg.message;
-						auto lines = wrapText(fullMsg, chatMaxWidth - 20);
-
 						if (currentTime - msg.timestamp < 10.0f) {
+							string fullMsg = msg.playerName + ": " + msg.message;
+							auto lines = wrapText(fullMsg, closedWrapW);
 							visibleWrappedBlocks.push_back(lines);
 							float age = currentTime - msg.timestamp;
-							float alpha = 1.0f;
-							if (age > 8.0f) alpha = 1.0f - ((age - 8.0f) / 2.0f);
+							float alpha = (age > 8.0f) ? (1.0f - ((age - 8.0f) / 2.0f)) : 1.0f;
 							visibleAlphas.push_back(alpha);
 							hasLingering = true;
 						}
@@ -13130,334 +13282,152 @@ void ofApp::draw() {
 					}
 				}
 
-				bool shouldShowChat = isChatOpen || hasLingering || g_inLobby;
+				if (isChatOpen) {
+					chatWindowRect.set(chatX, chatY - chatBoxHeight - tabHeight, chatMaxWidth, chatBoxHeight + tabHeight);
 
-				if (shouldShowChat) {
-					const UILayoutSpacing uiLayout = buildUILayoutSpacing(scale, turnTimerEnabled);
-					float margin = uiLayout.chatInset + uiLayout.timerBarHeight;
-					float chatY = margin + tabHeight + chatBoxHeight;
-					float chatX = margin;
+					ofPushStyle();
+					ofSetColor(0, 0, 0, 225);
+					ofDrawRectangle(chatX, chatY - chatBoxHeight, chatMaxWidth, chatBoxHeight);
+					float tabBarX = g_inLobby ? chatX : (s_chatToggleIconRect.getRight() + 4.0f * scale);
+					float tabBarW = std::max(0.0f, (chatX + chatMaxWidth) - tabBarX);
+					ofSetColor(0, 0, 0, 225);
+					ofDrawRectangle(tabBarX, chatY - chatBoxHeight - tabHeight, tabBarW, tabHeight);
 
-					if (g_inLobby) {
-						// Lock the global chat box perfectly inside the 3rd Lobby Pillar
-						chatX = lobbyChatPanelRect.x + 8.0f;
-						chatMaxWidth = lobbyChatPanelRect.width - 16.0f;
-						chatBoxHeight = lobbyChatPanelRect.height - tabHeight - 16.0f;
-						// Anchor chatY to the bottom of the content area so (ofGetHeight() - chatY) maps correctly
-						chatY = lobbyChatPanelRect.y + tabHeight + chatBoxHeight;
-						isChatOpen = true;
-						isChatMinimized = false;
+					ofSetColor(0, 0, 0, 255);
+					ofNoFill();
+					ofSetLineWidth(2);
+					ofDrawRectangle(chatX, chatY - chatBoxHeight, chatMaxWidth, chatBoxHeight);
+					ofFill();
+
+					float tabWidth = 80 * scale;
+					float tabY = chatY - chatBoxHeight - tabHeight;
+					s_chatTabBtnRect.set(tabBarX, tabY, tabWidth, tabHeight);
+
+					auto drawTab = [&](const ofRectangle & r, string label, bool active) {
+						ofSetColor(active ? ofColor(60, 60, 60, 220) : ofColor(20, 20, 20, 150));
+						ofDrawRectangle(r);
+						ofSetColor(255);
+						ofRectangle tb = uiFont.getStringBoundingBox(label, 0, 0);
+						SafeDrawText(uiFont, label, r.x + (r.width - tb.width) / 2, r.y + (r.height + tb.height) / 2 - 2);
+					};
+
+					drawTab(s_chatTabBtnRect, _L("UI_TAB_CHAT", "CHAT"), currentChatTab == ChatTab::CHAT);
+					if (!g_inLobby && !isMultiplayer) {
+						s_debugTabBtnRect.set(tabBarX + tabWidth + 2.0f, tabY, tabWidth, tabHeight);
+						drawTab(s_debugTabBtnRect, _L("UI_TAB_DEBUG", "DEBUG"), currentChatTab == ChatTab::DEBUG);
 					} else {
-						float smallGap = 12.0f * scale;
-						float expectedMinionRight = p0_minionLeft + minionPanelW;
-						if (expectedMinionRight <= 0.0f) expectedMinionRight = effectiveBottomGap(uiLayout) + (510.0f * scale);
-						float endTurnLeft = endTurnButtonRect.x > 0 ? endTurnButtonRect.x : (ofGetWidth() / 2.0f);
-						float leftBound = expectedMinionRight + smallGap;
-						float rightBound = endTurnLeft - smallGap;
-
-						bool inGameplayArea = (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL || currentState == STATE_PAUSED);
-						if (inGameplayArea) {
-							if (rightBound - leftBound > 150.0f * scale) {
-								chatX = leftBound;
-								chatMaxWidth = std::min(chatMaxWidth, rightBound - chatX - margin);
-							} else {
-								chatX = margin;
-							}
-						} else {
-							chatX = margin;
-						}
-
-						float historyIconSize = 46.0f * scale;
-						float historySpacing = 8.0f * scale;
-						float maxHistoryW = 8.0f * historyIconSize + 7.0f * historySpacing;
-						float historyLeft = (ofGetWidth() / 2.0f) - (maxHistoryW / 2.0f);
-						float safetyBuffer = 10.0f * scale;
-						chatMaxWidth = std::min(chatMaxWidth, historyLeft - chatX - safetyBuffer);
-						// Safety clamp: Ensure chat box width is never negative or zero
-						chatMaxWidth = std::max(160.0f * scale, chatMaxWidth);
+						s_debugTabBtnRect.set(0, 0, 0, 0);
 					}
+					safePopStyle();
 
-					if (isChatOpen) {
-						chatWindowRect.set(chatX, chatY - chatBoxHeight - tabHeight, chatMaxWidth, chatBoxHeight + tabHeight);
-
-						ofPushStyle();
-						ofSetColor(0, 0, 0, 225); // Increased opacity for readability over 3D board
-						ofDrawRectangle(chatWindowRect);
-						ofSetColor(0, 0, 0, 255);
-						ofNoFill();
-						ofSetLineWidth(2);
-						ofDrawRectangle(chatWindowRect);
-						ofFill();
-
-						float tabWidth = 80 * scale;
-						ofRectangle chatTabRect(chatX, chatY - chatBoxHeight - tabHeight, tabWidth, tabHeight);
-						ofRectangle logTabRect(chatX + tabWidth + 2, chatY - chatBoxHeight - tabHeight, tabWidth, tabHeight);
-						ofRectangle debugTabRect(chatX + tabWidth * 2 + 4, chatY - chatBoxHeight - tabHeight, tabWidth, tabHeight);
-
-						auto drawTab = [&](ofRectangle r, string label, bool active) {
-							ofSetColor(active ? ofColor(60, 60, 60, 220) : ofColor(20, 20, 20, 150));
-							ofDrawRectangle(r);
-							ofSetColor(255);
-							ofRectangle tb = uiFont.getStringBoundingBox(label, 0, 0);
-							SafeDrawText(uiFont, label, r.x + (r.width - tb.width) / 2, r.y + (r.height + tb.height) / 2 - 2);
-						};
-
-						drawTab(chatTabRect, _L("UI_TAB_CHAT", "CHAT"), currentChatTab == ChatTab::CHAT);
-						if (!g_inLobby) {
-							drawTab(logTabRect, _L("UI_TAB_LOG", "LOG"), currentChatTab == ChatTab::LOG);
-							if (!isMultiplayer || g_isSimulatedMultiplayer) {
-								drawTab(debugTabRect, _L("UI_TAB_DEBUG", "DEBUG"), currentChatTab == ChatTab::DEBUG);
-							}
-						}
-						safePopStyle();
-
-						ofPushStyle();
-						if (!g_isFboPass) glEnable(GL_SCISSOR_TEST);
-						float sfY = (float)ofGetViewportHeight() / (float)ofGetHeight();
-						float sfX = (float)ofGetViewportWidth() / (float)ofGetWidth();
+					ofPushStyle();
+					float sfY = (float)ofGetViewportHeight() / (float)ofGetHeight();
+					float sfX = (float)ofGetViewportWidth() / (float)ofGetWidth();
+					if (!g_isFboPass) {
+						glEnable(GL_SCISSOR_TEST);
 						int scX = (int)(chatX * sfX);
 						int scY = (int)((ofGetHeight() - chatY) * sfY);
 						int scW = (int)(chatMaxWidth * sfX);
 						int scH = (int)(chatBoxHeight * sfY);
 						glScissor(scX, scY, scW, scH);
-
-						float contentTop = chatY - chatBoxHeight + contentPadding;
-						float contentBottom = chatY - contentPadding;
-
-						// CRITICAL FIX: Force text rendering ON for the Chat UI even if shaders are processing!
-						bool oldRenderText = g_renderText;
-						g_renderText = true;
-
-						if (currentChatTab == ChatTab::CHAT) {
-							string charCount = ofToString(chatInput.length()) + " / " + ofToString(maxChatInputLength);
-							ofRectangle countBox = uiFont.getStringBoundingBox(charCount, 0, 0);
-
-							int len = chatInput.length();
-							ofColor badgeBg(35, 35, 45, 200);
-							ofColor textCol(180, 180, 195);
-							if (len >= maxChatInputLength) {
-								badgeBg = ofColor(120, 25, 25, 220);
-								textCol = ofColor(255, 120, 120);
-							} else if (len >= maxChatInputLength * 0.8) {
-								badgeBg = ofColor(110, 85, 20, 210);
-								textCol = ofColor(255, 225, 120);
-							}
-
-							float badgeW = countBox.width + 16.0f * scale;
-							float badgeH = countBox.height + 10.0f * scale;
-							float badgeX = chatX + chatMaxWidth - badgeW - 8.0f * scale;
-							float badgeY = chatY - contentPadding - badgeH;
-
-							string displayText = "> " + chatInput;
-							if (((int)(ofGetElapsedTimef() * 2)) % 2 == 0) displayText += "_";
-
-							float maxInputW = chatMaxWidth - badgeW - 24.0f * scale;
-							auto wrappedInput = wrapText(displayText, maxInputW);
-							int inputLines = wrappedInput.size();
-							contentBottom -= (inputLines * messageHeight + 2.0f * scale);
-
-							float messageY = contentTop + messageHeight;
-							std::vector<ChatMessage> messagesToDraw;
-							int maxVis = (int)(chatBoxHeight / messageHeight) - inputLines - 1;
-
-							if (!chatHistory.empty()) {
-								int startIndex = std::max(0, (int)chatHistory.size() - 1 - (int)chatScrollOffset);
-								startIndex = std::min(startIndex, (int)chatHistory.size() - 1);
-
-								for (int i = startIndex; i >= 0 && (int)messagesToDraw.size() < maxVis; i--) {
-									messagesToDraw.push_back(chatHistory[i]);
-								}
-								std::reverse(messagesToDraw.begin(), messagesToDraw.end());
-							}
-
-							for (const auto & msg : messagesToDraw) {
-								string fullMsg = msg.playerName + ": " + msg.message;
-								auto wLines = wrapText(fullMsg, chatMaxWidth - 20);
-								for (const auto & line : wLines) {
-									if (messageY > contentBottom) break;
-									ofSetColor(255);
-									SafeDrawText(uiFont, line, chatX + 10, messageY);
-									messageY += messageHeight;
-								}
-							}
-
-							float inputY = chatY - contentPadding - (inputLines - 1) * messageHeight;
-							for (const auto & line : wrappedInput) {
-								ofSetColor(255);
-								SafeDrawText(uiFont, line, chatX + 10, inputY);
-								inputY += messageHeight;
-							}
-
-							ofSetColor(badgeBg);
-							ofDrawRectRounded(badgeX, badgeY, badgeW, badgeH, 6 * scale);
-
-							ofSetColor(textCol);
-							SafeDrawText(uiFont, charCount, badgeX + 8.0f * scale, badgeY + countBox.height + 4.0f * scale);
-
-						} else if (currentChatTab == ChatTab::LOG) {
-							float logY = contentTop + messageHeight;
-							int maxVis = (int)(chatBoxHeight / messageHeight);
-
-							std::vector<GameLogEntry> logsToDraw;
-
-							if (!gameLog.empty()) {
-								int startLogIdx = std::max(0, (int)gameLog.size() - 1 - (int)chatScrollOffset);
-								startLogIdx = std::min(startLogIdx, (int)gameLog.size() - 1);
-
-								for (int i = startLogIdx; i >= 0 && (int)logsToDraw.size() < maxVis; i--) {
-									logsToDraw.push_back(gameLog[i]);
-								}
-								std::reverse(logsToDraw.begin(), logsToDraw.end());
-							}
-
-							int drawn = 0;
-							for (const auto & entry : logsToDraw) {
-								auto wLines = wrapText(entry.text, chatMaxWidth - 20);
-								for (const auto & line : wLines) {
-									if (logY > contentBottom || drawn >= maxVis) break;
-									ofSetColor(200);
-									SafeDrawText(uiFont, line, chatX + 10, logY);
-									logY += messageHeight;
-									drawn++;
-								}
-							}
-						} else if (currentChatTab == ChatTab::DEBUG) {
-							float availableW = chatMaxWidth - 2 * contentPadding;
-							float curY = contentTop + contentPadding;
-
-							auto drawChatDebugButton = [&](const ofRectangle & rect, const std::string & label, bool isToggle = false, bool state = false, ofColor overrideColor = ofColor()) {
-								ofColor btnColor = ofColor();
-								if (overrideColor != ofColor())
-									btnColor = overrideColor;
-								else if (isToggle)
-									btnColor = (state ? ofColor::green : ofColor::darkRed);
-								else
-									btnColor = ofColor::slateGray;
-
-								ofSetColor(btnColor);
-								ofDrawRectRounded(rect, 5.0f * scale);
-								ofSetColor(ofColor::white);
-								ofRectangle tb = uiFont.getStringBoundingBox(label, 0, 0);
-								SafeDrawText(uiFont, label, rect.getCenter().x - tb.width / 2, rect.getCenter().y + tb.height / 2 - 2);
-							};
-
-							const std::vector<std::string> rowLabels = { "HP", "MaxHP", "Deck", "Discard", "Block", "Ward", "Fortify", "Barrier", "HolyBlk" };
-
-							float panelGap = 10.0f * scale;
-							float panelW = (availableW - panelGap) * 0.5f;
-							float leftX = chatX + contentPadding;
-							float rightX = leftX + panelW + panelGap;
-							float rowH = 18.0f * scale;
-							float rowGap = 2.0f * scale;
-							float btnGap = 2.0f * scale;
-							float btnW = (panelW - btnGap) * 0.5f;
-
-							ofSetColor(ofColor::lightSteelBlue);
-							SafeDrawText(uiFont, "Player 1", leftX, curY + 12 * scale);
-							SafeDrawText(uiFont, "Player 2", rightX, curY + 12 * scale);
-							curY += 16.0f * scale;
-
-							debugP1PlusButtons.assign(rowLabels.size(), ofRectangle());
-							debugP1MinusButtons.assign(rowLabels.size(), ofRectangle());
-							debugP2PlusButtons.assign(rowLabels.size(), ofRectangle());
-							debugP2MinusButtons.assign(rowLabels.size(), ofRectangle());
-
-							for (size_t i = 0; i < rowLabels.size(); ++i) {
-								float y = curY + i * (rowH + rowGap);
-								debugP1PlusButtons[i].set(leftX, y, btnW, rowH);
-								debugP1MinusButtons[i].set(leftX + btnW + btnGap, y, btnW, rowH);
-								debugP2PlusButtons[i].set(rightX, y, btnW, rowH);
-								debugP2MinusButtons[i].set(rightX + btnW + btnGap, y, btnW, rowH);
-
-								drawChatDebugButton(debugP1PlusButtons[i], "+" + rowLabels[i], false, false, ofColor(50, 150, 50));
-								drawChatDebugButton(debugP1MinusButtons[i], "-" + rowLabels[i], false, false, ofColor(150, 50, 50));
-								drawChatDebugButton(debugP2PlusButtons[i], "+" + rowLabels[i], false, false, ofColor(50, 150, 50));
-								drawChatDebugButton(debugP2MinusButtons[i], "-" + rowLabels[i], false, false, ofColor(150, 50, 50));
-							}
-
-							curY += rowLabels.size() * (rowH + rowGap) + (6.0f * scale);
-
-							ofSetColor(ofColor::yellow);
-							SafeDrawText(uiFont, "General", leftX, curY + 12 * scale);
-							curY += 16.0f * scale;
-
-							float gGap = 4.0f * scale;
-							float gH = 20.0f * scale;
-							int gCols = 3;
-							float gW = (availableW - (gCols - 1) * gGap) / gCols;
-							auto setGridRect = [&](ofRectangle & r, int idx) {
-								int col = idx % gCols;
-								int row = idx / gCols;
-								r.set(leftX + col * (gW + gGap), curY + row * (gH + gGap), gW, gH);
-							};
-
-							int gi = 0;
-							setGridRect(debugSpawnCardButton, gi++);
-							setGridRect(debugAddAllCardsButton, gi++);
-							setGridRect(debugSkipDraftButton, gi++);
-							setGridRect(debugDrawCardButton, gi++);
-							setGridRect(debugFlipCoinButton, gi++);
-							setGridRect(debugRollD4Button, gi++);
-							setGridRect(debugRollD6Button, gi++);
-							setGridRect(debugRollD10Button, gi++);
-							setGridRect(debugRollD20Button, gi++);
-							setGridRect(debugUnlimitedAPButton, gi++);
-							setGridRect(debugUnlimitedTimeButton, gi++);
-							setGridRect(debugForceEndTurnButton, gi++);
-							setGridRect(debugSpawnPlayer1Button, gi++);
-							setGridRect(debugSpawnPlayer2Button, gi++);
-							setGridRect(debugSpawnUnitButton, gi++);
-
-							drawChatDebugButton(debugSpawnCardButton, "CardSpawner");
-							drawChatDebugButton(debugAddAllCardsButton, "AddAll70");
-							drawChatDebugButton(debugSkipDraftButton, "SkipDraft");
-							drawChatDebugButton(debugDrawCardButton, "DrawCard");
-							drawChatDebugButton(debugFlipCoinButton, "Coin");
-							drawChatDebugButton(debugRollD4Button, "D4");
-							drawChatDebugButton(debugRollD6Button, "D6");
-							drawChatDebugButton(debugRollD10Button, "D10");
-							drawChatDebugButton(debugRollD20Button, "D20");
-							drawChatDebugButton(debugUnlimitedAPButton, hasUnlimitedAP ? "Unlim AP: ON" : "Unlim AP: OFF", true, hasUnlimitedAP);
-							drawChatDebugButton(debugUnlimitedTimeButton, !turnTimerEnabled ? "Unlim Time: ON" : "Unlim Time: OFF", true, !turnTimerEnabled);
-							drawChatDebugButton(debugForceEndTurnButton, "ForceEndTurn");
-							drawChatDebugButton(debugSpawnPlayer1Button, "SpawnPlayer1", true, debugSpawnMode == DEBUG_SPAWN_PLAYER1);
-							drawChatDebugButton(debugSpawnPlayer2Button, "SpawnPlayer2", true, debugSpawnMode == DEBUG_SPAWN_PLAYER2);
-							drawChatDebugButton(debugSpawnUnitButton, "SpawnPlayer", true, debugSpawnMode == DEBUG_SPAWN_FULL_DECK);
-						}
-
-						g_renderText = oldRenderText;
-
-						if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
-						safePopStyle();
-
-					} else {
-						chatWindowRect.set(0, 0, 0, 0);
-
-						bool oldRenderText = g_renderText;
-						g_renderText = true;
-
-						float closedContentTop = margin + contentPadding;
-						float closedContentBottom = ofGetHeight();
-						float messageY = closedContentTop + messageHeight * 0.8f;
-
-						int blockIdx = 0;
-						for (const auto & blk : visibleWrappedBlocks) {
-							float alpha = visibleAlphas[blockIdx++];
-							int alpha255 = (int)(alpha * 255);
-							int shadow200 = (int)(alpha * 200);
-
-							for (const auto & line : blk) {
-								if (messageY > closedContentBottom) break;
-								drawPixelTextBaseline(uiFont, line, chatX + 11, messageY + 1, 1.0f, ofColor(0, 0, 0, shadow200));
-								drawPixelTextBaseline(uiFont, line, chatX + 10, messageY, 1.0f, ofColor(255, 255, 255, alpha255));
-								messageY += messageHeight;
-							}
-						}
-
-						g_renderText = oldRenderText;
 					}
-				}
-			}
+
+					float contentTop = chatY - chatBoxHeight + contentPadding;
+					float contentBottom = chatY - contentPadding;
+
+					bool oldRenderText = g_renderText;
+					g_renderText = true;
+
+					if (currentChatTab == ChatTab::CHAT) {
+						string charCount = ofToString(chatInput.length()) + " / " + ofToString(maxChatInputLength);
+						ofRectangle countBox = uiFont.getStringBoundingBox(charCount, 0, 0);
+
+						int len = chatInput.length();
+						ofColor badgeBg(35, 35, 45, 200);
+						ofColor textCol(180, 180, 195);
+						if (len >= maxChatInputLength) {
+							badgeBg = ofColor(120, 25, 25, 220);
+							textCol = ofColor(255, 120, 120);
+						} else if (len >= maxChatInputLength * 0.8) {
+							badgeBg = ofColor(110, 85, 20, 210);
+							textCol = ofColor(255, 225, 120);
+						}
+
+						float badgeW = countBox.width + 16.0f * scale;
+						float badgeH = countBox.height + 10.0f * scale;
+						float badgeX = chatX + chatMaxWidth - badgeW - 8.0f * scale;
+						float badgeY = chatY - contentPadding - badgeH;
+
+						float maxInputW = std::max(40.0f, chatMaxWidth - badgeW - 26.0f * scale);
+						bool showPlaceholder = chatInput.empty();
+						std::string cursorStr = (((int)(ofGetElapsedTimef() * 2)) % 2 == 0) ? "_" : "";
+						std::string displayText = showPlaceholder ? "Press Enter to open, close, and send a message" : ("> " + chatInput + cursorStr);
+						auto wrappedInput = wrapText(displayText, maxInputW);
+						int inputLines = std::max(1, (int)wrappedInput.size());
+
+						float inputAreaH = std::max(badgeH + 4.0f * scale, (float)inputLines * messageHeight + 4.0f * scale);
+						float inputTopY = chatY - contentPadding - inputAreaH - 6.0f * scale;
+						contentBottom = inputTopY - 4.0f * scale;
+
+						// Subtle divider above input bar
+						ofSetColor(80, 85, 100, 160);
+						ofDrawLine(chatX + 6.0f, inputTopY, chatX + chatMaxWidth - 6.0f, inputTopY);
+
+						// Flatten chat history into wrapped lines so the latest lines are always anchored properly
+						std::vector<std::string> allMsgLines;
+						float msgWrapW = std::max(40.0f, chatMaxWidth - 26.0f * scale);
+						for (const auto & msg : chatHistory) {
+							std::string fullMsg = msg.playerName + ": " + msg.message;
+							auto wLines = wrapText(fullMsg, msgWrapW);
+							for (const auto & wl : wLines) {
+								allMsgLines.push_back(wl);
+							}
+						}
+
+						float msgAreaH = std::max(messageHeight, contentBottom - contentTop);
+						int maxVisLines = std::max(1, (int)std::floor(msgAreaH / messageHeight));
+						int totalLines = (int)allMsgLines.size();
+						s_chatMaxScrollLines = std::max(0, totalLines - maxVisLines);
+						chatScrollOffset = std::clamp(chatScrollOffset, 0.0f, (float)s_chatMaxScrollLines);
+
+						int endLine = totalLines - (int)chatScrollOffset;
+						int startLine = std::max(0, endLine - maxVisLines);
+
+						float messageY = contentTop + messageHeight * 0.85f;
+						for (int li = startLine; li < endLine; ++li) {
+							if (messageY > contentBottom) break;
+							ofSetColor(255);
+							SafeDrawText(uiFont, allMsgLines[li], chatX + 10.0f, messageY);
+							messageY += messageHeight;
+						}
+
+						// Scrollbar indicator
+						if (s_chatMaxScrollLines > 0) {
+							float sbH = std::max(18.0f, msgAreaH * ((float)maxVisLines / (float)totalLines));
+							float scrollFrac = 1.0f - (chatScrollOffset / (float)s_chatMaxScrollLines);
+							float sbY = contentTop + scrollFrac * (msgAreaH - sbH);
+							ofSetColor(255, 255, 255, 45);
+							ofDrawRectRounded(chatX + chatMaxWidth - 7.0f, contentTop, 4.0f, msgAreaH, 2.0f);
+							ofSetColor(255, 255, 255, 160);
+							ofDrawRectRounded(chatX + chatMaxWidth - 7.0f, sbY, 4.0f, sbH, 2.0f);
+						}
+
+						// Draw input / placeholder lines
+						float inputY = inputTopY + 4.0f * scale + messageHeight * 0.85f;
+						for (const auto & line : wrappedInput) {
+							ofSetColor(showPlaceholder ? ofColor(145, 150, 165) : ofColor(255));
+							SafeDrawText(uiFont, line, chatX + 10.0f, inputY);
+							inputY += messageHeight;
+						}
+
+						ofSetColor(badgeBg);
+						ofDrawRectRounded(badgeX, badgeY, badgeW, badgeH, 6 * scale);
+
+						ofSetColor(textCol);
+						SafeDrawText(uiFont, charCount, badgeX + 8.0f * scale, badgeY + countBox.height + 4.0f * scale);
+
+					} else if (currentChatTab == ChatTab::DEBUG) {
+						// Keep your exact existing `else if (currentChatTab == ChatTab::DEBUG)` body here!
 
 			// --- Debug Card Spawner UI (KRunner-style) ---
 			if (isCardSpawnerOpen) {
@@ -16314,6 +16284,40 @@ void ofApp::drawCustomisationState() {
 	ofFill();
 	std::string eqLabel = equipped ? "Equipped" : (unlocked ? "Equip Model" : "Locked");
 	drawPixelTextCentered(uiFont, eqLabel, s_customEquipBtn.getCenter().x, s_customEquipBtn.getCenter().y, 1.05f, unlocked ? ink : ofColor(130, 125, 120));
+
+	lY += 56.0f;
+	drawBookSectionUnderline(uiFont, "CURSOR", leftX, lY, kBookSubheaderScale, kBookBodyScale, 90.0f, ink);
+	lY -= 12.0f;
+
+	s_customCursorRowRect.set(leftX + 4.0f, lY, leftW - 8.0f, selectorH);
+	s_customCursorLeftBtn.set(leftX + 4.0f, lY, 28.0f, selectorH);
+	s_customCursorRightBtn.set(leftX + leftW - 32.0f, lY, 28.0f, selectorH);
+
+	bool hovCur = s_customCursorRowRect.inside(mx, my);
+	ofSetColor(hovCur ? ofColor(40, 30, 25, 36) : ofColor(40, 30, 25, 20));
+	ofDrawRectRounded(s_customCursorRowRect, 4.0f);
+	drawPixelTextCentered(uiFont, "<", s_customCursorLeftBtn.getCenter().x, s_customCursorLeftBtn.getCenter().y, 1.1f, ink);
+	drawPixelTextCentered(uiFont, ">", s_customCursorRightBtn.getCenter().x, s_customCursorRightBtn.getCenter().y, 1.1f, ink);
+	drawPixelTextCentered(uiFont, s_useDarkCursor ? "Dark" : "Light", leftX + leftW * 0.5f, lY + selectorH * 0.5f, kBookBodyScale, ink);
+	lY += selectorH + 10.0f;
+
+	loadCursorPreviewImages();
+	if (lY + 24.0f <= pa.leftPage.getBottom()) {
+		float iconSz = 24.0f;
+		float iconGap = 14.0f;
+		float totalW = 4.0f * iconSz + 3.0f * iconGap;
+		float startX = leftX + (leftW - totalW) * 0.5f;
+		for (int i = 0; i < 4; ++i) {
+			const ofImage & img = s_useDarkCursor ? s_cursorPreviewDark[i] : s_cursorPreviewLight[i];
+			if (img.isAllocated() && img.getWidth() > 0 && img.getHeight() > 0) {
+				float aspect = img.getWidth() / img.getHeight();
+				float drawW = (aspect >= 1.0f) ? iconSz : (iconSz * aspect);
+				float drawH = (aspect >= 1.0f) ? (iconSz / aspect) : iconSz;
+				ofSetColor(255);
+				img.draw(startX + i * (iconSz + iconGap) + (iconSz - drawW) * 0.5f, lY + (iconSz - drawH) * 0.5f, drawW, drawH);
+			}
+		}
+	}
 
 	// Right Page: Live 3D Model Preview (loaded on demand when browsed)
 	float rightX = pa.rightPage.x + 8.0f;
@@ -19428,9 +19432,6 @@ void ofApp::prepareGameVisualState() {
 
 	pendingTurnStartVisuals = -1;
 
-	ofRectangle apTextBox = titleFont.getStringBoundingBox("0 AP", 0, 0);
-	const float apRectHeight = (apTextBox.height * hudScale) + (20.0f * hudScale);
-	const float apTopY = discardY - (10.0f * hudScale) - apRectHeight;
 	int p0_skeleton = 0, p0_golem = 0, p0_wolf = 0, p0_hound = 0, p0_demon = 0, p0_kobold = 0, p0_wall = 0, p0_assistant = 0, p0_faerie = 0;
 	int p1_skeleton = 0, p1_golem = 0, p1_wolf = 0, p1_hound = 0, p1_demon = 0, p1_kobold = 0, p1_wall = 0;
 
@@ -19442,10 +19443,10 @@ void ofApp::prepareGameVisualState() {
 	float p0_topLimitY = profileY + profileH + (18.0f * hudScale);
 	float p1_topLimitY = p0_topLimitY;
 
-	// Bottom Limit strictly clears the AP Box at all resolutions & UI scales
-	const float minionBottomSafetyPad = 18.0f * hudScale;
-	float p0_bottomLimitY = std::max(p0_topLimitY + (40.0f * scale), apTopY - minionBottomSafetyPad);
-	float p1_bottomLimitY = std::max(p1_topLimitY + (40.0f * scale), apTopY - minionBottomSafetyPad);
+	// Bottom Limit clears the Discard pile (AP orb now sits beside the Health bar)
+	const float minionBottomSafetyPad = 14.0f * hudScale;
+	float p0_bottomLimitY = std::max(p0_topLimitY + (40.0f * scale), discardY - minionBottomSafetyPad);
+	float p1_bottomLimitY = std::max(p1_topLimitY + (40.0f * scale), discardY - minionBottomSafetyPad);
 
 	float gap = (scale > 0.0f) ? ((12.0f * scale) / scale) : 12.0f;
 	float panelWidthScaled = panelWidth * scale;
@@ -24206,6 +24207,7 @@ void ofApp::drawGame() {
 		float ceilingY = 0.0f;
 		float barLeftX = 0.0f;
 		float barRightX = 0.0f;
+		float heartY = 0.0f;
 	};
 
 	auto drawHealthBar = [&](Player & player, float x, float y, ofColor healthColor) -> HealthBarLayoutOut {
@@ -24247,22 +24249,22 @@ void ofApp::drawGame() {
 		float barGap = -4.0f * barPixelScale;
 		float segOriginX = isOpponent ? (heartX - barGap) : (heartX + heartW + barGap);
 
-		float row1HealthY = heartY + (heartH * 0.5f) - (healthNativeH * barPixelScale * 0.5f);
+		float row1HealthY = heartY + (heartH * 0.54f) - (healthNativeH * barPixelScale * 0.5f);
 
 		int totalMaxHp = std::max(1, player.maxHealth);
 		int currentHp = std::clamp(player.health, 0, totalMaxHp);
-		int numHealthRows = (totalMaxHp + 19) / 20;
+		int numHealthRows = (totalMaxHp + 14) / 15;
 
 		float minSegX = heartX;
 		float maxSegX = heartX + heartW;
 
-		// 1. Draw Health Segments FIRST (fills outward from heart; empty pips stay on far side / top-left on right bar)
+		// 1. Draw Health Segments FIRST (fills outward from heart; max 15 per row, extra wraps directly on top)
 		for (int row = 0; row < numHealthRows; ++row) {
-			int rowCount = std::min(20, totalMaxHp - row * 20);
+			int rowCount = std::min(15, totalMaxHp - row * 15);
 			float rowY = row1HealthY - (row * (healthNativeH * barPixelScale));
 
 			for (int col = 0; col < rowCount; ++col) {
-				int hpIdx = row * 20 + col + 1;
+				int hpIdx = row * 15 + col + 1;
 				bool isStartPiece = (col == 0);
 				bool isFull = (hpIdx <= currentHp);
 
@@ -24326,15 +24328,15 @@ void ofApp::drawGame() {
 			appendArmorType(player.ward, s_armourWardStartImg, s_armourWardTileImg, "Ward", "Absorbs all damage types");
 
 			int totalPips = (int)armorSequence.size();
-			int numArmorRows = (totalPips + 19) / 20;
+			int numArmorRows = (totalPips + 14) / 15;
 			float armourRowStep = (armourNativeH * barPixelScale) + (2.0f * barPixelScale);
 
 			for (int row = 0; row < numArmorRows; ++row) {
-				int rowCount = std::min(20, totalPips - row * 20);
+				int rowCount = std::min(15, totalPips - row * 15);
 				float rowY = armourY - (row * armourRowStep);
 
 				for (int col = 0; col < rowCount; ++col) {
-					int aIdx = row * 20 + col;
+					int aIdx = row * 15 + col;
 					bool isStartPiece = (col == 0);
 
 					float pieceW = (isStartPiece ? armourStartNativeW : armourTileNativeW) * barPixelScale;
@@ -24424,6 +24426,7 @@ void ofApp::drawGame() {
 		out.ceilingY = ceilingY;
 		out.barLeftX = minSegX;
 		out.barRightX = maxSegX;
+		out.heartY = heartY;
 		return out;
 	};
 
@@ -24812,9 +24815,10 @@ void ofApp::drawGame() {
 		float healthBarWidth = 220.0f * scale;
 		float gap = ui.healthBarSideGap;
 		float healthBarInwardNudge = ui.healthBarInwardNudge; // move health bar further right for local, further left for opponent
-		// Local player: place health bar immediately to the right of the deck
+		// Local player: place health bar immediately to the right of the deck (lowered slightly)
+		float healthBottomGap = std::max(2.0f, deckBottomGap * 0.25f);
 		float p0_healthX = p0_deckRect.getRight() + gap + healthBarInwardNudge;
-		float p0_healthY = ofGetHeight() - healthBarHeight - deckBottomGap; // match deck bottom gap
+		float p0_healthY = ofGetHeight() - healthBarHeight - healthBottomGap;
 		HealthBarLayoutOut p0BarLayout = drawHealthBar(*localPlayer, p0_healthX, p0_healthY, ofColor::red);
 
 		const int hoverMouseX = ofGetMouseX();
@@ -24908,9 +24912,9 @@ void ofApp::drawGame() {
 		}
 
 		// 3. Draw Player 1 (Right) UI - opponent mirrored on right side
-		// Opponent: mirror the layout and place health bar immediately to the left of their deck
+		// Opponent: mirror the layout and place health bar immediately to the left of their deck (lowered slightly)
 		float p1_healthX = p1_deckRect.getLeft() - gap - healthBarWidth - healthBarInwardNudge;
-		float p1_healthY = ofGetHeight() - healthBarHeight - deckBottomGap;
+		float p1_healthY = ofGetHeight() - healthBarHeight - healthBottomGap;
 		HealthBarLayoutOut p1BarLayout = drawHealthBar(*opponentPlayer, p1_healthX, p1_healthY, ofColor::red);
 
 		bool showP1DiscardFace = true;
@@ -25069,50 +25073,76 @@ void ofApp::drawGame() {
 			}
 		}
 
-		float apFontScale = quantizePixelTextScale(fontScale);
+		float orbSize = 32.0f * barPixelScale;
+		float apOrbGap = 8.0f * scale;
 
-		// --- Draw P0 AP Box (BOTTOM LEFT - Local Player) ---
-		if (g_p0_apBoxAlpha > 0.01f) {
-			float p0_apCenterX = p0_discardRect.getCenter().x;
-			ofRectangle p0_apTextBox = titleFont.getStringBoundingBox(g_p0_apText_cache, 0, 0);
-			float p0_baseRectWidth = (p0_apTextBox.width * fontScale) + (40 * scale);
-			float p0_apRectWidth = p0_baseRectWidth;
-			float p0_apRectHeight = (p0_apTextBox.height * fontScale) + (20 * scale);
-			float p0_apCenterY = p0_discardRect.y - (10.0f * scale) - (p0_apRectHeight / 2.0f);
+		float p0_orbX = p0BarLayout.barRightX + apOrbGap;
+		float p0_orbY = p0BarLayout.heartY + (healthBarHeight - orbSize) * 0.5f;
+		s_p0ApOrbRect.set(p0_orbX, p0_orbY, orbSize, orbSize);
+		s_hudHandLeftLimit = s_p0ApOrbRect.getRight();
 
+		float p1_orbX = p1BarLayout.barLeftX - apOrbGap - orbSize;
+		float p1_orbY = p1BarLayout.heartY + (healthBarHeight - orbSize) * 0.5f;
+		s_p1ApOrbRect.set(p1_orbX, p1_orbY, orbSize, orbSize);
+		s_hudHandRightLimit = s_p1ApOrbRect.x;
+
+		auto drawApOrb = [&](const ofRectangle & orbRect, int apValue, float textAlpha, const std::string & apLabel, const std::string & previewDiff, const ofColor & previewCol) {
+			int frameIdx = (apValue <= 0) ? 0 : ((apValue >= 10) ? 16 : std::clamp((int)std::round((float)apValue * 16.0f / 10.0f), 1, 15));
+
+			if (s_apOrbTilesetImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+				TEXT_PASS_BEGIN()
+				glEnable(GL_BLEND);
+				glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+				ofSetColor(255, 255, 255, 255);
+				float srcW = s_apOrbTilesetImg.getWidth() / 17.0f;
+				float srcH = s_apOrbTilesetImg.getHeight();
+				s_apOrbTilesetImg.drawSubsection(std::round(orbRect.x), std::round(orbRect.y), std::round(orbRect.width), std::round(orbRect.height),
+					frameIdx * srcW, 0.0f, srcW, srcH);
+				TEXT_PASS_END()
+			}
+
+			if (textAlpha > 0.01f && !apLabel.empty()) {
+				ofRectangle b = uiFont.getStringBoundingBox(apLabel, 0, 0);
+				float ts = (b.width > 0.0f) ? std::min(1.15f * scale, (orbRect.width * 0.82f) / b.width) : scale;
+				ofColor fillC(255, 255, 255, (int)(255 * textAlpha));
+				ofColor outC(0, 0, 0, (int)(255 * textAlpha));
+				drawPixelTextCentered(uiFont, apLabel, orbRect.getCenter().x, orbRect.getCenter().y, ts, fillC, 2, outC);
+			}
+
+			if (textAlpha > 0.01f && !previewDiff.empty()) {
+				ofColor pFill = previewCol;
+				pFill.a = (unsigned char)(255 * textAlpha);
+				ofColor pOut(0, 0, 0, (int)(255 * textAlpha));
+				drawPixelTextCentered(uiFont, previewDiff, orbRect.getCenter().x, orbRect.y - (12.0f * scale), 0.95f * scale, pFill, 2, pOut);
+			}
+
+			if (orbRect.inside(ofGetMouseX(), ofGetMouseY())) {
+				isShowingTooltip = true;
+				tooltipPos = glm::vec2(ofGetMouseX(), ofGetMouseY());
+				tooltipText = (textAlpha > 0.01f && !apLabel.empty()) ? apLabel : "0 AP";
+			}
+		};
+
+		// --- Draw P0 AP Orb (Right of Local Health Bar) ---
+		{
 			int netAPChange = previewGain - previewCost;
 			std::string diffText = "";
 			ofColor diffColor = ofColor(255, 60, 60);
 			if (showAPPreview && netAPChange != 0) {
 				if (netAPChange < 0) {
-					diffText = " (" + ofToString(netAPChange) + ")";
+					diffText = "(" + ofToString(netAPChange) + ")";
 					diffColor = ofColor(255, 60, 60);
 				} else {
-					diffText = " (+" + ofToString(netAPChange) + ")";
+					diffText = "(+" + ofToString(netAPChange) + ")";
 					diffColor = ofColor(50, 220, 100);
 				}
-				ofRectangle diffBox = titleFont.getStringBoundingBox(diffText, 0, 0);
-				p0_apRectWidth += (diffBox.width * apFontScale);
 			}
-
-			ofSetColor(0, 0, 0, 150 * g_p0_apBoxAlpha);
-			ofDrawRectRounded(p0_apCenterX - p0_baseRectWidth / 2.0f, p0_apCenterY - p0_apRectHeight / 2.0f, p0_apRectWidth, p0_apRectHeight, 10 * scale);
-
-			ofColor apTextCol(0, 255, 0, 255 * g_p0_apBoxAlpha);
-			ofColor apOutCol(0, 0, 0, 255 * g_p0_apBoxAlpha);
-
-			if (showAPPreview && !diffText.empty()) {
-				ofRectangle mainBox = titleFont.getStringBoundingBox(g_p0_apText_cache, 0, 0);
-				drawPixelTextCentered(titleFont, g_p0_apText_cache, p0_apCenterX, p0_apCenterY, apFontScale, apTextCol, 2, apOutCol);
-				float diffStartX = p0_apCenterX + (mainBox.width * apFontScale * 0.5f);
-				drawPixelTextBaseline(titleFont, diffText, diffStartX, p0_apCenterY + (mainBox.height * apFontScale * 0.4f), apFontScale, diffColor, 2, apOutCol);
-			} else {
-				drawPixelTextCentered(titleFont, g_p0_apText_cache, p0_apCenterX, p0_apCenterY, apFontScale, apTextCol, 2, apOutCol);
-			}
+			int p0OrbAp = (!skipDrawP0AP) ? displayedAP : 0;
+			drawApOrb(s_p0ApOrbRect, p0OrbAp, g_p0_apBoxAlpha, g_p0_apText_cache, diffText, diffColor);
 		}
 
-		// --- Draw P1 AP Box (BOTTOM RIGHT - Opponent) ---
-		if (g_p1_apBoxAlpha > 0.01f) {
+		// --- Draw P1 AP Orb (Left of Opponent Health Bar) ---
+		{
 			bool hideOpponentAP = false;
 			if (g_modifierFogOfWar && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
 				int owner = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
@@ -25123,20 +25153,9 @@ void ofApp::drawGame() {
 					}
 				}
 			}
-
 			std::string apTextToRender = hideOpponentAP ? "? AP" : g_p1_apText_cache;
-			float p1_apCenterX = p1_discardRect.getCenter().x;
-			ofRectangle curApTextBox = titleFont.getStringBoundingBox(apTextToRender, 0, 0);
-			float p1_baseRectWidth = (curApTextBox.width * fontScale) + (40 * scale);
-			float p1_apRectHeight = (curApTextBox.height * fontScale) + (20 * scale);
-			float p1_apCenterY = p1_discardRect.y - (10.0f * scale) - (p1_apRectHeight / 2.0f);
-
-			ofSetColor(0, 0, 0, 150 * g_p1_apBoxAlpha);
-			ofDrawRectRounded(p1_apCenterX - p1_baseRectWidth / 2.0f, p1_apCenterY - p1_apRectHeight / 2.0f, p1_baseRectWidth, p1_apRectHeight, 10 * scale);
-
-			ofColor apTextCol(0, 255, 0, 255 * g_p1_apBoxAlpha);
-			ofColor apOutCol(0, 0, 0, 255 * g_p1_apBoxAlpha);
-			drawPixelTextCentered(titleFont, apTextToRender, p1_apCenterX, p1_apCenterY, apFontScale, apTextCol, 2, apOutCol);
+			int p1OrbAp = (!skipDrawP1AP && !hideOpponentAP) ? displayedAP : 0;
+			drawApOrb(s_p1ApOrbRect, p1OrbAp, g_p1_apBoxAlpha, apTextToRender, "", ofColor::white);
 		}
 
 		// --- DRAW P0 & P1 STATUSES DYNAMICALLY ABOVE THEIR BARS ---
@@ -25423,25 +25442,11 @@ void ofApp::drawGame() {
 				float baseBtnY = 0.0f;
 
 				if ((!isMultiplayer && activeOwnerID == 0) || (isMultiplayer && activeOwnerID == viewID)) {
-					float p0_apCenterX = p0_discardRect.getCenter().x;
-					float p0_apCenterY = p0_discardRect.y - (10.0f * scale);
-					string p0_apText = ofToString(displayedAPForCurrent) + " AP";
-					ofRectangle p0_apTextBox = titleFont.getStringBoundingBox(p0_apText, 0, 0);
-					float p0_apRectWidth = (p0_apTextBox.width * fontScale) + (40 * scale);
-					float p0_apRectHeight = (p0_apTextBox.height * fontScale) + (20 * scale);
-					p0_apCenterY -= (p0_apRectHeight / 2.0f);
-					baseBtnX = p0_apCenterX + p0_apRectWidth / 2 + margin;
-					baseBtnY = p0_apCenterY - (btnH / 2);
+					baseBtnX = s_p0ApOrbRect.getCenter().x - (btnW * 0.5f);
+					baseBtnY = s_p0ApOrbRect.y - btnH - margin;
 				} else {
-					float p1_apCenterX = p1_discardRect.getCenter().x;
-					float p1_apCenterY = p1_discardRect.y - (10.0f * scale);
-					string p1_apText = ofToString(displayedAPForCurrent) + " AP";
-					ofRectangle p1_apTextBox = titleFont.getStringBoundingBox(p1_apText, 0, 0);
-					float p1_apRectWidth = (p1_apTextBox.width * fontScale) + (40 * scale);
-					float p1_apRectHeight = (p1_apTextBox.height * fontScale) + (20 * scale);
-					p1_apCenterY -= (p1_apRectHeight / 2.0f);
-					baseBtnX = p1_apCenterX - p1_apRectWidth / 2 - margin - btnW;
-					baseBtnY = p1_apCenterY - (btnH / 2);
+					baseBtnX = s_p1ApOrbRect.getCenter().x - (btnW * 0.5f);
+					baseBtnY = s_p1ApOrbRect.y - btnH - margin;
 				}
 
 				float currentAlpha = ((!isMultiplayer && activeOwnerID == 0) || (isMultiplayer && activeOwnerID == viewID)) ? g_p0_apBoxAlpha : g_p1_apBoxAlpha;
@@ -26592,7 +26597,10 @@ void ofApp::mouseMoved(int x, int y) {
 		break;
 	}
 	case STATE_CUSTOMISATION: {
-		// Used to clear the warning!
+		if (s_customBackBtn.inside(x, y) || s_customWizLeftBtn.inside(x, y) || s_customWizRightBtn.inside(x, y)
+			|| s_customEquipBtn.inside(x, y) || s_customCursorRowRect.inside(x, y)) {
+			currentCursor = CURSOR_CLICK;
+		}
 		break;
 	}
 	case STATE_ENCYCLOPEDIA: {
@@ -27464,6 +27472,12 @@ void ofApp::mousePressed(int x, int y, int button) {
 						s_equippedPlayerSkin = def.name;
 						saveCampaignProgress();
 					}
+					return;
+				}
+				if (s_customCursorLeftBtn.inside(x, y) || s_customCursorRightBtn.inside(x, y) || s_customCursorRowRect.inside(x, y)) {
+					s_useDarkCursor = !s_useDarkCursor;
+					previousCursor = (CursorState)-1;
+					saveSettings();
 					return;
 				}
 			} else if (currentState == STATE_SAVE_BROWSER) {
@@ -51205,6 +51219,7 @@ void ofApp::saveSettings() {
 	json["settingsVersion"] = 3; // Incremented settings format
 	json["inWorldHPMode"] = settingsInWorldHPMode;
 	json["oneTileMove"] = s_settingsOneTileMove;
+	json["darkCursor"] = s_useDarkCursor;
 	json["masterVolume"] = settingsMasterVolume;
 	json["menuVolume"] = settingsMenuVolume;
 	json["sfxVolume"] = settingsSfxVolume;
@@ -51260,6 +51275,7 @@ void ofApp::loadSettings() {
 	isFullscreen = true;
 	settingsInWorldHPMode = 0;
 	s_settingsOneTileMove = true;
+	s_useDarkCursor = false;
 	settingsMasterVolume = 1.0f;
 	settingsMenuVolume = 0.5f;
 	settingsSfxVolume = 1.0f;
@@ -51285,6 +51301,7 @@ void ofApp::loadSettings() {
 
 		settingsInWorldHPMode = json.value("inWorldHPMode", settingsInWorldHPMode);
 		s_settingsOneTileMove = json.value("oneTileMove", true);
+		s_useDarkCursor = json.value("darkCursor", false);
 		settingsMasterVolume = json.value("masterVolume", settingsMasterVolume);
 		settingsMenuVolume = json.value("menuVolume", settingsMenuVolume);
 		settingsSfxVolume = json.value("sfxVolume", settingsSfxVolume);
