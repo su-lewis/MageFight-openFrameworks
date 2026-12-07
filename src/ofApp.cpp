@@ -26,11 +26,15 @@
 static std::unordered_map<std::string, float> g_wordWidthCache;
 static std::unordered_map<char, float> g_charWidthCache;
 static std::unordered_map<std::string, ofRectangle> g_stringBoundsCache;
+static float s_uniformCardTitleScale = -1.0f;
+static float s_uniformCardEffectScale = -1.0f;
 
 static void clearTextCaches() {
 	g_wordWidthCache.clear();
 	g_charWidthCache.clear();
 	g_stringBoundsCache.clear();
+	s_uniformCardTitleScale = -1.0f;
+	s_uniformCardEffectScale = -1.0f;
 }
 
 static ofColor getTracerColorForDamageType(DamageType dt) {
@@ -1018,8 +1022,7 @@ std::vector<ofUnicode::range> buildLocRanges() {
 	return ranges;
 }
 
-static ofTrueTypeFont s_cardPixelFont18;
-static bool s_useCardPixelFont18 = false;
+static ofTrueTypeFont s_cardTitleFont54;
 
 void ofApp::reloadFonts() {
 	// CRITICAL FPS FIX: Clear the caches so the new font scale/language takes effect!
@@ -1054,6 +1057,10 @@ void ofApp::reloadFonts() {
 	if (isPixelLatinFont) cardEffectSettings.dpi = 72;
 	cardEffectSettings.ranges.insert(cardEffectSettings.ranges.end(), customRanges.begin(), customRanges.end());
 	cardEffectFont.load(cardEffectSettings);
+	if (cardEffectFont.isLoaded()) {
+		const_cast<ofTexture &>(cardEffectFont.getFontTexture()).setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+		const_cast<ofTexture &>(cardEffectFont.getFontTexture()).setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+	}
 
 	// 3. Title Font (exact 3x native 18px multiple of m6x11plus at 72 DPI)
 	ofTrueTypeFontSettings titleSettings(fontPath, isPixelLatinFont ? 54 : 40);
@@ -1067,19 +1074,17 @@ void ofApp::reloadFonts() {
 		const_cast<ofTexture &>(titleFont.getFontTexture()).setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 	}
 
-	// 4. Native 1x (18px @ 72 DPI) Pixel Card Font for integer-scaled screen-pixel rendering
+	// 4. Smooth 3x (54px @ 72 DPI) Card Font for uniform card text scaling across all card sizes
 	if (isPixelLatinFont) {
-		ofTrueTypeFontSettings px18Settings(fontPath, 18);
-		px18Settings.antialiased = false;
-		px18Settings.dpi = 72;
-		px18Settings.ranges.insert(px18Settings.ranges.end(), customRanges.begin(), customRanges.end());
-		s_useCardPixelFont18 = s_cardPixelFont18.load(px18Settings);
-		if (s_useCardPixelFont18) {
-			const_cast<ofTexture &>(s_cardPixelFont18.getFontTexture()).setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
-			const_cast<ofTexture &>(s_cardPixelFont18.getFontTexture()).setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+		ofTrueTypeFontSettings title54Settings(fontPath, 54);
+		title54Settings.antialiased = false;
+		title54Settings.dpi = 72;
+		title54Settings.ranges.insert(title54Settings.ranges.end(), customRanges.begin(), customRanges.end());
+		s_cardTitleFont54.load(title54Settings);
+		if (s_cardTitleFont54.isLoaded()) {
+			const_cast<ofTexture &>(s_cardTitleFont54.getFontTexture()).setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+			const_cast<ofTexture &>(s_cardTitleFont54.getFontTexture()).setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 		}
-	} else {
-		s_useCardPixelFont18 = false;
 	}
 }
 // ---------------------------------------------------------
@@ -1861,7 +1866,7 @@ static uint32_t replayMaxFrame = 100;
 
 static float g_uniformEffectScale = 1.0f;
 static float g_uniformNameScale = 1.0f;
-static float g_effectLineSpacing = 0.82f;
+static float g_effectLineSpacing = 0.88f;
 static ofRectangle g_effectTextRect(96, 940, 864, 360);
 static float g_templateWidth = 1056.0f;
 static float g_templateHeight = 1448.0f;
@@ -1891,14 +1896,14 @@ static CardTemplateLayout g_cardLayout = []() {
 	// Cost Gem Area: Top-Left (64, 48), Bottom-Right (191, 207) -> Center is (127.5, 127.5)
 	l.costRect = ofRectangle(64, 48, 127, 159);
 
-	l.nameCurveDropPx = 28.0f;
+	l.nameCurveDropPx = 42.0f;
 	l.nameMiddleClampXMin = 300.0f;
 	l.nameMiddleClampXMax = 756.0f;
 	l.nameMiddleBottomMaxY = 890.0f;
 	l.nameMinScale = 0.75f;
 	l.effectScale = 1.0f;
 	l.effectMinScale = 0.5f;
-	l.effectLineSpacing = 0.82f;
+	l.effectLineSpacing = 0.88f;
 	return l;
 }();
 static std::unordered_map<std::string, CardTemplateRecord> g_cardTemplateRecords;
@@ -3204,10 +3209,9 @@ void ofApp::playHandFeedbackSfx(float speed, float volumeMul) {
 	return;
 }
 
-static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & text, const ofRectangle & rect, float scale, float lineSpacing, const ofColor & fillColor) {
-	if (!g_renderText || g_suppressText || text.empty()) return;
-
-	TEXT_PASS_BEGIN()
+static bool layoutRichEffectLines(const ofTrueTypeFont & font, const std::string & text, const ofRectangle & rect, float scale, float lineSpacing, std::vector<Line> & outLines, float & outLineH, float & outBoldDx) {
+	outLines.clear();
+	if (text.empty() || !font.isLoaded()) return true;
 
 	auto getWordWidth = [&](const std::string & w) {
 		auto it = g_wordWidthCache.find(w);
@@ -3242,9 +3246,10 @@ static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & 
 		}
 	}
 
-	float drawScale = std::max(0.5f, std::round(scale * 2.0f) / 2.0f);
+	float drawScale = std::max(0.25f, scale);
 	float fitW = std::max(1.0f, rect.width - 2.0f);
 	float customSpaceW = std::max(2.0f, getWordWidth("A") * 0.4f) * drawScale;
+	outBoldDx = std::max(0.8f, font.getLineHeight() * 0.025f);
 
 	std::vector<Token> tokens;
 	bool currentBold = false;
@@ -3253,7 +3258,7 @@ static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & 
 	auto flushWord = [&]() {
 		if (!currentWord.empty()) {
 			float fw = getWordWidth(currentWord) * drawScale;
-			if (currentBold) fw += 3.0f;
+			if (currentBold) fw += outBoldDx * drawScale;
 			tokens.push_back({ currentWord, currentBold, fw });
 			currentWord.clear();
 		}
@@ -3274,7 +3279,7 @@ static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & 
 			if (currentWord.empty() && !tokens.empty() && (processedText[i] == ',' || processedText[i] == '.' || processedText[i] == ';' || processedText[i] == ':' || processedText[i] == '!' || processedText[i] == '?' || processedText[i] == ')')) {
 				tokens.back().text += processedText[i];
 				tokens.back().w = getWordWidth(tokens.back().text) * drawScale;
-				if (tokens.back().bold) tokens.back().w += 3.0f;
+				if (tokens.back().bold) tokens.back().w += outBoldDx * drawScale;
 			} else {
 				currentWord += processedText[i];
 			}
@@ -3282,28 +3287,47 @@ static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & 
 	}
 	flushWord();
 
-	std::vector<Line> lines;
 	Line currentLine;
 	for (auto & t : tokens) {
 		if (t.text == "\n") {
-			lines.push_back(currentLine);
+			outLines.push_back(currentLine);
 			currentLine = Line();
 			continue;
 		}
 		bool isPunct = (t.text.size() == 1 && (t.text[0] == ',' || t.text[0] == '.' || t.text[0] == ';' || t.text[0] == ':' || t.text[0] == '!' || t.text[0] == '?' || t.text[0] == ')'));
 		if (!isPunct && currentLine.width + t.w > fitW && !currentLine.toks.empty()) {
 			if (t.text == " ") continue;
-			lines.push_back(currentLine);
+			outLines.push_back(currentLine);
 			currentLine = Line();
 		}
 		currentLine.toks.push_back(t);
 		currentLine.width += t.w;
 	}
-	if (!currentLine.toks.empty()) lines.push_back(currentLine);
+	if (!currentLine.toks.empty()) outLines.push_back(currentLine);
 
-	float lineH = std::max(1.0f, font.getLineHeight() * drawScale * std::max(0.6f, lineSpacing));
-	float totalH = lineH * lines.size();
-	float startY = rect.y + 1.0f + std::max(0.0f, (rect.height - totalH) * 0.5f);
+	for (const auto & l : outLines) {
+		if (l.width > fitW) return false;
+	}
+
+	outLineH = std::max(1.0f, font.getLineHeight() * drawScale * std::max(0.6f, lineSpacing));
+	return (outLineH * (float)outLines.size()) <= std::max(1.0f, rect.height - 4.0f);
+}
+
+static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & text, const ofRectangle & rect, float scale, float lineSpacing, const ofColor & fillColor) {
+	if (!g_renderText || g_suppressText || text.empty() || !font.isLoaded()) return;
+
+	TEXT_PASS_BEGIN()
+
+	std::vector<Line> lines;
+	float lineH = 1.0f;
+	float boldDx = 1.35f;
+	layoutRichEffectLines(font, text, rect, scale, lineSpacing, lines, lineH, boldDx);
+
+	float drawScale = std::max(0.25f, scale);
+	float fitW = std::max(1.0f, rect.width - 2.0f);
+	ofRectangle refB = font.getStringBoundingBox("Ag", 0, 0);
+	float blockCenterY = rect.y + rect.height * 0.5f;
+	float firstLineCenterY = blockCenterY - ((float)(lines.size() - 1) * 0.5f) * lineH;
 
 	for (size_t li = 0; li < lines.size(); ++li) {
 		auto & l = lines[li];
@@ -3314,28 +3338,24 @@ static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & 
 		}
 
 		float cursorX = rect.x + 1.0f + (fitW - lineWidth) * 0.5f;
-		float ty = startY + li * lineH + lineH * 0.8f;
+		float ty = firstLineCenterY + (float)li * lineH - (refB.y + refB.height * 0.5f) * drawScale;
 
 		for (auto & t : l.toks) {
 			float txSnap = std::round(cursorX);
 			float tySnap = std::round(ty);
 
-			ofSetColor(fillColor);
-			ofPushMatrix();
-			ofTranslate(txSnap, tySnap);
-			ofScale(drawScale, drawScale);
-
 			if (t.text != " " && t.text != "\n") {
+				ofSetColor(fillColor);
+				ofPushMatrix();
+				ofTranslate(txSnap, tySnap);
+				ofScale(drawScale, drawScale);
 				font.drawString(t.text, 0, 0);
 				if (t.bold) {
-					font.drawString(t.text, 1.0f / drawScale, 0);
-					font.drawString(t.text, 2.0f / drawScale, 0);
-					font.drawString(t.text, 1.0f / drawScale, -0.75f / drawScale);
-					font.drawString(t.text, 0, -0.75f / drawScale);
+					font.drawString(t.text, boldDx, 0);
 				}
+				ofPopMatrix();
 			}
 
-			ofPopMatrix();
 			cursorX += t.w;
 		}
 	}
@@ -3674,343 +3694,135 @@ static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, co
 		const float sx = safeW / std::max(1.0f, g_templateWidth);
 		const float sy = safeH / std::max(1.0f, g_templateHeight);
 
-		// Screen-pixel integer rendering for m6x11plus (18px @ 72 DPI) -> uniform pixel thickness on every stem!
-		if (s_useCardPixelFont18 && s_cardPixelFont18.isLoaded() && safeW >= 180.0f) {
-			TEXT_PASS_BEGIN()
+		const bool usePixel54 = s_cardTitleFont54.isLoaded();
+		const ofTrueTypeFont & tFont = usePixel54 ? s_cardTitleFont54 : titleFont;
+		const ofTrueTypeFont & effFont = usePixel54 ? s_cardTitleFont54 : font;
 
-			auto toScreenRect = [&](const ofRectangle & tplRect) {
-				return ofRectangle(drawX + tplRect.x * sx, drawY + tplRect.y * sy, tplRect.width * sx, tplRect.height * sy);
-			};
+		ofPushMatrix();
+		ofTranslate(drawX, drawY);
+		ofScale(sx, sy);
 
-			auto fitIntScale = [&](const std::string & txt, const ofRectangle & box, int maxN, float padW, float padH) -> int {
-				if (txt.empty()) return 1;
-				ofRectangle b = s_cardPixelFont18.getStringBoundingBox(txt, 0, 0);
-				if (b.width <= 0.0f || b.height <= 0.0f) return 1;
-				float fw = std::max(4.0f, box.width - padW);
-				float fh = std::max(4.0f, box.height - padH);
-				int nW = (int)std::floor(fw / b.width);
-				int nH = (int)std::floor(fh / b.height);
-				return std::clamp(std::min(nW, nH), 1, maxN);
-			};
-
-			auto drawCenteredIntPixel = [&](const std::string & txt, const ofRectangle & box, int n, const ofColor & fillC, const ofColor & outC) {
-				if (txt.empty() || n <= 0) return;
-				float s = (float)n;
-				ofRectangle b = s_cardPixelFont18.getStringBoundingBox(txt, 0, 0);
-				float tx = std::round(box.getCenter().x - (b.x + b.width * 0.5f) * s);
-				float ty = std::round(box.getCenter().y - (b.y + b.height * 0.5f) * s);
-
-				ofPushMatrix();
-				ofTranslate(tx, ty);
-				ofScale(s, s);
-				int offsets[8][2] = { { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 }, { 1, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 } };
-				ofSetColor(outC);
-				for (auto & off : offsets) {
-					s_cardPixelFont18.drawString(txt, (float)off[0], (float)off[1]);
-				}
-				ofSetColor(fillC);
-				s_cardPixelFont18.drawString(txt, 0.0f, 0.0f);
-				ofPopMatrix();
-			};
-
-			// 1. AP Cost
-			ofRectangle costScreenRect = toScreenRect(ofRectangle(64.0f, 64.0f, 127.0f, 127.0f));
-			int costN = fitIntScale(costStr, costScreenRect, 8, std::max(4.0f, 12.0f * sx), std::max(4.0f, 12.0f * sy));
-			drawCenteredIntPixel(costStr, costScreenRect, costN, costColor, costOutline);
-
-			// 2. Card Name Arc (integer screen scale, snapped to exact pixels)
-			ofRectangle nameScreenRect = toScreenRect(g_cardLayout.nameRect);
-			if (!cardName.empty()) {
-				std::vector<float> advs;
-				advs.reserve(cardName.size());
-				float spaceW18 = std::max(2.0f, s_cardPixelFont18.getStringBoundingBox("A", 0, 0).width * 0.4f);
-				float totalW18 = 0.0f;
-				for (char ch : cardName) {
-					float a = (ch == ' ') ? spaceW18 : (s_cardPixelFont18.getStringBoundingBox(std::string(1, ch), 0, 0).width + 1.0f);
-					if (a <= 0.0f) a = 4.0f;
-					advs.push_back(a);
-					totalW18 += a;
-				}
-				float textH18 = s_cardPixelFont18.getStringBoundingBox("A", 0, 0).height;
-				float dropScreen = g_cardLayout.nameCurveDropPx * sy;
-
-				// Keep names consistent across cards at the same size using a reference width, stepping down if a long title needs it
-				int refN = std::clamp((int)std::floor((nameScreenRect.width - 6.0f) / 112.0f), 1, 4);
-				int nameN = refN;
-				while (nameN > 1 && (totalW18 * nameN > nameScreenRect.width - 4.0f || (textH18 * nameN + dropScreen + 2.0f * nameN) > nameScreenRect.height)) {
-					nameN--;
-				}
-				float ns = (float)nameN;
-				float totalW = totalW18 * ns;
-				float startX = nameScreenRect.x + (nameScreenRect.width - totalW) * 0.5f;
-				float baselineY = (nameScreenRect.y + nameScreenRect.getBottom()) * 0.5f + (textH18 * 0.5f) * ns;
-				auto smoothstep01 = [](float t) { t = std::clamp(t, 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
-
-				float cursorX = startX;
-				int offsets[8][2] = { { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 }, { 1, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 } };
-				for (size_t i = 0; i < cardName.size(); ++i) {
-					float gw = advs[i] * ns;
-					float normPos = ((cursorX + gw * 0.5f) - startX) / std::max(0.1f, totalW);
-					float curve = smoothstep01(std::abs(normPos - 0.5f) * 1.2f);
-					float gx = std::round(cursorX);
-					float gy = std::round(baselineY + dropScreen * curve);
-
-					ofPushMatrix();
-					ofTranslate(gx, gy);
-					ofScale(ns, ns);
-					std::string chStr(1, cardName[i]);
-					ofSetColor(nameOutline);
-					for (auto & off : offsets) {
-						s_cardPixelFont18.drawString(chStr, (float)off[0], (float)off[1]);
-					}
-					ofSetColor(nameColor);
-					s_cardPixelFont18.drawString(chStr, 0.0f, 0.0f);
-					ofPopMatrix();
-					cursorX += gw;
-				}
-			}
-
-			// 3. Targeting Banner & AP/HP
-			float shiftScreenX = textShiftX * sx;
-			float shiftScreenY = textShiftY * sy;
-			if (!cardTargeting.empty()) {
-				ofRectangle tBox = toScreenRect(g_cardLayout.targetingRect);
-				tBox.x += shiftScreenX;
-				tBox.y += shiftScreenY;
-				int targetN = fitIntScale(cardTargeting, tBox, 3, std::max(6.0f, 24.0f * sx), std::max(4.0f, 12.0f * sy));
-				drawCenteredIntPixel(cardTargeting, tBox, targetN, nameColor, nameOutline);
-			}
-
-			bool hasAP = !summonAP.empty();
-			bool hasHP = !summonHP.empty();
-			if (hasAP && hasHP) {
-				ofRectangle apBox = toScreenRect(g_cardLayout.summonAPRect);
-				ofRectangle hpBox = toScreenRect(g_cardLayout.summonHPRect);
-				apBox.x += shiftScreenX;
-				apBox.y += shiftScreenY;
-				hpBox.x += shiftScreenX;
-				hpBox.y += shiftScreenY;
-				int apHpN = std::min(
-					fitIntScale(summonAP, apBox, 3, std::max(4.0f, 12.0f * sx), std::max(4.0f, 12.0f * sy)),
-					fitIntScale(summonHP, hpBox, 3, std::max(4.0f, 12.0f * sx), std::max(4.0f, 12.0f * sy)));
-				drawCenteredIntPixel(summonAP, apBox, apHpN, nameColor, nameOutline);
-				drawCenteredIntPixel(summonHP, hpBox, apHpN, nameColor, nameOutline);
-			} else if (hasAP || hasHP) {
-				std::string singleText = hasAP ? summonAP : summonHP;
-				ofRectangle singleBox = toScreenRect(g_cardLayout.targetingRect);
-				singleBox.x += shiftScreenX;
-				singleBox.y += shiftScreenY;
-				int singleN = fitIntScale(singleText, singleBox, 3, std::max(6.0f, 24.0f * sx), std::max(4.0f, 12.0f * sy));
-				drawCenteredIntPixel(singleText, singleBox, singleN, nameColor, nameOutline);
-			}
-
-			// 4. Effect Description (integer scale N in screen pixels, bold shifted by exact 1 native pixel)
-			ofRectangle effScreenRect = toScreenRect(g_cardLayout.effectRect);
-			if (!cardEffect.empty()) {
-				std::string processedText;
-				{
-					std::string lowerText = cardEffect;
-					for (auto & c : lowerText)
-						c = (char)std::tolower((unsigned char)c);
-					size_t pos = 0;
-					while (pos < cardEffect.size()) {
-						size_t found = lowerText.find("hand-related", pos);
-						if (found == std::string::npos) {
-							processedText += cardEffect.substr(pos);
-							break;
-						}
-						bool hasL = (found >= 2 && cardEffect[found - 1] == '*' && cardEffect[found - 2] == '*');
-						bool hasR = (found + 13 < cardEffect.size() && cardEffect[found + 12] == '*' && cardEffect[found + 13] == '*');
-						if (hasL && hasR) {
-							processedText += cardEffect.substr(pos, found + 12 - pos);
-						} else {
-							processedText += cardEffect.substr(pos, found - pos) + "**" + cardEffect.substr(found, 12) + "**";
-						}
-						pos = found + 12;
-					}
-				}
-
-				struct PxTok {
-					std::string text;
-					bool bold;
-					float w1;
-				};
-				struct PxLine {
-					std::vector<PxTok> toks;
-					float width1 = 0.0f;
-				};
-
-				auto layoutLinesAtIntScale = [&](int n, std::vector<PxLine> & outLines, float & outLineH) -> bool {
-					float fitW = std::max(10.0f, effScreenRect.width - 4.0f);
-					float spaceW1 = std::max(2.0f, s_cardPixelFont18.getStringBoundingBox("A", 0, 0).width * 0.45f);
-					std::vector<PxTok> toks;
-					bool bold = false;
-					std::string cur;
-					auto flush = [&]() {
-						if (!cur.empty()) {
-							float fw = s_cardPixelFont18.getStringBoundingBox(cur, 0, 0).width + (bold ? 1.0f : 0.0f);
-							toks.push_back({ cur, bold, fw });
-							cur.clear();
-						}
-					};
-					for (size_t i = 0; i < processedText.size(); ++i) {
-						if (i + 1 < processedText.size() && processedText[i] == '*' && processedText[i + 1] == '*') {
-							flush();
-							bold = !bold;
-							++i;
-						} else if (processedText[i] == ' ') {
-							flush();
-							toks.push_back({ " ", bold, spaceW1 });
-						} else if (processedText[i] == '\n') {
-							flush();
-							toks.push_back({ "\n", bold, 0.0f });
-						} else if (cur.empty() && !toks.empty() && (processedText[i] == ',' || processedText[i] == '.' || processedText[i] == ';' || processedText[i] == ':' || processedText[i] == '!' || processedText[i] == '?' || processedText[i] == ')')) {
-							toks.back().text += processedText[i];
-							toks.back().w1 = s_cardPixelFont18.getStringBoundingBox(toks.back().text, 0, 0).width + (toks.back().bold ? 1.0f : 0.0f);
-						} else {
-							cur += processedText[i];
-						}
-					}
-					flush();
-
-					outLines.clear();
-					PxLine line;
-					float s = (float)n;
-					for (auto & t : toks) {
-						if (t.text == "\n") {
-							outLines.push_back(line);
-							line = PxLine();
-							continue;
-						}
-						bool isPunct = (t.text.size() == 1 && (t.text[0] == ',' || t.text[0] == '.' || t.text[0] == ';' || t.text[0] == ':' || t.text[0] == '!' || t.text[0] == '?' || t.text[0] == ')'));
-						if (!isPunct && (line.width1 + t.w1) * s > fitW && !line.toks.empty()) {
-							if (t.text == " ") continue;
-							outLines.push_back(line);
-							line = PxLine();
-						}
-						line.toks.push_back(t);
-						line.width1 += t.w1;
-					}
-					if (!line.toks.empty()) outLines.push_back(line);
-
-					for (const auto & l : outLines) {
-						if (l.width1 * s > fitW) return false;
-					}
-					outLineH = std::max(1.0f, std::round(s_cardPixelFont18.getLineHeight() * 0.85f)) * s;
-					return (outLineH * (float)outLines.size()) <= effScreenRect.height;
-				};
-
-				std::vector<PxLine> bestLines;
-				float bestLineH = 14.0f;
-				int effN = 0;
-				int maxEffN = (safeW >= 700.0f) ? 3 : 2;
-				for (int tryN = maxEffN; tryN >= 1; --tryN) {
-					if (layoutLinesAtIntScale(tryN, bestLines, bestLineH)) {
-						effN = tryN;
-						break;
-					}
-				}
-
-				if (effN >= 1) {
-					float s = (float)effN;
-					float totalH = bestLineH * (float)bestLines.size();
-					float startY = effScreenRect.y + std::max(0.0f, (effScreenRect.height - totalH) * 0.5f);
-
-					for (size_t li = 0; li < bestLines.size(); ++li) {
-						auto & l = bestLines[li];
-						float lineW1 = l.width1;
-						while (!l.toks.empty() && l.toks.back().text == " ") {
-							lineW1 -= l.toks.back().w1;
-							l.toks.pop_back();
-						}
-						float cursorX = effScreenRect.x + (effScreenRect.width - lineW1 * s) * 0.5f;
-						float ty = startY + (float)li * bestLineH + bestLineH * 0.80f;
-
-						for (const auto & t : l.toks) {
-							if (t.text != " " && t.text != "\n") {
-								ofSetColor(effectFill);
-								ofPushMatrix();
-								ofTranslate(std::round(cursorX), std::round(ty));
-								ofScale(s, s);
-								s_cardPixelFont18.drawString(t.text, 0.0f, 0.0f);
-								if (t.bold) {
-									s_cardPixelFont18.drawString(t.text, 1.0f, 0.0f);
-								}
-								ofPopMatrix();
-							}
-							cursorX += t.w1 * s;
-						}
-					}
-				} else {
-					// Tiny card fallback where even 1x (18px) exceeds box
-					ofPushMatrix();
-					ofTranslate(drawX, drawY);
-					ofScale(sx, sy);
-					drawRichEffectText(font, cardEffect, g_cardLayout.effectRect, g_uniformEffectScale, g_effectLineSpacing, effectFill);
-					ofPopMatrix();
-				}
-			}
-
-			TEXT_PASS_END()
-		} else {
-			// Fallback for CJK fonts or tiny thumbnails (< 180px wide)
-			ofPushMatrix();
-			ofTranslate(drawX, drawY);
-			ofScale(sx, sy);
-
-			ofRectangle costBounds = titleFont.getStringBoundingBox(costStr, 0, 0);
-			ofRectangle costCircleGemRect(64, 64, 127, 127);
-			float costScale = 4.8f;
-			if (costBounds.width > 0 && costBounds.height > 0) {
-				costScale = std::min(5.8f, std::min(125.0f / costBounds.width, 125.0f / costBounds.height));
-			}
-			drawCenteredTextScaledOutlined(titleFont, costStr, costCircleGemRect, costScale, costColor, costOutline, 2);
-
-			drawArcCenteredTextScaledOutlined(titleFont, cardName, g_cardLayout.nameRect, g_uniformNameScale, g_cardLayout.nameCurveDropPx, g_cardLayout.nameMiddleClampXMin, g_cardLayout.nameMiddleClampXMax, g_cardLayout.nameMiddleBottomMaxY, nameColor, nameOutline, 4);
-
-			auto computeBottomBoxTextScale = [&](const std::string & txt, const ofRectangle & box, float desiredMaxScale, float padW, float padH) -> float {
-				if (txt.empty()) return desiredMaxScale;
-				ofRectangle b = titleFont.getStringBoundingBox(txt, 0, 0);
-				if (b.width <= 0.0f || b.height <= 0.0f) return desiredMaxScale;
-				float fw = std::max(10.0f, box.width - padW);
-				float fh = std::max(10.0f, box.height - padH);
-				return std::max(0.65f, std::min(desiredMaxScale, std::min(fw / b.width, fh / b.height)));
-			};
-
-			if (!cardTargeting.empty()) {
-				ofRectangle targetRectShifted = g_cardLayout.targetingRect;
-				targetRectShifted.x += textShiftX;
-				targetRectShifted.y += textShiftY;
-				float targetScale = computeBottomBoxTextScale(cardTargeting, targetRectShifted, 2.05f, 28.0f, 16.0f);
-				drawCenteredTextScaledOutlined(titleFont, cardTargeting, targetRectShifted, targetScale, nameColor, nameOutline, 2);
-			}
-
-			bool hasAP = !summonAP.empty();
-			bool hasHP = !summonHP.empty();
-			if (hasAP && hasHP) {
-				ofRectangle apRect = g_cardLayout.summonAPRect;
-				ofRectangle hpRect = g_cardLayout.summonHPRect;
-				apRect.x += textShiftX;
-				apRect.y += textShiftY;
-				hpRect.x += textShiftX;
-				hpRect.y += textShiftY;
-				float apHpScale = std::min(
-					computeBottomBoxTextScale(summonAP, apRect, 1.85f, 16.0f, 16.0f),
-					computeBottomBoxTextScale(summonHP, hpRect, 1.85f, 16.0f, 16.0f));
-				drawCenteredTextScaledOutlined(titleFont, summonAP, apRect, apHpScale, nameColor, nameOutline, 2);
-				drawCenteredTextScaledOutlined(titleFont, summonHP, hpRect, apHpScale, nameColor, nameOutline, 2);
-			} else if (hasAP || hasHP) {
-				std::string singleText = hasAP ? summonAP : summonHP;
-				ofRectangle singleRect = g_cardLayout.targetingRect;
-				singleRect.x += textShiftX;
-				singleRect.y += textShiftY;
-				float singleScale = computeBottomBoxTextScale(singleText, singleRect, 1.95f, 28.0f, 16.0f);
-				drawCenteredTextScaledOutlined(titleFont, singleText, singleRect, singleScale, nameColor, nameOutline, 2);
-			}
-
-			drawRichEffectText(font, cardEffect, g_cardLayout.effectRect, g_uniformEffectScale, g_effectLineSpacing, effectFill);
-			ofPopMatrix();
+		// 1. AP Cost (uniform against "10" in template space)
+		ofRectangle costBounds = tFont.getStringBoundingBox("10", 0, 0);
+		ofRectangle costCircleGemRect(64, 64, 127, 127);
+		float costScale = 3.8f;
+		if (costBounds.width > 0 && costBounds.height > 0) {
+			costScale = std::min(4.20f, std::min(150.0f / costBounds.width, 132.0f / costBounds.height));
 		}
+		drawCenteredTextScaledOutlined(tFont, costStr, costCircleGemRect, costScale, costColor, costOutline, 2);
+
+		// 2. Card Title (uniform across all 70 cards, smooth 54px @ 72 DPI)
+		{
+			ofRectangle titleTplRect(108.0f, g_cardLayout.nameRect.y - 4.0f, 840.0f, g_cardLayout.nameRect.height + 8.0f);
+			if (s_uniformCardTitleScale <= 0.0f) {
+				float fitW = titleTplRect.width - 20.0f;
+				float bestS = 2.5f;
+				for (const auto & kv : g_cardTemplateRecords) {
+					const std::string & nm = kv.second.name;
+					if (nm.empty()) continue;
+					float spaceW = std::max(2.0f, tFont.getStringBoundingBox("A", 0, 0).width * 0.4f);
+					float totalW = 0.0f;
+					for (char ch : nm) {
+						float a = (ch == ' ') ? spaceW : (tFont.getStringBoundingBox(std::string(1, ch), 0, 0).width + 1.0f);
+						totalW += (a > 0.0f ? a : 8.0f);
+					}
+					float hA = std::max(10.0f, tFont.getStringBoundingBox("A", 0, 0).height);
+					if (totalW > 0.0f) {
+						bestS = std::min(bestS, fitW / totalW);
+					}
+					bestS = std::min(bestS, 110.0f / hA);
+				}
+				s_uniformCardTitleScale = std::clamp(bestS, 0.70f, 2.05f);
+			}
+			drawArcCenteredTextScaledOutlined(tFont, cardName, titleTplRect, s_uniformCardTitleScale, g_cardLayout.nameCurveDropPx, g_cardLayout.nameMiddleClampXMin, g_cardLayout.nameMiddleClampXMax, g_cardLayout.nameMiddleBottomMaxY, nameColor, nameOutline, 3);
+		}
+
+		// 3. Targeting Banner & AP/HP
+		auto computeBottomBoxTextScale = [&](const std::string & txt, const ofRectangle & box, float desiredMaxScale, float padW, float padH) -> float {
+			if (txt.empty()) return desiredMaxScale;
+			ofRectangle b = tFont.getStringBoundingBox(txt, 0, 0);
+			if (b.width <= 0.0f || b.height <= 0.0f) return desiredMaxScale;
+			float fw = std::max(10.0f, box.width - padW);
+			float fh = std::max(10.0f, box.height - padH);
+			return std::max(0.65f, std::min(desiredMaxScale, std::min(fw / b.width, fh / b.height)));
+		};
+
+		if (!cardTargeting.empty()) {
+			ofRectangle targetRectShifted = g_cardLayout.targetingRect;
+			targetRectShifted.x += textShiftX;
+			targetRectShifted.y += textShiftY;
+			float targetScale = computeBottomBoxTextScale(cardTargeting, targetRectShifted, 2.05f, 28.0f, 16.0f);
+			drawCenteredTextScaledOutlined(tFont, cardTargeting, targetRectShifted, targetScale, nameColor, nameOutline, 2);
+		}
+
+		bool hasAP = !summonAP.empty();
+		bool hasHP = !summonHP.empty();
+		if (hasAP && hasHP) {
+			ofRectangle apRect = g_cardLayout.summonAPRect;
+			ofRectangle hpRect = g_cardLayout.summonHPRect;
+			apRect.x += textShiftX;
+			apRect.y += textShiftY;
+			hpRect.x += textShiftX;
+			hpRect.y += textShiftY;
+			float apHpScale = std::min(
+				computeBottomBoxTextScale(summonAP, apRect, 1.85f, 16.0f, 16.0f),
+				computeBottomBoxTextScale(summonHP, hpRect, 1.85f, 16.0f, 16.0f));
+			drawCenteredTextScaledOutlined(tFont, summonAP, apRect, apHpScale, nameColor, nameOutline, 2);
+			drawCenteredTextScaledOutlined(tFont, summonHP, hpRect, apHpScale, nameColor, nameOutline, 2);
+		} else if (hasAP || hasHP) {
+			std::string singleText = hasAP ? summonAP : summonHP;
+			ofRectangle singleRect = g_cardLayout.targetingRect;
+			singleRect.x += textShiftX;
+			singleRect.y += textShiftY;
+			float singleScale = computeBottomBoxTextScale(singleText, singleRect, 1.95f, 28.0f, 16.0f);
+			drawCenteredTextScaledOutlined(tFont, singleText, singleRect, singleScale, nameColor, nameOutline, 2);
+		}
+
+		// 4. Effect Description (centered vertically inside the available area above any Targeting or AP/HP banner)
+		bool hasBottomTagOrStats = !cardTargeting.empty() || hasAP || hasHP;
+		ofRectangle effTplRect = g_cardLayout.effectRect;
+		if (!hasBottomTagOrStats) {
+			effTplRect.height += 90.0f;
+		}
+		if (!cardEffect.empty()) {
+			const float lineSp = 0.88f;
+			if (s_uniformCardEffectScale <= 0.0f) {
+				float lo = usePixel54 ? 0.55f : 0.25f;
+				float hi = usePixel54 ? 1.80f : 1.25f;
+				auto allTemplateCardsFit = [&](float testScale) -> bool {
+					std::vector<Line> tmpLines;
+					float tmpH = 0.0f, tmpBoldDx = 0.0f;
+					for (const auto & kv : g_cardTemplateRecords) {
+						if (kv.second.effectText.empty()) continue;
+						ofRectangle r = g_cardLayout.effectRect;
+						bool recHasBottom = !kv.second.targeting.empty() || !kv.second.summonAP.empty() || !kv.second.summonHP.empty();
+						if (!recHasBottom) r.height += 90.0f;
+						if (!layoutRichEffectLines(effFont, kv.second.effectText, r, testScale, lineSp, tmpLines, tmpH, tmpBoldDx)) {
+							return false;
+						}
+					}
+					return true;
+				};
+				for (int iter = 0; iter < 18; ++iter) {
+					float mid = (lo + hi) * 0.5f;
+					if (allTemplateCardsFit(mid))
+						lo = mid;
+					else
+						hi = mid;
+				}
+				s_uniformCardEffectScale = lo;
+			}
+
+			float drawEffScale = s_uniformCardEffectScale;
+			std::vector<Line> chkLines;
+			float chkH = 0.0f, chkBoldDx = 0.0f;
+			while (drawEffScale > 0.45f && !layoutRichEffectLines(effFont, cardEffect, effTplRect, drawEffScale, lineSp, chkLines, chkH, chkBoldDx)) {
+				drawEffScale -= 0.05f;
+			}
+			drawRichEffectText(effFont, cardEffect, effTplRect, drawEffScale, lineSp, effectFill);
+		}
+
+		ofPopMatrix();
 	}
 	safePopStyle();
 }
@@ -5348,15 +5160,22 @@ static void drawArcCenteredTextScaledOutlined(const ofTrueTypeFont & font, const
 		return t * t * (3.0f - 2.0f * t);
 	};
 
+	float flatLeft = (clampXMin > rect.x) ? clampXMin : (rect.x + rect.width * 0.28f);
+	float flatRight = (clampXMax > flatLeft && clampXMax < rect.getRight()) ? clampXMax : (rect.getRight() - rect.width * 0.28f);
+
 	float cursorX = startX;
 	for (size_t i = 0; i < text.size(); ++i) {
 		float glyphWidth = advances[i] * scale;
 		float charCenterX = cursorX + glyphWidth * 0.5f;
 		float drawY = baselineY;
 
-		float normalizedPos = (charCenterX - startX) / std::max(0.1f, totalWidth);
-		float edgeDistance = std::abs(normalizedPos - 0.5f) * 1.2f;
-		float curveFactor = smoothstep01(edgeDistance);
+		float sideFrac = 0.0f;
+		if (charCenterX < flatLeft) {
+			sideFrac = (flatLeft - charCenterX) / std::max(1.0f, flatLeft - rect.x);
+		} else if (charCenterX > flatRight) {
+			sideFrac = (charCenterX - flatRight) / std::max(1.0f, rect.getRight() - flatRight);
+		}
+		float curveFactor = smoothstep01(sideFrac);
 		drawY += localEndDrop * curveFactor;
 
 		ofSetColor(outlineColor);
@@ -5631,8 +5450,8 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 			allAPCosts.push_back(it->second.apCost);
 
 			ofRectangle r = layout.effectRect;
-			if (it->second.summonAP.empty() && it->second.summonHP.empty()) {
-				r.height += 90.0f; // Expand downwards if no AP/HP chip is present!
+			if (it->second.targeting.empty() && it->second.summonAP.empty() && it->second.summonHP.empty()) {
+				r.height += 90.0f; // Expand downwards only if no Targeting or AP/HP banner is present!
 			}
 			allEffectRects.push_back(r);
 
@@ -5807,9 +5626,9 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 	const float uniformEffectScale = bestUniformWrappedTextScale(renderEffectFont,
 		allEffectTexts,
 		allEffectRects,
-		layout.effectMinScale,
-		layout.effectScale,
-		layout.effectLineSpacing);
+		0.25f,
+		2.60f,
+		0.88f);
 
 	g_uniformEffectScale = uniformEffectScale;
 	g_effectLineSpacing = layout.effectLineSpacing;
@@ -5950,7 +5769,7 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 		const float inset = (float)r + 1.0f;
 		const float fitW = std::max(1.0f, rect.width - inset * 2.0f);
 		const float fitH = std::max(1.0f, rect.height - inset * 2.0f);
-		float drawScale = std::max(0.5f, std::round(scale * 2.0f) / 2.0f);
+		float drawScale = std::max(0.25f, scale);
 		auto lines = wrapTextScaled(font, text, fitW, drawScale);
 		if (lines.empty()) return;
 
@@ -26780,10 +26599,21 @@ void ofApp::mouseMoved(int x, int y) {
 		} else {
 			bool inCorridor = false;
 			if (isShowingPileView && s_pileSourceRect.width > 0.0f && pileViewRect.width > 0.0f) {
-				float minX = std::min(s_pileSourceRect.x, pileViewRect.x);
-				float maxX = std::max(s_pileSourceRect.getRight(), pileViewRect.getRight());
-				ofRectangle bridge(minX, s_pileSourceRect.y, maxX - minX, s_pileSourceRect.height);
-				inCorridor = bridge.inside(x, y) || s_pileSourceRect.inside(x, y);
+				float gapLeft = 0.0f;
+				float gapRight = 0.0f;
+				if (pileViewRect.x >= s_pileSourceRect.getRight()) {
+					gapLeft = s_pileSourceRect.getRight();
+					gapRight = pileViewRect.x;
+				} else if (s_pileSourceRect.x >= pileViewRect.getRight()) {
+					gapLeft = pileViewRect.getRight();
+					gapRight = s_pileSourceRect.x;
+				}
+				if (gapRight > gapLeft) {
+					float topY = std::min(s_pileSourceRect.y, pileViewRect.y);
+					float botY = std::max(s_pileSourceRect.getBottom(), pileViewRect.getBottom());
+					ofRectangle bridge(gapLeft - 2.0f, topY, (gapRight - gapLeft) + 4.0f, botY - topY);
+					inCorridor = bridge.inside(x, y);
+				}
 			}
 			if (isShowingPileView && (pileViewRect.inside(x, y) || inCorridor)) {
 				// Keep pile view open while crossing the corridor or inside the panel
@@ -27203,10 +27033,21 @@ void ofApp::mouseMoved(int x, int y) {
 		} else {
 			bool inCorridor = false;
 			if (isShowingPileView && s_pileSourceRect.width > 0.0f && pileViewRect.width > 0.0f) {
-				float minX = std::min(s_pileSourceRect.x, pileViewRect.x);
-				float maxX = std::max(s_pileSourceRect.getRight(), pileViewRect.getRight());
-				ofRectangle bridge(minX, s_pileSourceRect.y, maxX - minX, s_pileSourceRect.height);
-				inCorridor = bridge.inside(x, y) || s_pileSourceRect.inside(x, y);
+				float gapLeft = 0.0f;
+				float gapRight = 0.0f;
+				if (pileViewRect.x >= s_pileSourceRect.getRight()) {
+					gapLeft = s_pileSourceRect.getRight();
+					gapRight = pileViewRect.x;
+				} else if (s_pileSourceRect.x >= pileViewRect.getRight()) {
+					gapLeft = pileViewRect.getRight();
+					gapRight = s_pileSourceRect.x;
+				}
+				if (gapRight > gapLeft) {
+					float topY = std::min(s_pileSourceRect.y, pileViewRect.y);
+					float botY = std::max(s_pileSourceRect.getBottom(), pileViewRect.getBottom());
+					ofRectangle bridge(gapLeft - 2.0f, topY, (gapRight - gapLeft) + 4.0f, botY - topY);
+					inCorridor = bridge.inside(x, y);
+				}
 			}
 			if (isShowingPileView && (pileViewRect.inside(x, y) || inCorridor)) {
 				// Keep pile view open while crossing the corridor or inside the panel
@@ -51646,6 +51487,7 @@ void ofApp::applyActiveCardSet(bool useBalanced) {
 	class3Cards = src.class3Cards;
 	minionTemplates = src.minionTemplates;
 	g_cardTemplateRecords = src.templateRecords;
+	clearTextCaches();
 
 	if (titleFont.isLoaded()) {
 		g_uniformBottomTextScale = computeUniformBottomTextScale(titleFont, g_cardLayout);
@@ -54182,32 +54024,24 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 	float viewportPadY = 14.0f * uiScale;
 	float headerH = panelPadding + titleHeight;
 
-	float baseCardWidthScaled = kCardPixelWidth * 1.1f * uiScale;
-	float baseCardHeightScaled = kCardPixelHeight * 1.1f * uiScale;
-	float viewCardScale = 0.90f;
-	float availableWidth = (float)ofGetWidth() * 0.70f;
+	const int maxCols = 3;
+	const int maxVisibleRows = 2;
+	float padding = 14.0f * uiScale;
 
-	float viewCardWidth = baseCardWidthScaled * viewCardScale;
-	float viewCardHeight = baseCardHeightScaled * viewCardScale;
-	float padding = (15.0f * uiScale) * viewCardScale;
+	float maxPanelHeight = (float)ofGetHeight() * 0.90f;
+	float maxContentHeight = std::max(120.0f, maxPanelHeight - headerH - panelPadding - (2.0f * viewportPadY));
+	float maxCardHFor2Rows = (maxContentHeight - (float)(maxVisibleRows - 1) * padding) / (float)maxVisibleRows;
+
+	float availableWidth = (float)ofGetWidth() * 0.72f;
+	float maxCardWFor3Cols = std::max(60.0f, (availableWidth - (float)(maxCols - 1) * padding) / (float)maxCols);
+
+	float viewCardWidth = std::min(maxCardWFor3Cols, maxCardHFor2Rows / kCardAspectRatio);
+	float viewCardHeight = viewCardWidth * kCardAspectRatio;
 
 	int totalCards = (int)cardsToShow.size();
-	int gridWidthInCards = std::max(1, (int)std::floor((availableWidth - padding) / (viewCardWidth + padding)));
-	gridWidthInCards = std::min(gridWidthInCards, totalCards);
-	if (gridWidthInCards <= 0) gridWidthInCards = 1;
-
+	int gridWidthInCards = std::clamp(totalCards, 1, maxCols);
 	int gridHeightInCards = (totalCards + gridWidthInCards - 1) / gridWidthInCards;
-	int visibleRows = std::min(2, gridHeightInCards);
-
-	// Ensure up to 2 full rows fit cleanly inside 90% screen height with no clipping
-	float maxPanelHeight = (float)ofGetHeight() * 0.90f;
-	float maxContentHeight = std::max(80.0f, maxPanelHeight - headerH - panelPadding - (2.0f * viewportPadY));
-	float neededCardH = (visibleRows == 2) ? ((maxContentHeight - padding) * 0.5f) : maxContentHeight;
-	if (viewCardHeight > neededCardH) {
-		float shrink = neededCardH / viewCardHeight;
-		viewCardHeight *= shrink;
-		viewCardWidth *= shrink;
-	}
+	int visibleRows = std::min(maxVisibleRows, gridHeightInCards);
 
 	float rowStep = viewCardHeight + padding;
 	float totalContentWidth = (gridWidthInCards * viewCardWidth) + ((gridWidthInCards - 1) * padding);
@@ -54215,16 +54049,34 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 	float visibleContentHeight = (visibleRows * viewCardHeight) + ((visibleRows - 1) * padding) + (2.0f * viewportPadY);
 	float panelHeight = visibleContentHeight + headerH + panelPadding;
 
+	int maxRowScroll = std::max(0, gridHeightInCards - visibleRows);
+	float maxScroll = (float)maxRowScroll * rowStep;
+	s_pileViewRowStep = rowStep;
+	s_pileViewMaxScroll = maxScroll;
+	pileViewScrollOffset = std::clamp(pileViewScrollOffset, 0.0f, maxScroll);
+
+	int localSideID = (myLocalPlayerID == 255) ? 0 : myLocalPlayerID;
+	bool isLeftSidePanel = (pileOwnerTeam == localSideID);
+
+	float barW = 8.0f * uiScale;
+	float barGap = 10.0f * uiScale;
+	float leftPad = panelPadding + ((maxScroll > 0.0f && isLeftSidePanel) ? (barW + barGap) : 0.0f);
+	float rightPad = panelPadding + ((maxScroll > 0.0f && !isLeftSidePanel) ? (barW + barGap) : 0.0f);
+	float panelWidth = totalContentWidth + leftPad + rightPad;
+
 	float startX = 0.0f;
 	bool anchored = false;
 	if (viewPlayer.isMinion) {
 		for (const auto & mui : activeMinionUIs) {
 			if (mui.playerIndex == viewPlayerIndex) {
-				float rightSpace = ofGetWidth() - mui.deckRect.getRight();
-				if (rightSpace > totalContentWidth + 60.0f * uiScale) {
+				isLeftSidePanel = (mui.bounds.x < (float)ofGetWidth() * 0.5f);
+				leftPad = panelPadding + ((maxScroll > 0.0f && isLeftSidePanel) ? (barW + barGap) : 0.0f);
+				rightPad = panelPadding + ((maxScroll > 0.0f && !isLeftSidePanel) ? (barW + barGap) : 0.0f);
+				panelWidth = totalContentWidth + leftPad + rightPad;
+				if (isLeftSidePanel) {
 					startX = mui.deckRect.getRight() + 30.0f * uiScale;
 				} else {
-					startX = mui.deckRect.getLeft() - totalContentWidth - 30.0f * uiScale - (2.0f * panelPadding);
+					startX = mui.deckRect.getLeft() - panelWidth - 30.0f * uiScale;
 				}
 				anchored = true;
 				break;
@@ -54232,13 +54084,13 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 		}
 	}
 	if (!anchored) {
-		bool viewingLocal = (viewPlayer.playerID == myLocalPlayerID);
-		if (viewingLocal) {
+		if (isLeftSidePanel) {
 			startX = p0_deckRect.getRight() + 30.0f * uiScale;
 		} else {
-			startX = p1_deckRect.getLeft() - totalContentWidth - 30.0f * uiScale - (2.0f * panelPadding);
+			startX = p1_deckRect.getLeft() - panelWidth - 30.0f * uiScale;
 		}
 	}
+	startX = std::clamp(startX, 16.0f, std::max(16.0f, (float)ofGetWidth() - panelWidth - 16.0f));
 	float startY = std::round(((float)ofGetHeight() - panelHeight) * 0.5f);
 
 	s_pileViewPlayerID = viewPlayer.playerID;
@@ -54251,25 +54103,17 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 			}
 		}
 	} else {
-		bool viewingLocal = (viewPlayer.playerID == myLocalPlayerID);
 		if (viewMode == VIEW_DECK)
-			s_pileSourceRect = viewingLocal ? p0_deckRect : p1_deckRect;
+			s_pileSourceRect = isLeftSidePanel ? p0_deckRect : p1_deckRect;
 		else
-			s_pileSourceRect = viewingLocal ? p0_discardRect : p1_discardRect;
+			s_pileSourceRect = isLeftSidePanel ? p0_discardRect : p1_discardRect;
 	}
 
-	pileViewRect.set(startX, startY, totalContentWidth + (2.0f * panelPadding), panelHeight);
+	pileViewRect.set(startX, startY, panelWidth, panelHeight);
 	float cardStartY = startY + headerH;
 
 	ofSetColor(16, 16, 20, 235);
 	ofDrawRectRounded(pileViewRect, 15.0f * uiScale);
-
-	// Clamp strictly to whole-row bounds
-	int maxRowScroll = std::max(0, gridHeightInCards - visibleRows);
-	float maxScroll = (float)maxRowScroll * rowStep;
-	s_pileViewRowStep = rowStep;
-	s_pileViewMaxScroll = maxScroll;
-	pileViewScrollOffset = std::clamp(pileViewScrollOffset, 0.0f, maxScroll);
 
 	// Dedicated fixed header
 	ofSetColor(28, 28, 36, 255);
@@ -54310,7 +54154,7 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 	for (size_t i = 0; i < cardsToShow.size(); ++i) {
 		int row = (int)i / gridWidthInCards;
 		int col = (int)i % gridWidthInCards;
-		float drawX = startX + panelPadding + col * (viewCardWidth + padding);
+		float drawX = startX + leftPad + col * (viewCardWidth + padding);
 		float drawY = cardStartY + viewportPadY + row * rowStep - pileViewScrollOffset;
 
 		if (drawY + viewCardHeight >= cardStartY && drawY <= cardStartY + visibleContentHeight) {
@@ -54340,7 +54184,7 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 	// Subtle edge fade on top and bottom of scroll viewport
 	if (!g_isSecondPass) {
 		float fadeH = std::min(22.0f * uiScale, visibleContentHeight * 0.10f);
-		float fadeX = startX + panelPadding;
+		float fadeX = startX + leftPad;
 		float fadeW = totalContentWidth;
 
 		auto drawBlackFadeQuad = [&](float x0, float y0, float x1, float y1, const ofColor & topCol, const ofColor & botCol) {
@@ -54406,19 +54250,26 @@ void ofApp::drawPileViewFor(int viewPlayerIndex, PileViewMode viewMode) {
 		&& s_pileSideNoteCardIdx == hoveredPileCardIdx
 		&& (ofGetElapsedTimef() - s_pileSideNoteHoverStart) >= kCardSideNoteHoverDelaySec) {
 		int vpOwner = viewPlayer.isMinion ? viewPlayer.ownerID : viewPlayer.playerID;
-		int localSideID = (myLocalPlayerID == 255) ? 0 : myLocalPlayerID;
 		bool placeOnLeft = (vpOwner != localSideID);
 		drawCardSideNoteTooltip(cardEffectFont, cardsToShow[hoveredPileCardIdx],
 			hoveredPileCardRect.x, hoveredPileCardRect.y, hoveredPileCardRect.width, hoveredPileCardRect.height, placeOnLeft);
 	}
 
 	if (maxScroll > 0.0f) {
-		float scrollBarHeight = visibleContentHeight * (visibleContentHeight / totalContentHeight);
-		scrollBarHeight = std::max(28.0f * uiScale, scrollBarHeight);
-		float scrollBarY = cardStartY + (pileViewScrollOffset / maxScroll) * (visibleContentHeight - scrollBarHeight);
-		ofSetColor(80, 80, 80, 220);
-		float scrollBarX = startX + totalContentWidth + panelPadding + 4.0f;
-		ofDrawRectRounded(scrollBarX, scrollBarY, 6, scrollBarHeight, 3);
+		float trackY = cardStartY + viewportPadY;
+		float trackH = std::max(32.0f * uiScale, visibleContentHeight - 2.0f * viewportPadY);
+		float thumbH = std::max(32.0f * uiScale, trackH * (visibleContentHeight / totalContentHeight));
+		float thumbY = trackY + (pileViewScrollOffset / maxScroll) * (trackH - thumbH);
+		float scrollBarX = isLeftSidePanel
+			? (startX + panelPadding * 0.65f)
+			: (startX + panelWidth - panelPadding * 0.65f - barW);
+
+		ofPushStyle();
+		ofSetColor(255, 255, 255, 45);
+		ofDrawRectRounded(scrollBarX, trackY, barW, trackH, barW * 0.5f);
+		ofSetColor(220, 225, 240, 215);
+		ofDrawRectRounded(scrollBarX, thumbY, barW, thumbH, barW * 0.5f);
+		safePopStyle();
 	}
 }
 

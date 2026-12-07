@@ -1,63 +1,132 @@
-# Ignore autosave and manual save JSON files
-data/Saves/autosave*.json
-data/Saves/manual_save*.json
-bin/data/Saves/autosave*.json
-bin/data/Saves/manual_save*.json
-Saves/autosave*.json
-bin/data/Saves/manual_save*.json
-bin/data/progression.json
-bin/data/Saves/campaign_progress.json
-bin/data/Config/settings.json
+# ==============================================================================
+# SAVES, PROGRESSION, ELO & REPLAYS
+# ==============================================================================
+# Entire save and replay directories across root, data/, and bin/data/
+**/Saves/
+**/Replays/
 
-# Local bin and editor files
-bin/run.sh
-.vscode/
-.vscode/*.code-workspace
-.vscode/.history/
+# Campaign progress, levels, XP & local progression
+*campaign_progress*.json
+*progression*.json
+progression.json
 
-# General
-.DS_Store
+# Match stats, Head-to-Head records, match history & ELO cache
+*match_history*.json
+*h2h_stats*.json
 
-# Compiled Object Files (Prevents your PC and Laptop from fighting)
+# Autosaves and manual slot saves
+*autosave*.json
+*manual_save*.json
+
+# Match replay recordings
+replay_*.json
+*.replay
+
+# ==============================================================================
+# LOCAL CONFIG & HARDWARE SETTINGS
+# ==============================================================================
+# Local display/audio settings (keeps PC, laptop, and Deck configs separate)
+**/Config/settings.json
+settings.json
+
+# ==============================================================================
+# RUNTIME GENERATED ASSETS & TEXTURE CACHE
+# ==============================================================================
+# Generated card atlas sheets and content hashes
+**/UI/Cards/Cache/
+card_sprite_generated.png
+card_text_generated.png
+card_atlas.hash
+
+# Runtime manufactured audio (footsteps & ghost swoosh)
+**/Sounds/SFX/Player/*_med.wav
+**/Sounds/SFX/Player/*_heavy.wav
+**/Sounds/SFX/Player/ghost_swoosh.wav
+
+# In-engine screenshots and debug screen grabs
+debug_draft.png
+*.screenshot.png
+
+# ==============================================================================
+# AI TRAINING, SELF-PLAY & CHECKPOINTS
+# ==============================================================================
+# Self-play experience replay buffers
+**/selfplay*.bin
+**/selfplay_az*.bin
+
+# Temporary candidate neural nets
+ai_value_net_candidate.bin
+
+# Ignore all neural net checkpoints in Config/ except the active champion and gen 87+
+**/Config/*.bin
+!**/Config/ai_value_net.bin
+!**/Config/champion_gen_8[7-9].bin
+!**/Config/champion_gen_9[0-9].bin
+!**/Config/champion_gen_[1-9][0-9][0-9]*.bin
+
+# ==============================================================================
+# LOGS, CRASH DUMPS & TEMPORARY NETWORK PAYLOADS
+# ==============================================================================
+*.log
+*.dmp
+bin/steam_launch_log.txt
+*run_logs.txt
+latest_desync_dump_*.txt
+match_log_*.txt
+
+# Temporary webhook files
+discord_tmp_*.json
+discord_payload_*.json
+
+# ==============================================================================
+# COMPILED BINARIES, EXECUTABLES & OBJECTS
+# ==============================================================================
+# Executables
+MageFight
+MageFight_debug
+bin/MageFight*
+*.exe
+*.out
+*.app/
+
+# Intermediate build objects and export folders
 obj/
 project/
 export/
+*.o
+*.obj
+*.pdb
+*.ilk
 
-# Compiled Executables
-MageFight
-MageFight_debug
-*.exe
-
-# Logs and Local Steam Data
-*.log
-bin/steam_launch_log.txt
-*run_logs.txt
-
-# Local Game Settings (Keeps your PC and Laptop configs separate)
-bin/data/Config/settings.json
-
-# Code::Blocks & Visual Studio Junk
-*.cbp
-*.depend
-*.layout
+# ==============================================================================
+# IDEs & BUILD SYSTEM FILES
+# ==============================================================================
+# Visual Studio
+.vs/
+*.VC.db
+*.VC.opendb
 *.sln.docstates
 *.suo
 *.user
 *.vcxproj.user
 *.vcxproj.filters
-ipch/
+*.aps
 x64/
 Win32/
 Debug/
 Release/
-.vs/
-*.VC.db
-*.VC.opendb
-*.aps
+ipch/
 
-# Ignore all binaries in bin/data/Config/ except the active champion and gen 87+ checkpoints
-bin/data/Config/*.bin
-!bin/data/Config/ai_value_net.bin
-!bin/data/Config/champion_gen_8[7-9].bin
-!bin/data/Config/champion_gen_9[0-9].bin
-!bin/data/Config/champion_gen_[1-9][0-9][0-9]*.bin
+# Code::Blocks
+*.cbp
+*.depend
+*.layout
+
+# VS Code & local scripts
+.vscode/
+bin/run.sh
+
+# Operating System Files
+.DS_Store
+Thumbs.db
+desktop.ini
