@@ -4,6 +4,10 @@ data/Saves/manual_save*.json
 bin/data/Saves/autosave*.json
 bin/data/Saves/manual_save*.json
 Saves/autosave*.json
+bin/data/Saves/manual_save*.json
+bin/data/progression.json
+bin/data/Saves/campaign_progress.json
+bin/data/Config/settings.json
 
 # Local bin and editor files
 bin/run.sh

@@ -19564,7 +19564,7 @@ void ofApp::prepareGameVisualState() {
 
 	// --- MINION UI REBUILD ---
 	float standardEntryHeight = 135.0f;
-	float panelWidth = 510.0f;
+	float panelWidth = 460.0f;
 	scale = getUIScaleFromHeight(ofGetHeight());
 
 	// Match drawGame()'s exact HUD scale (1080p baseline * UI Scale) & 0.45f pile size
@@ -19622,26 +19622,25 @@ void ofApp::prepareGameVisualState() {
 	std::vector<int> p0_minionIndices;
 	std::vector<int> p1_minionIndices;
 
-	int localViewerForMinions = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
-	int friendlySideID = (localViewerForMinions != 255) ? localViewerForMinions : myLocalPlayerID;
+	int fogViewerID = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+	int leftSideOwnerID = (myLocalPlayerID != 255) ? myLocalPlayerID : 0;
 	for (int i = 0; i < (int)players.size(); ++i) {
 		if (!players[i].isMinion) continue;
 		int ownerID = players[i].ownerID;
-		if (ownerID == friendlySideID) {
+		bool visibleThroughFog = (!g_modifierFogOfWar || fogViewerID == 255 || ownerID == fogViewerID || g_seenOpponentMinionIDs.count(players[i].playerID) > 0);
+		if (!visibleThroughFog) continue;
+
+		if (ownerID == leftSideOwnerID) {
 			p0_minionIndices.push_back(i);
 		} else if (ownerID == g_viewedOpponentID) {
 			// Only display minions belonging to the currently inspected opponent (P2, P3, or P4)
-			if (!g_modifierFogOfWar || localViewerForMinions == 255 || g_seenOpponentMinionIDs.count(players[i].playerID) > 0) {
-				p1_minionIndices.push_back(i);
-			}
+			p1_minionIndices.push_back(i);
 		}
 	}
 
 	auto buildMinionList = [&](const std::vector<int> & indices, float startX, float topLimit, float bottomLimit, int listSide, int & skelCount, int & golemCount, int & wolfCount, int & houndCount, int & demonCount, int & koboldCount, int & assistantCount, int & wallCount, int & faerieCount) {
 		float localAvailableHeight = bottomLimit - topLimit;
-		float actualEntryHeight = standardEntryHeight * scale;
-		// Shrunk by an additional 5% to fit exactly 4 nicely
-		actualEntryHeight *= (1.15f * 0.80f * 0.95f);
+		float actualEntryHeight = standardEntryHeight * scale * 0.94f;
 		float actualGap = gap * scale;
 		float itemH = actualEntryHeight + actualGap;
 
@@ -19734,17 +19733,17 @@ void ofApp::prepareGameVisualState() {
 			float currentY = topLimit - scrollRef + (i * (actualEntryHeight + actualGap));
 			ui.bounds.set(startX, currentY, panelWidthScaled, actualEntryHeight);
 
-			float cardAspectRatio = 585.0f / 409.0f;
-			float iconMargin = hudSpacing.minionIconGap;
-			float iconHeight = ui.bounds.height * 0.80f;
+			float cardAspectRatio = 409.0f / 585.0f;
+			float iconMargin = 5.0f * scale;
+			float iconHeight = ui.bounds.height * 0.90f;
 			float iconWidth = iconHeight * cardAspectRatio;
 			float iconsY = ui.bounds.y + (ui.bounds.height - iconHeight) * 0.5f;
 			if (listSide == 0) {
 				ui.discardRect.set(ui.bounds.getRight() - (iconWidth + iconMargin), iconsY, iconWidth, iconHeight);
 				ui.deckRect.set(ui.bounds.getRight() - (iconWidth * 2 + iconMargin * 2), iconsY, iconWidth, iconHeight);
 			} else {
-				ui.deckRect.set(ui.bounds.x + iconMargin, iconsY, iconWidth, iconHeight);
-				ui.discardRect.set(ui.deckRect.getRight() + iconMargin, iconsY, iconWidth, iconHeight);
+				ui.discardRect.set(ui.bounds.x + iconMargin, iconsY, iconWidth, iconHeight);
+				ui.deckRect.set(ui.discardRect.getRight() + iconMargin, iconsY, iconWidth, iconHeight);
 			}
 
 			activeMinionUIs.push_back(ui);
@@ -31796,7 +31795,8 @@ void ofApp::startNewTurn() {
 
 	// Auto-switch viewed opponent to whoever's turn it currently is (if not our turn)
 	int activeTurnOwner = startingPlayer.isMinion ? startingPlayer.ownerID : startingPlayer.playerID;
-	if (activeTurnOwner != myLocalPlayerID) {
+	int localAnchorID = (myLocalPlayerID != 255) ? myLocalPlayerID : 0;
+	if (activeTurnOwner != localAnchorID) {
 		g_viewedOpponentID = activeTurnOwner;
 	}
 
@@ -44028,16 +44028,18 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			addOp.data.addCard.targetIndex = currentPlayerIndex;
 			addOp.data.addCard.cardType = (int)stolenCard.type;
 			queueEffect(addOp);
-			createCardDisplay(stolenCard, resolvedTargetIndex, true);
-			StolenCardAnimation newAnim;
-			newAnim.card = stolenCard;
-			newAnim.startTime = ofGetElapsedTimef() + 1.25f;
-			newAnim.startPos = gridToWorld(targetPlayer->x, targetPlayer->y);
-			int ownerSlot = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
-			ofRectangle deckRect = isMultiplayer ? ((ownerSlot == myLocalPlayerID) ? p0_deckRect : p1_deckRect) : ((ownerSlot == 0) ? p0_deckRect : p1_deckRect);
-			newAnim.targetPos = deckRect.getCenter();
-			newAnim.currentPos = getActiveCamera().worldToScreen(newAnim.startPos);
-			activeStolenCardAnimations.push_back(newAnim);
+
+			if (currentPlayer.isMinion) {
+				StolenCardAnimation newAnim;
+				newAnim.card = stolenCard;
+				newAnim.startTime = ofGetElapsedTimef();
+				newAnim.startPos = gridToWorld(targetPlayer->x, targetPlayer->y);
+				int ownerSlot = currentPlayer.ownerID;
+				ofRectangle deckRect = isMultiplayer ? ((ownerSlot == myLocalPlayerID) ? p0_deckRect : p1_deckRect) : ((ownerSlot == 0) ? p0_deckRect : p1_deckRect);
+				newAnim.targetPos = deckRect.getCenter();
+				newAnim.currentPos = getActiveCamera().worldToScreen(newAnim.startPos);
+				activeStolenCardAnimations.push_back(newAnim);
+			}
 			currentCardOutcome.targetPlayerIndex = resolvedTargetIndex;
 		}
 	}
@@ -51790,17 +51792,13 @@ void ofApp::drawMinionManagerUI() {
 		}
 		name += ofToString(ui.displayNumber);
 
-		// --- Draw Name Text ---
-		constexpr float kMinionUINameScale = 1.35f;
-		float fontScale = kMinionUINameScale;
-		float textBlockY = ui.bounds.y + 5 * scale;
-
-		// --- Draw Icons (mirror per side) ---
-		const UILayoutSpacing layoutSpacing = buildUILayoutSpacing(scale, turnTimerEnabled);
-		float iconMargin = layoutSpacing.minionIconGap;
-		constexpr float kMinionUIIconHeightPct = 0.80f;
+		// --- Draw Icons (scaled up closer to box edges, mirrored per side) ---
+		float iconMargin = 5.0f * scale;
+		constexpr float kMinionUIIconHeightPct = 0.90f;
 		float iconHeight = ui.bounds.height * kMinionUIIconHeightPct;
-		float cardAspectRatio = cardBackImage.getWidth() / cardBackImage.getHeight();
+		float cardAspectRatio = (cardBackImage.isAllocated() && cardBackImage.getHeight() > 0.0f)
+			? (cardBackImage.getWidth() / cardBackImage.getHeight())
+			: (409.0f / 585.0f);
 		float iconWidth = iconHeight * cardAspectRatio;
 		float iconsY = ui.bounds.y + (ui.bounds.height - iconHeight) * 0.5f;
 
@@ -51812,9 +51810,27 @@ void ofApp::drawMinionManagerUI() {
 			ui.deckRect.set(ui.discardRect.getRight() + iconMargin, iconsY, iconWidth, iconHeight);
 		}
 
-		float contentLeftX = isLeft ? (ui.bounds.x + 10 * scale) : (ui.deckRect.getRight() + 16 * scale);
-		float contentRightX = isLeft ? (ui.deckRect.x - 15 * scale) : (ui.bounds.getRight() - 15 * scale);
+		// --- Compute Mini Model Box (full box height, directly left of deck / right of name & HP) ---
+		float modelPadY = 5.0f * scale;
+		float modelH = std::max(32.0f * scale, ui.bounds.height - (2.0f * modelPadY));
+		float modelW = std::min(modelH * 0.92f, 112.0f * scale);
+		float modelY = ui.bounds.y + modelPadY;
+		float modelX = isLeft ? (ui.deckRect.x - 6.0f * scale - modelW) : (ui.deckRect.getRight() + 6.0f * scale);
+		ui.modelViewport.set(modelX, modelY, modelW, modelH);
+
+		// --- Name & Stats Bounds (directly beside the mini model) ---
+		float contentLeftX = isLeft ? (ui.bounds.x + 10.0f * scale) : (modelX + modelW + 6.0f * scale);
+		float contentRightX = isLeft ? (modelX - 6.0f * scale) : (ui.bounds.getRight() - 10.0f * scale);
+		float statsAvailW = std::max(40.0f, contentRightX - contentLeftX);
+
+		constexpr float kMinionUINameScale = 1.30f;
 		ofRectangle nameBounds = uiFont.getStringBoundingBox(name, 0, 0);
+		float fontScale = kMinionUINameScale;
+		if (nameBounds.width * fontScale > statsAvailW) {
+			fontScale = std::max(0.60f, statsAvailW / std::max(1.0f, nameBounds.width));
+		}
+		float textBlockY = ui.bounds.y + 8.0f * scale;
+		float statsTopY = textBlockY;
 
 		ofPushMatrix();
 		if (isLeft)
@@ -51825,21 +51841,6 @@ void ofApp::drawMinionManagerUI() {
 		ofSetColor(ofColor::white);
 		SafeDrawText(uiFont, name, 0, 0);
 		ofPopMatrix();
-
-		// --- Compute Model Positioning ---
-		float modelSafetyPad = 10.0f * scale;
-		float statusBlockHeight = (nameBounds.height * fontScale) + (24.0f * scale);
-		if (minion.inTortoiseForm) statusBlockHeight += (17.0f * scale) + (2.0f * scale);
-		if (minion.inGhostForm) statusBlockHeight += (17.0f * scale) + (2.0f * scale);
-		float modelTopY = textBlockY + statusBlockHeight + (6.0f * scale);
-		float statsTopY = textBlockY;
-		float modelAreaHeight = std::max(28.0f * scale, ui.bounds.getBottom() - modelTopY - modelSafetyPad);
-		float availableModelWidth = std::max(48.0f, contentRightX - contentLeftX - (2.0f * modelSafetyPad));
-		float modelW = std::min(modelAreaHeight, availableModelWidth);
-		float modelX = contentLeftX + ((contentRightX - contentLeftX) - modelW) * 0.5f;
-		float maxModelTop = ui.bounds.getBottom() - modelSafetyPad - modelW;
-		float modelY = std::clamp(modelTopY, ui.bounds.y + modelSafetyPad, maxModelTop);
-		ui.modelViewport.set(modelX, modelY, modelW, modelW);
 
 		// =========================================================
 		// --- RENDER 3D MODEL DIRECTLY OVER UI ---
@@ -51899,17 +51900,19 @@ void ofApp::drawMinionManagerUI() {
 		else if (minion.isAssistant)
 			currentModel = &assistantModel;
 
-		ofPushMatrix();
-		// Position natively inside the computed viewport rect
-		ofTranslate(modelX + modelW / 2.0f, modelY + modelW * 0.85f);
-		float uScale = (modelW / 512.0f) * 90.0f * getModelVisualScale(currentModel); // Scale relative to viewport
+		const CachedModelRenderData & mc = getOrBuildModelRenderCache(currentModel, currentModel == &golemModel);
+		glm::vec3 mExt = mc.hasVerts ? (mc.meshMax - mc.meshMin) : glm::vec3(1.0f);
+		float mMaxD = std::max(0.001f, std::max(mExt.x, std::max(mExt.y, mExt.z)));
+		float uScale = (std::min(modelW, modelH) * 0.80f) / mMaxD;
+		glm::vec3 mAnchor = mc.hasVerts ? glm::vec3((mc.meshMin.x + mc.meshMax.x) * 0.5f, mc.meshMin.y, (mc.meshMin.z + mc.meshMax.z) * 0.5f) : glm::vec3(0.0f);
 
-		// Apply Z-flip FIRST to invert the 3D space, then tilt and spin
+		ofPushMatrix();
+		ofTranslate(modelX + modelW * 0.5f, modelY + modelH * 0.90f);
 		ofScale(uScale, uScale, uScale);
-		ofRotateZDeg(180);
 		ofRotateXDeg(15);
 		ofRotateYDeg(180 + ofGetElapsedTimef() * -30);
-		ofRotateZDeg(180); // Flip model upright for 2D UI coordinates
+		ofRotateZDeg(180);
+		ofTranslate(-mAnchor.x, -mAnchor.y, -mAnchor.z);
 
 		glDisable(GL_CULL_FACE);
 		glEnable(GL_NORMALIZE);
@@ -51968,8 +51971,6 @@ void ofApp::drawMinionManagerUI() {
 				}
 				pbrShader.end();
 			} else {
-				ofPushMatrix();
-				ofMultMatrix(currentModel->getModelMatrix());
 				for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 					ofPushMatrix();
 					ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
@@ -51999,7 +52000,6 @@ void ofApp::drawMinionManagerUI() {
 					}
 					ofPopMatrix();
 				}
-				ofPopMatrix();
 			}
 
 			if (minion.isMagicWallUnit) {
@@ -52054,9 +52054,7 @@ void ofApp::drawMinionManagerUI() {
 
 		// --- Status Bars ---
 		float availableWidth = std::max(24.0f * scale, contentRightX - contentLeftX);
-		float iconGap = ui.discardRect.x - (ui.deckRect.x + ui.deckRect.width);
-		if (iconGap < 0.0f) iconGap = (ui.deckRect.x - (ui.discardRect.x + ui.discardRect.width));
-		float preferredHpWidth = ui.deckRect.width + ui.discardRect.width + std::abs(iconGap);
+		float preferredHpWidth = availableWidth;
 		float statusTextY = statsTopY;
 		drawMinionStatusBars(minion, name, contentLeftX, statusTextY, availableWidth, preferredHpWidth, !isLeft);
 
