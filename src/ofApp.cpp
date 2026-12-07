@@ -3681,19 +3681,29 @@ static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, co
 			textShiftY = (mouseTiltY + idleTiltY) * 0.022f * g_templateHeight * middleGroundHeight;
 		}
 
+		auto computeBottomBoxTextScale = [&](const std::string & txt, const ofRectangle & box, float desiredMaxScale, float padW, float padH) -> float {
+			if (txt.empty()) return desiredMaxScale;
+			ofRectangle b = titleFont.getStringBoundingBox(txt, 0, 0);
+			if (b.width <= 0.0f || b.height <= 0.0f) return desiredMaxScale;
+			float fw = std::max(10.0f, box.width - padW);
+			float fh = std::max(10.0f, box.height - padH);
+			return std::max(0.65f, std::min(desiredMaxScale, std::min(fw / b.width, fh / b.height)));
+		};
+
 		// -------------------------------------------------------------
-		// 5. Targeting Area Text (Uses uniform bottom text scale)
+		// 5. Targeting Area Text
 		// -------------------------------------------------------------
 		if (!cardTargeting.empty()) {
 			ofRectangle targetRectShifted = g_cardLayout.targetingRect;
 			targetRectShifted.x += textShiftX;
 			targetRectShifted.y += textShiftY;
 
-			drawCenteredTextScaledOutlined(titleFont, cardTargeting, targetRectShifted, g_uniformBottomTextScale, nameColor, nameOutline, 2);
+			float targetScale = computeBottomBoxTextScale(cardTargeting, targetRectShifted, 2.05f, 28.0f, 16.0f);
+			drawCenteredTextScaledOutlined(titleFont, cardTargeting, targetRectShifted, targetScale, nameColor, nameOutline, 2);
 		}
 
 		// -------------------------------------------------------------
-		// 6. AP / HP Text: Spaced far apart using identical uniform scale
+		// 6. AP / HP Text
 		// -------------------------------------------------------------
 		bool hasAP = !summonAP.empty();
 		bool hasHP = !summonHP.empty();
@@ -3706,8 +3716,11 @@ static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, co
 			hpRect.x += textShiftX;
 			hpRect.y += textShiftY;
 
-			drawCenteredTextScaledOutlined(titleFont, summonAP, apRect, g_uniformBottomTextScale, nameColor, nameOutline, 2);
-			drawCenteredTextScaledOutlined(titleFont, summonHP, hpRect, g_uniformBottomTextScale, nameColor, nameOutline, 2);
+			float apHpScale = std::min(
+				computeBottomBoxTextScale(summonAP, apRect, 1.85f, 16.0f, 16.0f),
+				computeBottomBoxTextScale(summonHP, hpRect, 1.85f, 16.0f, 16.0f));
+			drawCenteredTextScaledOutlined(titleFont, summonAP, apRect, apHpScale, nameColor, nameOutline, 2);
+			drawCenteredTextScaledOutlined(titleFont, summonHP, hpRect, apHpScale, nameColor, nameOutline, 2);
 
 		} else if (hasAP || hasHP) {
 			std::string singleText = hasAP ? summonAP : summonHP;
@@ -3715,7 +3728,8 @@ static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, co
 			singleRect.x += textShiftX;
 			singleRect.y += textShiftY;
 
-			drawCenteredTextScaledOutlined(titleFont, singleText, singleRect, g_uniformBottomTextScale, nameColor, nameOutline, 2);
+			float singleScale = computeBottomBoxTextScale(singleText, singleRect, 1.95f, 28.0f, 16.0f);
+			drawCenteredTextScaledOutlined(titleFont, singleText, singleRect, singleScale, nameColor, nameOutline, 2);
 		}
 
 		// 7. Card Effect Description Text
@@ -13427,7 +13441,143 @@ void ofApp::draw() {
 						SafeDrawText(uiFont, charCount, badgeX + 8.0f * scale, badgeY + countBox.height + 4.0f * scale);
 
 					} else if (currentChatTab == ChatTab::DEBUG) {
-						// Keep your exact existing `else if (currentChatTab == ChatTab::DEBUG)` body here!
+						float availableW = chatMaxWidth - 2 * contentPadding;
+						float curY = contentTop + contentPadding;
+
+						auto drawChatDebugButton = [&](const ofRectangle & rect, const std::string & label, bool isToggle = false, bool state = false, ofColor overrideColor = ofColor()) {
+							ofColor btnColor = ofColor();
+							if (overrideColor != ofColor())
+								btnColor = overrideColor;
+							else if (isToggle)
+								btnColor = (state ? ofColor::green : ofColor::darkRed);
+							else
+								btnColor = ofColor::slateGray;
+
+							ofSetColor(btnColor);
+							ofDrawRectRounded(rect, 5.0f * scale);
+							ofSetColor(ofColor::white);
+							ofRectangle tb = uiFont.getStringBoundingBox(label, 0, 0);
+							SafeDrawText(uiFont, label, rect.getCenter().x - tb.width / 2, rect.getCenter().y + tb.height / 2 - 2);
+						};
+
+						const std::vector<std::string> rowLabels = { "HP", "MaxHP", "Deck", "Discard", "Block", "Ward", "Fortify", "Barrier", "HolyBlk" };
+
+						float panelGap = 10.0f * scale;
+						float panelW = (availableW - panelGap) * 0.5f;
+						float leftX = chatX + contentPadding;
+						float rightX = leftX + panelW + panelGap;
+						float rowH = 18.0f * scale;
+						float rowGap = 2.0f * scale;
+						float btnGap = 2.0f * scale;
+						float btnW = (panelW - btnGap) * 0.5f;
+
+						ofSetColor(ofColor::lightSteelBlue);
+						SafeDrawText(uiFont, "Player 1", leftX, curY + 12 * scale);
+						SafeDrawText(uiFont, "Player 2", rightX, curY + 12 * scale);
+						curY += 16.0f * scale;
+
+						debugP1PlusButtons.assign(rowLabels.size(), ofRectangle());
+						debugP1MinusButtons.assign(rowLabels.size(), ofRectangle());
+						debugP2PlusButtons.assign(rowLabels.size(), ofRectangle());
+						debugP2MinusButtons.assign(rowLabels.size(), ofRectangle());
+
+						for (size_t i = 0; i < rowLabels.size(); ++i) {
+							float y = curY + i * (rowH + rowGap);
+							debugP1PlusButtons[i].set(leftX, y, btnW, rowH);
+							debugP1MinusButtons[i].set(leftX + btnW + btnGap, y, btnW, rowH);
+							debugP2PlusButtons[i].set(rightX, y, btnW, rowH);
+							debugP2MinusButtons[i].set(rightX + btnW + btnGap, y, btnW, rowH);
+
+							drawChatDebugButton(debugP1PlusButtons[i], "+" + rowLabels[i], false, false, ofColor(50, 150, 50));
+							drawChatDebugButton(debugP1MinusButtons[i], "-" + rowLabels[i], false, false, ofColor(150, 50, 50));
+							drawChatDebugButton(debugP2PlusButtons[i], "+" + rowLabels[i], false, false, ofColor(50, 150, 50));
+							drawChatDebugButton(debugP2MinusButtons[i], "-" + rowLabels[i], false, false, ofColor(150, 50, 50));
+						}
+
+						curY += rowLabels.size() * (rowH + rowGap) + (6.0f * scale);
+
+						ofSetColor(ofColor::yellow);
+						SafeDrawText(uiFont, "General", leftX, curY + 12 * scale);
+						curY += 16.0f * scale;
+
+						float gGap = 4.0f * scale;
+						float gH = 20.0f * scale;
+						int gCols = 3;
+						float gW = (availableW - (gCols - 1) * gGap) / gCols;
+						auto setGridRect = [&](ofRectangle & r, int idx) {
+							int col = idx % gCols;
+							int row = idx / gCols;
+							r.set(leftX + col * (gW + gGap), curY + row * (gH + gGap), gW, gH);
+						};
+
+						int gi = 0;
+						setGridRect(debugSpawnCardButton, gi++);
+						setGridRect(debugAddAllCardsButton, gi++);
+						setGridRect(debugSkipDraftButton, gi++);
+						setGridRect(debugDrawCardButton, gi++);
+						setGridRect(debugFlipCoinButton, gi++);
+						setGridRect(debugRollD4Button, gi++);
+						setGridRect(debugRollD6Button, gi++);
+						setGridRect(debugRollD10Button, gi++);
+						setGridRect(debugRollD20Button, gi++);
+						setGridRect(debugUnlimitedAPButton, gi++);
+						setGridRect(debugUnlimitedTimeButton, gi++);
+						setGridRect(debugForceEndTurnButton, gi++);
+						setGridRect(debugSpawnPlayer1Button, gi++);
+						setGridRect(debugSpawnPlayer2Button, gi++);
+						setGridRect(debugSpawnUnitButton, gi++);
+
+						drawChatDebugButton(debugSpawnCardButton, "CardSpawner");
+						drawChatDebugButton(debugAddAllCardsButton, "AddAll70");
+						drawChatDebugButton(debugSkipDraftButton, "SkipDraft");
+						drawChatDebugButton(debugDrawCardButton, "DrawCard");
+						drawChatDebugButton(debugFlipCoinButton, "Coin");
+						drawChatDebugButton(debugRollD4Button, "D4");
+						drawChatDebugButton(debugRollD6Button, "D6");
+						drawChatDebugButton(debugRollD10Button, "D10");
+						drawChatDebugButton(debugRollD20Button, "D20");
+						drawChatDebugButton(debugUnlimitedAPButton, hasUnlimitedAP ? "Unlim AP: ON" : "Unlim AP: OFF", true, hasUnlimitedAP);
+						drawChatDebugButton(debugUnlimitedTimeButton, !turnTimerEnabled ? "Unlim Time: ON" : "Unlim Time: OFF", true, !turnTimerEnabled);
+						drawChatDebugButton(debugForceEndTurnButton, "ForceEndTurn");
+						drawChatDebugButton(debugSpawnPlayer1Button, "SpawnPlayer1", true, debugSpawnMode == DEBUG_SPAWN_PLAYER1);
+						drawChatDebugButton(debugSpawnPlayer2Button, "SpawnPlayer2", true, debugSpawnMode == DEBUG_SPAWN_PLAYER2);
+						drawChatDebugButton(debugSpawnUnitButton, "SpawnPlayer", true, debugSpawnMode == DEBUG_SPAWN_FULL_DECK);
+					} // closes else if (currentChatTab == ChatTab::DEBUG)
+
+					g_renderText = oldRenderText;
+
+					if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
+					safePopStyle();
+
+				} else if (hasLingering) {
+					chatWindowRect.set(0, 0, 0, 0);
+
+					bool oldRenderText = g_renderText;
+					g_renderText = true;
+
+					float closedContentTop = (s_chatToggleIconRect.width > 0.0f ? s_chatToggleIconRect.getBottom() : margin) + contentPadding;
+					float closedContentBottom = ofGetHeight();
+					float messageY = closedContentTop + messageHeight * 0.8f;
+
+					int blockIdx = 0;
+					for (const auto & blk : visibleWrappedBlocks) {
+						float alpha = visibleAlphas[blockIdx++];
+						int alpha255 = (int)(alpha * 255);
+						int shadow200 = (int)(alpha * 200);
+
+						for (const auto & line : blk) {
+							if (messageY > closedContentBottom) break;
+							drawPixelTextBaseline(uiFont, line, chatX + 11, messageY + 1, 1.0f, ofColor(0, 0, 0, shadow200));
+							drawPixelTextBaseline(uiFont, line, chatX + 10, messageY, 1.0f, ofColor(255, 255, 255, alpha255));
+							messageY += messageHeight;
+						}
+					}
+
+					g_renderText = oldRenderText;
+				} else {
+					chatWindowRect.set(0, 0, 0, 0);
+				} // closes else
+			} // closes // --- Chat System ---
 
 			// --- Debug Card Spawner UI (KRunner-style) ---
 			if (isCardSpawnerOpen) {
@@ -25878,6 +26028,13 @@ void ofApp::mouseMoved(int x, int y) {
 	currentCursor = CURSOR_DEFAULT;
 	isShowingTooltip = false; // Reset tooltip state every frame
 
+	if (!g_inLobby && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL)) {
+		if ((s_chatToggleIconRect.width > 0.0f && s_chatToggleIconRect.inside(x, y))
+			|| (isChatOpen && (s_chatTabBtnRect.inside(x, y) || (!isMultiplayer && s_debugTabBtnRect.inside(x, y))))) {
+			currentCursor = CURSOR_CLICK;
+		}
+	}
+
 	// Change mouse cursor to pointer hand when hovering over any active bookmark
 	if (s_bookState == BOOK_IDLE_OPEN) {
 		const ofRectangle * bmRects[5] = { &s_bookmarkVersus, &s_bookmarkSolo, &s_bookmarkRules, &s_bookmarkSettings, &s_bookmarkQuit };
@@ -25951,38 +26108,40 @@ void ofApp::mouseMoved(int x, int y) {
 				isMenuOpen = false; // Allow hovering over cards in hand to select them
 			}
 			if (!isMenuOpen) {
-				// A. PRIORITY CHECK: Always check the currently popped-up/top card FIRST
-				int topCardIndex = (draggedCardIndex != -1) ? draggedCardIndex : hoveredCardIndex;
-				if (topCardIndex >= 0 && topCardIndex < numCards) {
-					Card & topCard = p.hand[topCardIndex];
-					float w = handBaseCardWidth * std::max(0.9f, topCard.currentScale);
-					float h = baseCardHeight * std::max(0.9f, topCard.currentScale);
-					ofRectangle hitRect(topCard.currentPos.x - w * 0.5f, topCard.currentPos.y - h * 0.5f, w, h);
+				// A. Check original 1.0x resting hitboxes in visual draw order (topmost i = numCards - 1 down to 0)
+				// so hovering any visible strip in hand immediately selects that card without skipping.
+				float maxTiltDeg = (numCards >= 4) ? std::clamp(10.0f + std::max(0.0f, (float)numCards - 3.0f) * 1.4f, 10.0f, 24.0f) : 0.0f;
+				for (int i = numCards - 1; i >= 0; --i) {
+					const Card & card = p.hand[i];
+					float fanT = (numCards >= 4) ? (((float)i / (float)(numCards - 1) - 0.5f) * 2.0f) : 0.0f;
+					float tiltDeg = fanT * std::abs(fanT) * maxTiltDeg;
+					float rad = glm::radians(-tiltDeg);
+					float cosR = std::cos(rad);
+					float sinR = std::sin(rad);
 
-					hitRect.height = std::max(hitRect.height, (float)ofGetHeight() - hitRect.y);
+					float dx = (float)x - card.targetPos.x;
+					float dy = (float)y - card.targetPos.y;
+					float lx = dx * cosR - dy * sinR;
+					float ly = dx * sinR + dy * cosR;
 
-					if (hitRect.inside((float)x, (float)y)) {
-						foundHandHover = topCardIndex;
+					float bottomLimit = std::max(baseCardHeight * 0.5f, ((float)ofGetHeight() - card.targetPos.y) / std::max(0.5f, cosR));
+					if (std::abs(lx) <= handBaseCardWidth * 0.5f && ly >= -baseCardHeight * 0.5f && ly <= bottomLimit) {
+						foundHandHover = i;
+						break;
 					}
 				}
 
-				// B. If we didn't hit the top card, check the rest of the hand normally
+				// B. Only if cursor is outside all original 1.0x resting hitboxes (e.g., moved upward onto
+				// the upper part of the enlarged card), keep the currently popped-up card active.
 				if (foundHandHover == -1) {
-					float bestDist = 999999.0f;
-					for (int i = numCards - 1; i >= 0; i--) {
-						if (i == topCardIndex) continue;
-
-						Card & card = p.hand[i];
-						float w = handBaseCardWidth * std::max(0.9f, card.currentScale);
-						float h = baseCardHeight * std::max(0.9f, card.currentScale);
-						ofRectangle hitRect(card.currentPos.x - w * 0.5f, card.currentPos.y - h * 0.5f, w, h);
-
-						if (hitRect.inside((float)x, (float)y)) {
-							float distX = std::abs(card.currentPos.x - x);
-							if (distX < bestDist) {
-								bestDist = distX;
-								foundHandHover = i;
-							}
+					int topCardIndex = (draggedCardIndex != -1) ? draggedCardIndex : hoveredCardIndex;
+					if (topCardIndex >= 0 && topCardIndex < numCards) {
+						const Card & topCard = p.hand[topCardIndex];
+						float w = handBaseCardWidth * std::max(1.0f, topCard.currentScale);
+						float h = baseCardHeight * std::max(1.0f, topCard.currentScale);
+						ofRectangle poppedRect(topCard.currentPos.x - w * 0.5f, topCard.currentPos.y - h * 0.5f, w, h);
+						if (poppedRect.inside((float)x, (float)y)) {
+							foundHandHover = topCardIndex;
 						}
 					}
 				}
@@ -28319,64 +28478,49 @@ void ofApp::mousePressed(int x, int y, int button) {
 		}
 	}
 
-	// Handle chat clicking (if chat is visible or in lobby)
-	// Do not intercept clicks while modal card-selection overlays are active.
-	if ((currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || g_inLobby) && button == OF_MOUSE_BUTTON_LEFT && !(cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_AMNESIA)) {
+	// Handle chat clicking (if chat is visible, icon clicked, or in lobby)
+	if ((currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL || g_inLobby) && button == OF_MOUSE_BUTTON_LEFT && !(cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_AMNESIA)) {
+		if (!g_inLobby && s_chatToggleIconRect.width > 0.0f && s_chatToggleIconRect.inside(x, y)) {
+			isChatOpen = !isChatOpen;
+			isChatMinimized = !isChatOpen;
+			chatInput = "";
+			if (isChatOpen) {
+				currentChatTab = ChatTab::CHAT;
+				chatScrollOffset = 0;
+			}
+			lastChatInteractionTime = ofGetElapsedTimef();
+			return;
+		}
+
 		float currentTime = ofGetElapsedTimef();
 		bool shouldShowChat = isChatOpen || (currentTime - lastChatInteractionTime < chatVisibilityDuration) || g_inLobby;
 
 		if (shouldShowChat) {
-			// Check if clicking inside chat window
 			if (chatWindowRect.inside(x, y)) {
-				float scale = getUIScaleFromHeight(ofGetHeight());
-				float chatBoxHeight = isChatMinimized ? 138 * scale : 268 * scale;
-				if (!isChatMinimized && currentChatTab == ChatTab::DEBUG) {
-					chatBoxHeight = 430 * scale;
-				}
-				bool showTabs = isChatOpen;
-				float tabHeight = showTabs ? (25 * scale) : 0.0f;
-				float tabWidth = 80 * scale;
-				float chatX = chatWindowRect.x;
-				float chatY = chatWindowRect.y + chatWindowRect.height;
-
-				if (showTabs) {
-					// Check if clicking on Chat tab
-					if (ofRectangle(chatX, chatY - chatBoxHeight - tabHeight, tabWidth, tabHeight).inside(x, y)) {
+				if (isChatOpen) {
+					if (s_chatTabBtnRect.inside(x, y)) {
 						currentChatTab = ChatTab::CHAT;
-						chatScrollOffset = 0; // Reset scroll on tab switch
+						chatScrollOffset = 0;
 						lastChatInteractionTime = ofGetElapsedTimef();
 						return;
 					}
-					// Check if clicking on Log tab
-					if (!g_inLobby && ofRectangle(chatX + tabWidth + 2, chatY - chatBoxHeight - tabHeight, tabWidth, tabHeight).inside(x, y)) {
-						currentChatTab = ChatTab::LOG;
-						chatScrollOffset = 0; // Reset scroll on tab switch
-						lastChatInteractionTime = ofGetElapsedTimef();
-						return;
-					}
-					// Check if clicking on Debug tab
-					if (!g_inLobby && ofRectangle(chatX + tabWidth * 2 + 4, chatY - chatBoxHeight - tabHeight, tabWidth, tabHeight).inside(x, y)) {
+					if (!g_inLobby && !isMultiplayer && s_debugTabBtnRect.inside(x, y)) {
 						currentChatTab = ChatTab::DEBUG;
 						lastChatInteractionTime = ofGetElapsedTimef();
 						return;
 					}
 				}
-				// If chat is minimized, clicking opens it back up
 				if (isChatMinimized) {
 					isChatOpen = true;
 					isChatMinimized = false;
 					lastChatInteractionTime = ofGetElapsedTimef();
 					return;
 				}
-				// Clicking inside chat window keeps it open. If DEBUG tab is active
-				// and chat is fully open, allow processing to continue so the
-				// DEBUG-specific click handler (below) can handle button presses.
 				lastChatInteractionTime = ofGetElapsedTimef();
-				if (!(isChatOpen && !isChatMinimized && currentChatTab == ChatTab::DEBUG)) {
+				if (!(isChatOpen && !isChatMinimized && currentChatTab == ChatTab::DEBUG && !isMultiplayer && !g_inLobby)) {
 					return;
 				}
 			} else if (isChatOpen && !g_inLobby) {
-				// Clicking outside chat window closes it (Unless we are in the lobby!)
 				isChatOpen = false;
 				isChatMinimized = true;
 				chatInput = "";
@@ -28408,12 +28552,8 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 	// Played-card face animations are non-dismissible so they always complete.
 
-	// Debug button handling moved inside Chat DEBUG tab (only when chat is fully open)
-	if (button == OF_MOUSE_BUTTON_LEFT && isChatOpen && !isChatMinimized && currentChatTab == ChatTab::DEBUG && chatWindowRect.inside(x, y)) {
-		if (isMultiplayer && !isHost() && !g_isSimulatedMultiplayer) {
-			addGameLog("Debug tools are host-only in multiplayer.");
-			return;
-		}
+	// Debug button handling moved inside Chat DEBUG tab (Solo only)
+	if (button == OF_MOUSE_BUTTON_LEFT && !isMultiplayer && !g_inLobby && isChatOpen && !isChatMinimized && currentChatTab == ChatTab::DEBUG && chatWindowRect.inside(x, y)) {
 		bool changedState = false;
 		auto findMainPlayerIndexByID = [&](int id) {
 			for (int i = 0; i < (int)players.size(); ++i) {
@@ -30537,17 +30677,9 @@ void ofApp::mouseReleased(int x, int y, int button) {
 void ofApp::mouseScrolled(int x, int y, float scrollX, float scrollY) {
 	// Handle Chat Window Scrolling
 	if (isChatOpen && !isChatMinimized && chatWindowRect.inside(x, y)) {
-		if (currentChatTab == ChatTab::CHAT || currentChatTab == ChatTab::LOG) {
-			// Scroll fast!
-			chatScrollOffset += (scrollY > 0) ? 3 : -3;
-
-			int maxScroll = 0;
-			if (currentChatTab == ChatTab::CHAT)
-				maxScroll = std::max(0, (int)chatHistory.size() - 1);
-			else
-				maxScroll = std::max(0, (int)gameLog.size() - 1);
-
-			chatScrollOffset = (float)std::clamp((int)chatScrollOffset, 0, maxScroll);
+		if (currentChatTab == ChatTab::CHAT) {
+			chatScrollOffset += (scrollY > 0) ? 2.0f : -2.0f;
+			chatScrollOffset = std::clamp(chatScrollOffset, 0.0f, (float)s_chatMaxScrollLines);
 		}
 		return;
 	}
@@ -30794,7 +30926,7 @@ void ofApp::keyPressed(int key) {
 	// Handle Chat Input first (highest priority)
 	// Consume keys when chat is open (regardless of minimized state) to avoid
 	// triggering global hotkeys while typing.
-	if (isChatOpen && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || g_inLobby)) {
+	if (isChatOpen && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL || g_inLobby)) {
 		if (key == OF_KEY_RETURN) {
 			if (!chatInput.empty() && !isChatMinimized) {
 
@@ -30932,7 +31064,8 @@ void ofApp::keyPressed(int key) {
 				}
 			}
 
-			// Always close chat on Enter (whether message sent or empty)
+			// Always scroll to latest message & close chat on Enter (unless in lobby)
+			chatScrollOffset = 0;
 			chatInput = "";
 			if (!g_inLobby) { // Keep chat open if in the lobby!
 				isChatOpen = false;
@@ -30949,22 +31082,12 @@ void ofApp::keyPressed(int key) {
 			lastChatInteractionTime = ofGetElapsedTimef();
 			return;
 		} else if (key == OF_KEY_TAB) {
-			if (g_inLobby) {
+			if (g_inLobby || isMultiplayer) {
 				currentChatTab = ChatTab::CHAT;
 				return;
 			}
-			// Cycle through tabs: CHAT -> LOG -> DEBUG -> CHAT
-			if (currentChatTab == ChatTab::CHAT) {
-				currentChatTab = ChatTab::LOG;
-			} else if (currentChatTab == ChatTab::LOG) {
-				if (isMultiplayer && !g_isSimulatedMultiplayer) {
-					currentChatTab = ChatTab::CHAT; // Skip DEBUG tab in real multiplayer
-				} else {
-					currentChatTab = ChatTab::DEBUG;
-				}
-			} else {
-				currentChatTab = ChatTab::CHAT;
-			}
+			// Cycle between CHAT and DEBUG in Solo only
+			currentChatTab = (currentChatTab == ChatTab::CHAT) ? ChatTab::DEBUG : ChatTab::CHAT;
 			return;
 
 		} else if (key == OF_KEY_BACKSPACE) {
@@ -30982,8 +31105,8 @@ void ofApp::keyPressed(int key) {
 		return; // Consume all keys when chat is open
 	}
 
-	// Open/Close chat with Enter key (in gameplay, drafting, and lobby)
-	if (key == OF_KEY_RETURN && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || g_inLobby) && !isCardSpawnerOpen) {
+	// Open/Close chat with Enter key (in gameplay, drafting, initiative, and lobby)
+	if (key == OF_KEY_RETURN && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL || g_inLobby) && !isCardSpawnerOpen) {
 		if (!isChatOpen) {
 			isChatOpen = true;
 			isChatMinimized = false; // Open in full mode for typing
@@ -31189,10 +31312,10 @@ void ofApp::keyPressed(int key) {
 }
 //--------------------------------------------------------------
 void ofApp::keyReleased(int key) {
-	// 1. Toggle Chat Debug tab with tilde/backtick: open or close the visible debug menu.
+	// 1. Toggle Chat Debug tab with tilde/backtick (Solo only).
 	if (key == '`' || key == '~') {
-		if (isMultiplayer && !isHost() && !g_isSimulatedMultiplayer) {
-			addGameLog("Debug mode is host-only in multiplayer.");
+		if (isMultiplayer || g_inLobby) {
+			addGameLog("Debug mode is only available in Solo.");
 			return;
 		}
 
