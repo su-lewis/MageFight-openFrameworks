@@ -317,6 +317,166 @@ static void loadCursorPreviewImages() {
 	s_cursorPreviewsLoaded = true;
 }
 
+// --- SPELL TARGETING RUNE SHEETS & ANIMATED CIRCLES ---
+static ofImage s_spellRuneSheets[7];
+static bool s_spellRuneSheetsLoaded = false;
+
+struct SpellCircleSheet {
+	ofImage img;
+	int numFrames = 1;
+	float fps = 30.0f;
+	float frameW = 512.0f;
+	float frameH = 512.0f;
+};
+
+struct SpellCirclePair {
+	SpellCircleSheet appear;
+	SpellCircleSheet idle;
+	bool loaded = false;
+};
+
+static SpellCirclePair s_spellCircles[4]; // 0=Blue, 1=Red, 2=Gold, 3=Orange
+static bool s_spellCirclesLoaded = false;
+
+static float s_spellTargetStateStartTime = 0.0f;
+static int s_spellTargetLastCardIdx = -1;
+static int s_spellTargetLastState = -1;
+static bool s_spellTargetHasTransitionedToIdle = false;
+static float s_runeVisibilityAlpha = 0.0f; // Smooth fade in to 1.0, stay, fade out
+
+static bool s_splashTiles[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
+static float s_splashAlpha = 0.0f;
+static int s_splashOwner = 0;
+
+struct SpellHitCornerAnim {
+	int x = -1;
+	int y = -1;
+	int ownerID = 0;
+	float startTime = 0.0f;
+	float holdDuration = 2.0f;
+	float fadeInDur = 0.20f;
+	float fadeOutDur = 0.25f;
+};
+static std::vector<SpellHitCornerAnim> s_spellHitCorners;
+
+static void loadSpellUiAssets() {
+	if (!s_spellRuneSheetsLoaded) {
+		const std::string dirs[] = {
+			"Board/VFX/Spell UI/",
+			"data/Board/VFX/Spell UI/",
+			"bin/data/Board/VFX/Spell UI/"
+		};
+		int loadedRunes = 0;
+		for (int i = 0; i < 7; ++i) {
+			std::string fname = "set" + std::to_string(i + 1) + ".png";
+			for (const auto & d : dirs) {
+				std::string full = d + fname;
+				if (ofFile(full).exists() && s_spellRuneSheets[i].load(full)) {
+					s_spellRuneSheets[i].setImageType(OF_IMAGE_COLOR_ALPHA);
+					s_spellRuneSheets[i].getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
+					s_spellRuneSheets[i].getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+					loadedRunes++;
+					break;
+				}
+			}
+		}
+		s_spellRuneSheetsLoaded = (loadedRunes > 0);
+	}
+
+	if (!s_spellCirclesLoaded) {
+		const std::string dirs[] = {
+			"Board/VFX/Spell UI/",
+			"data/Board/VFX/Spell UI/",
+			"bin/data/Board/VFX/Spell UI/"
+		};
+
+		struct CircleDef {
+			int playerIdx;
+			const char * appearFile;
+			int appearFrames;
+			float appearFps;
+			const char * idleFile;
+			int idleFrames;
+			float idleFps;
+		};
+
+		const CircleDef defs[4] = {
+			{ 0, "BlueAppear.png", 36, 40.0f, "BlueIdle.png", 28, 28.0f },
+			{ 1, "RedAppear.png", 30, 36.0f, "RedIdle.png", 43, 30.0f },
+			{ 2, "GoldAppear.png", 36, 40.0f, "GoldIdle.png", 64, 32.0f },
+			{ 3, "OrangeAppear.png", 54, 42.0f, "OrangeIdle.png", 47, 30.0f } // 44064 / 816 = exactly 54 frames
+		};
+
+		for (const auto & cd : defs) {
+			auto loadCircleSheet = [&](const char * file, int frames, float fps, SpellCircleSheet & outSheet) -> bool {
+				for (const auto & d : dirs) {
+					std::string full = d + file;
+					if (ofFile(full).exists() && outSheet.img.load(full)) {
+						outSheet.img.setImageType(OF_IMAGE_COLOR_ALPHA);
+						outSheet.img.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+						outSheet.img.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+
+						int imgW = (int)outSheet.img.getWidth();
+						int imgH = (int)outSheet.img.getHeight();
+						outSheet.frameH = (float)imgH;
+
+						if (imgH > 0 && (imgW % imgH) == 0) {
+							outSheet.frameW = outSheet.frameH;
+							int calculatedFrames = imgW / imgH;
+							outSheet.numFrames = std::max(1, (frames > 0 && frames <= calculatedFrames) ? frames : calculatedFrames);
+						} else if (imgH > 0) {
+							// Non-square strip (e.g. RedAppear.png 15624x512): find exact integer divisor with cleanest seams
+							const ofPixels & pix = outSheet.img.getPixels();
+							int bestN = std::max(1, frames);
+							double bestScore = 1e18;
+							for (int n = 16; n <= 72; ++n) {
+								if (imgW % n != 0) continue;
+								int fw = imgW / n;
+								if (fw < imgH / 2 || fw > imgH * 2) continue;
+
+								double seamAlpha = 0.0;
+								int samples = 0;
+								for (int f = 1; f < n; ++f) {
+									int xL = f * fw - 1;
+									int xR = f * fw;
+									for (int y = 0; y < imgH; y += 2) {
+										seamAlpha += pix.getColor(xL, y).a;
+										seamAlpha += pix.getColor(xR, y).a;
+										samples += 2;
+									}
+								}
+								double avgSeam = seamAlpha / (double)std::max(1, samples);
+								double aspectPenalty = std::abs((double)fw - (double)imgH) * 0.25;
+								double score = avgSeam + aspectPenalty;
+								if (score < bestScore) {
+									bestScore = score;
+									bestN = n;
+								}
+							}
+							outSheet.numFrames = bestN;
+							outSheet.frameW = (float)imgW / (float)bestN;
+						} else {
+							outSheet.frameW = outSheet.frameH;
+							outSheet.numFrames = std::max(1, frames);
+						}
+
+						outSheet.fps = fps;
+						ofLogNotice("SpellUI") << "Loaded " << file << " (" << imgW << "x" << imgH
+											   << ") -> numFrames=" << outSheet.numFrames << ", frameW=" << outSheet.frameW;
+						return true;
+					}
+				}
+				return false;
+			};
+
+			bool okApp = loadCircleSheet(cd.appearFile, cd.appearFrames, cd.appearFps, s_spellCircles[cd.playerIdx].appear);
+			bool okIdl = loadCircleSheet(cd.idleFile, cd.idleFrames, cd.idleFps, s_spellCircles[cd.playerIdx].idle);
+			s_spellCircles[cd.playerIdx].loaded = (okApp && okIdl);
+		}
+		s_spellCirclesLoaded = true;
+	}
+}
+
 static void loadHealthSprites() {
 	if (s_healthSpritesLoaded && s_healthTotalImg.isAllocated()) return;
 	auto loadNearest = [](ofImage & img, const std::string & relPath, bool keyBlackToAlpha = false) {
@@ -1088,13 +1248,13 @@ static int g_playerColorIndices[4] = { 0, 1, 2, 3 };
 static ofColor getPaletteColor(int colorIndex) {
 	switch (colorIndex) {
 	case 0:
-		return ofColor(240, 65, 65); // Crimson Red
+		return ofColor(55, 160, 255); // Arcane Blue (Local Player)
 	case 1:
-		return ofColor(50, 220, 90); // Emerald Green
+		return ofColor(240, 65, 65); // Crimson Red
 	case 2:
-		return ofColor(55, 160, 255); // Arcane Blue
-	case 3:
 		return ofColor(255, 215, 35); // Radiant Gold
+	case 3:
+		return ofColor(255, 120, 20); // Pumpkin Orange
 	default:
 		return ofColor(210, 210, 210);
 	}
@@ -4703,6 +4863,235 @@ static float effectiveBottomGap(const UILayoutSpacing & ui) {
 	return std::max(0.0f, ui.edgeInset - ui.stackYOffset);
 }
 
+struct PlayedCardDisplaySlotLayout {
+	ofRectangle mainRect;
+	ofRectangle secondaryAreaRect;
+	float scale = 1.0f;
+	int side = 1; // 0 = top-left, 1 = top-right
+};
+
+struct ActiveDisplayContext {
+	uint64_t serial = 0;
+	int side = 1;
+	int casterPlayerIndex = -1;
+	int casterPlayerID = -1;
+};
+
+enum SecondaryCardKind {
+	SEC_CARD_DESTROY = 0, // Flies from source deck -> secondary slot -> holds -> burns
+	SEC_CARD_STEAL = 1, // Flies from victim deck -> secondary slot -> holds -> flies to thief deck
+	SEC_CARD_ADD_TO_DECK = 2 // Flies from played card/caster -> secondary slot -> holds -> flies to target deck
+};
+
+struct SecondaryCardVisual {
+	uint64_t playSerial = 0;
+	Card card;
+	SecondaryCardKind kind = SEC_CARD_DESTROY;
+	int side = 1;
+	int slotIndex = 0;
+	int totalInGroup = 1;
+	int sourceUnitID = -1;
+	int destUnitID = -1;
+	bool hideFace = false;
+	glm::vec2 startScreenPos = glm::vec2(-1.0f, -1.0f);
+	glm::vec2 fallbackEndScreenPos = glm::vec2(-1.0f, -1.0f);
+	float startScale = 0.45f;
+	float startTime = 0.0f;
+	float flyInDuration = 0.65f;
+	float holdDuration = 1.65f;
+	float flyOutOrBurnDuration = 0.75f;
+};
+
+static uint64_t s_cardPlaySerial = 0;
+static ActiveDisplayContext s_activeDisplayContext;
+static std::vector<SecondaryCardVisual> s_secondaryCardVisuals;
+
+static float s_p0VisualApFill = 0.0f;
+static float s_p1VisualApFill = 0.0f;
+static int s_lastVisualApTurn = -1;
+static int s_lastVisualApActor = -1;
+static int s_lastVisualApDeferredFrame = -1;
+
+static bool isTopTimerBarVisible(GameState state, bool turnTimerEnabled, const std::vector<Card> & draftOpts, bool inGameDraft) {
+	if (!turnTimerEnabled) return false;
+	return (state == STATE_GAMEPLAY) || (state == STATE_DRAFTING && (!draftOpts.empty() || inGameDraft));
+}
+
+static PlayedCardDisplaySlotLayout computePlayedCardDisplayLayout(int side, bool turnTimerEnabled, bool timerStateVisible) {
+	PlayedCardDisplaySlotLayout out;
+	out.side = (side == 0) ? 0 : 1;
+
+	float screenW = std::max(1.0f, (float)ofGetWidth());
+	float screenH = std::max(1.0f, (float)ofGetHeight());
+	float scale = (screenH / 1080.0f) * g_settingsUIScale;
+	out.scale = scale;
+
+	const UILayoutSpacing ui = buildUILayoutSpacing(scale, turnTimerEnabled);
+	const float sideInset = effectiveBottomGap(ui);
+	const float staticUICardWidth = (kCardPixelWidth * 0.45f) * scale;
+	const float staticUICardHeight = (kCardPixelHeight * 0.45f) * scale;
+
+	const float profileH = 56.0f * scale;
+	const float profileY = (turnTimerEnabled && timerStateVisible) ? (16.0f * scale + 12.0f * scale) : (12.0f * scale);
+	const float topY = profileY + profileH + (18.0f * scale);
+
+	const float deckY = screenH - staticUICardHeight - ui.edgeInset + ui.stackYOffset;
+	const float barPixelScale = std::max(2.0f, std::round(scale * 2.0f));
+	const float orbSize = 56.0f * barPixelScale;
+	const float fallbackOrbTopY = (deckY - ui.stackVerticalGap * 0.5f) - (orbSize * 0.5f);
+
+	float orbTopY = fallbackOrbTopY;
+	if (out.side == 0 && s_p0ApOrbRect.height > 0.0f) orbTopY = s_p0ApOrbRect.y;
+	if (out.side == 1 && s_p1ApOrbRect.height > 0.0f) orbTopY = s_p1ApOrbRect.y;
+
+	// Exact Pile View card dimensions (larger than unhovered hand, smaller than hovered 2.0x hand)
+	const float pileUiScale = getUIScaleFromHeight(screenH);
+	const float pvPanelPadding = 16.0f * pileUiScale;
+	const float pvHeaderH = pvPanelPadding + (36.0f * pileUiScale);
+	const float pvViewportPadY = 14.0f * pileUiScale;
+	const float pvPadding = 14.0f * pileUiScale;
+	const float pvMaxContentH = std::max(120.0f, (screenH * 0.90f) - pvHeaderH - pvPanelPadding - (2.0f * pvViewportPadY));
+	const float pvMaxCardH = (pvMaxContentH - pvPadding) * 0.5f;
+	const float pvMaxCardW = std::max(60.0f, ((screenW * 0.72f) - 2.0f * pvPadding) / 3.0f);
+	const float pileCardW = std::min(pvMaxCardW, pvMaxCardH / kCardAspectRatio);
+	const float pileCardH = pileCardW * kCardAspectRatio;
+
+	// Main played card fits above the AP orb at Pile View scale
+	const float maxMainH = std::max(160.0f, orbTopY - (14.0f * scale) - topY);
+	float mainH = std::min(pileCardH, maxMainH);
+	float mainW = mainH / kCardAspectRatio;
+
+	float mainX = 0.0f;
+	float orbLeft = (s_p1ApOrbRect.width > 0.0f) ? s_p1ApOrbRect.x : (screenW - sideInset - staticUICardWidth - (16.0f * scale) - orbSize);
+	float orbRight = (s_p0ApOrbRect.width > 0.0f) ? s_p0ApOrbRect.getRight() : (sideInset + staticUICardWidth + (16.0f * scale) + orbSize);
+
+	if (out.side == 0) {
+		float leftAnchorX = (s_p0ApOrbRect.width > 0.0f) ? s_p0ApOrbRect.x : (sideInset + staticUICardWidth + (16.0f * scale));
+		mainX = leftAnchorX;
+	} else {
+		float rightAnchorX = (s_p1ApOrbRect.width > 0.0f) ? s_p1ApOrbRect.getRight() : (screenW - sideInset - staticUICardWidth - (16.0f * scale));
+		mainX = rightAnchorX - mainW;
+	}
+
+	out.mainRect.set(std::round(mainX), std::round(topY), std::round(mainW), std::round(mainH));
+
+	// Secondary area sits directly below mainRect, offset past the AP orb so both use Pile View scale without covering the orb
+	const float secGapY = 12.0f * scale;
+	const float secY = out.mainRect.getBottom() + secGapY;
+	const float maxSecBottomY = screenH - (92.0f * scale);
+	const float availSecH = std::max(140.0f, maxSecBottomY - secY);
+	float secH = std::min(pileCardH, availSecH);
+	float secW = secH / kCardAspectRatio;
+
+	float secX = (out.side == 0)
+		? (orbRight + 14.0f * scale)
+		: (orbLeft - 14.0f * scale - secW);
+
+	out.secondaryAreaRect.set(std::round(secX), std::round(secY), std::round(secW), std::round(secH));
+
+	return out;
+}
+
+static ofRectangle computeSecondarySlotRect(const PlayedCardDisplaySlotLayout & layout, int slotIdx, int totalInGroup) {
+	float baseW = layout.secondaryAreaRect.width;
+	float baseH = layout.secondaryAreaRect.height;
+	if (totalInGroup <= 1) {
+		return layout.secondaryAreaRect;
+	}
+
+	float scaleMult = (totalInGroup == 2) ? 0.86f : 0.74f;
+	float w = baseW * scaleMult;
+	float h = baseH * scaleMult;
+	float maxRowW = baseW * 1.45f;
+	float gap = 10.0f * layout.scale;
+	float step = std::min(w + gap, std::max(w * 0.45f, (maxRowW - w) / (float)std::max(1, totalInGroup - 1)));
+	float totalW = w + (float)(totalInGroup - 1) * step;
+
+	float startX = (layout.side == 0)
+		? layout.secondaryAreaRect.x
+		: (layout.secondaryAreaRect.getRight() - totalW);
+
+	float x = startX + (float)slotIdx * step;
+	float y = layout.secondaryAreaRect.y;
+	return ofRectangle(std::round(x), std::round(y), std::round(w), std::round(h));
+}
+
+static int choosePlayedCardDisplaySide(int casterPlayerIndex, const std::deque<Player> & players, ofCamera & activeCam, int myLocalPlayerID, bool turnTimerEnabled, bool timerStateVisible, float tileSize) {
+	if (casterPlayerIndex < 0 || casterPlayerIndex >= (int)players.size()) return 1;
+	const Player & caster = players[casterPlayerIndex];
+
+	glm::vec3 worldPos(
+		(caster.x - BOARD_WIDTH / 2.0f) * tileSize + (tileSize / 2.0f),
+		0.0f,
+		(caster.y - BOARD_HEIGHT / 2.0f) * tileSize + (tileSize / 2.0f));
+	glm::vec3 screenPos = activeCam.worldToScreen(worldPos);
+
+	if (screenPos.z >= 0.0f && screenPos.z <= 1.0f && !std::isnan(screenPos.x) && !std::isnan(screenPos.y)) {
+		PlayedCardDisplaySlotLayout leftLay = computePlayedCardDisplayLayout(0, turnTimerEnabled, timerStateVisible);
+		PlayedCardDisplaySlotLayout rightLay = computePlayedCardDisplayLayout(1, turnTimerEnabled, timerStateVisible);
+		glm::vec2 unit2D(screenPos.x, screenPos.y);
+		float distToLeft = glm::distance(unit2D, glm::vec2(leftLay.mainRect.getCenter().x, leftLay.mainRect.getCenter().y));
+		float distToRight = glm::distance(unit2D, glm::vec2(rightLay.mainRect.getCenter().x, rightLay.mainRect.getCenter().y));
+		return (distToRight >= distToLeft) ? 1 : 0;
+	}
+
+	bool flipped = (myLocalPlayerID == 1 || myLocalPlayerID == 3);
+	bool onLeftHalf = flipped ? (caster.x >= BOARD_WIDTH / 2) : (caster.x < BOARD_WIDTH / 2);
+	return onLeftHalf ? 1 : 0;
+}
+
+static void spawnSecondaryCardVisual(
+	const Card & card,
+	SecondaryCardKind kind,
+	int casterIndex,
+	int sourceUnitID,
+	int destUnitID,
+	bool hideFace,
+	float delaySec,
+	int side,
+	const glm::vec2 & startScreenPos,
+	const glm::vec2 & fallbackEndScreenPos,
+	float startScale,
+	std::vector<PlayedCardDisplay> & activeCardDisplays) {
+	(void)casterIndex;
+	SecondaryCardVisual vis;
+	vis.playSerial = s_cardPlaySerial;
+	vis.card = card;
+	vis.kind = kind;
+	vis.side = (s_activeDisplayContext.serial == s_cardPlaySerial && !activeCardDisplays.empty())
+		? s_activeDisplayContext.side
+		: side;
+	vis.sourceUnitID = sourceUnitID;
+	vis.destUnitID = destUnitID;
+	vis.hideFace = hideFace;
+	vis.startScreenPos = startScreenPos;
+	vis.fallbackEndScreenPos = fallbackEndScreenPos;
+	vis.startScale = startScale;
+
+	int existingInGroup = 0;
+	for (const auto & item : s_secondaryCardVisuals) {
+		if (item.playSerial == vis.playSerial) existingInGroup++;
+	}
+	vis.slotIndex = existingInGroup;
+	vis.totalInGroup = existingInGroup + 1;
+	for (auto & item : s_secondaryCardVisuals) {
+		if (item.playSerial == vis.playSerial) item.totalInGroup = vis.totalInGroup;
+	}
+
+	float now = ofGetElapsedTimef();
+	vis.startTime = now + delaySec + (float)existingInGroup * 0.12f;
+	s_secondaryCardVisuals.push_back(vis);
+
+	// Keep the played card display visible until its secondary animation finishes
+	if (!activeCardDisplays.empty() && s_activeDisplayContext.serial == vis.playSerial) {
+		float finishTime = vis.startTime + vis.flyInDuration + vis.holdDuration + vis.flyOutOrBurnDuration;
+		float minStart = finishTime - 3.80f;
+		if (activeCardDisplays[0].startTime < minStart) {
+			activeCardDisplays[0].startTime = std::min(now - 0.28f, minStart);
+		}
+	}
+}
+
 static ofRectangle computeHandAreaRect(float screenW, float screenH) {
 	// Synchronize base scale with drawGame() so hand bounds stop cleanly before both AP orbs
 	float baseScale = (screenH / 1080.0f) * g_settingsUIScale;
@@ -7174,7 +7563,7 @@ void ofApp::updatePlayerAP(Player & player, int newAP) {
 }
 
 void ofApp::completeCardPlayAnimation(const Card & playedCard, int playerIndex) {
-	if (isMultiplayer) {
+	if (isMultiplayer || isVsAI || isAIvsAI) {
 		createCardDisplay(playedCard, playerIndex);
 	}
 
@@ -10855,6 +11244,7 @@ void ofApp::setup() {
 		loadCardApGlowImg();
 		loadMinionBackgroundImg();
 		loadHealthSprites();
+		loadSpellUiAssets();
 		cardBackImage.load("UI/Cards/card_back.png");
 		// Pixel-art UI assets: use nearest filtering to keep them crisp when scaled
 		if (cardBackImage.isAllocated()) {
@@ -13523,10 +13913,10 @@ void ofApp::draw() {
 			{ TOOL_MAGIC_WALL, "Magic Wall", ofColor(140, 60, 200) },
 			{ TOOL_TILE, "Empty Tile", ofColor(70, 75, 85) },
 			{ TOOL_VOID, "Void (Cut)", ofColor(40, 40, 45) },
-			{ TOOL_SPAWN_P1, "Spawn P1", ofColor(240, 65, 65) },
-			{ TOOL_SPAWN_P2, "Spawn P2", ofColor(50, 220, 90) },
-			{ TOOL_SPAWN_P3, "Spawn P3", ofColor(55, 160, 255) },
-			{ TOOL_SPAWN_P4, "Spawn P4", ofColor(255, 215, 35) },
+			{ TOOL_SPAWN_P1, "Spawn P1", ofColor(55, 160, 255) },
+			{ TOOL_SPAWN_P2, "Spawn P2", ofColor(240, 65, 65) },
+			{ TOOL_SPAWN_P3, "Spawn P3", ofColor(255, 215, 35) },
+			{ TOOL_SPAWN_P4, "Spawn P4", ofColor(255, 120, 20) },
 			{ TOOL_KEY_C1, "Key C1", ofColor(205, 127, 50) },
 			{ TOOL_KEY_C2, "Key C2", ofColor(192, 192, 192) },
 			{ TOOL_KEY_C3, "Key C3", ofColor(255, 215, 0) }
@@ -18669,10 +19059,21 @@ void ofApp::setupGame() {
 	s_moldingWalls.clear();
 	s_risingMinions.clear();
 	s_knight2DStates.clear();
+	s_spellHitCorners.clear();
+	s_splashAlpha = 0.0f;
+	memset(s_splashTiles, 0, sizeof(s_splashTiles));
 	activeDiceRolls.clear();
 	activeFloatingTexts.clear();
 	particles.clear();
 	activeCardDisplays.clear();
+	s_secondaryCardVisuals.clear();
+	s_activeDisplayContext = ActiveDisplayContext();
+	s_cardPlaySerial = 0;
+	s_p0VisualApFill = 0.0f;
+	s_p1VisualApFill = 0.0f;
+	s_lastVisualApTurn = -1;
+	s_lastVisualApActor = -1;
+	s_lastVisualApDeferredFrame = -1;
 	activePlayedCardAnimations.clear();
 	activeRemovedCardAnimations.clear();
 	activeStolenCardAnimations.clear();
@@ -18723,18 +19124,9 @@ void ofApp::setupGame() {
 	opponentInteraction.hoveredChoice = -1;
 	opponentInteraction.cardIndex = -1;
 
-	// Deterministically randomize player colors using the shared match seed
-	{
-		std::vector<int> palette = { 0, 1, 2, 3 };
-		std::mt19937 colorRng(currentMapSeed ^ 0xC01075U);
-
-		// CRITICAL FIX: Replace std::shuffle with robust_deterministic_shuffle
-		// to prevent cross-compiler desyncs and memory corruption
-		robust_deterministic_shuffle(palette, colorRng);
-
-		for (int i = 0; i < 4; ++i) {
-			g_playerColorIndices[i] = palette[i];
-		}
+	// Fixed deterministic player colors: 0=Blue, 1=Red, 2=Gold, 3=Orange
+	for (int i = 0; i < 4; ++i) {
+		g_playerColorIndices[i] = i;
 	}
 
 	// --- MULTIPLAYER SYNC ---
@@ -19812,8 +20204,10 @@ void ofApp::prepareGameVisualState() {
 
 	for (auto & disp : activeCardDisplays) {
 		float elapsed = time - disp.startTime;
-		if (elapsed < 0.15f) {
-			disp.currentScale = ofLerp(0.1f, disp.startScale, elapsed / 0.15f);
+		if (elapsed < 0.28f) {
+			float tPop = std::clamp(elapsed / 0.28f, 0.0f, 1.0f);
+			float easePop = 1.0f - powf(1.0f - tPop, 3.0f);
+			disp.currentScale = ofLerp(0.25f, disp.startScale, easePop);
 			disp.currentAlpha = 255.0f;
 		} else if (elapsed < 3.80f) {
 			disp.currentScale = disp.startScale;
@@ -19825,6 +20219,14 @@ void ofApp::prepareGameVisualState() {
 		}
 	}
 	activeCardDisplays.erase(std::remove_if(activeCardDisplays.begin(), activeCardDisplays.end(), [time](const PlayedCardDisplay & disp) { return (time - disp.startTime) >= 4.0f; }), activeCardDisplays.end());
+
+	s_secondaryCardVisuals.erase(
+		std::remove_if(s_secondaryCardVisuals.begin(), s_secondaryCardVisuals.end(),
+			[time](const SecondaryCardVisual & anim) {
+				float totalDur = anim.flyInDuration + anim.holdDuration + anim.flyOutOrBurnDuration;
+				return (time - anim.startTime) >= totalDur;
+			}),
+		s_secondaryCardVisuals.end());
 
 	for (auto & anim : activeDrawCardAnimations) {
 		float elapsed = time - anim.startTime;
@@ -23630,96 +24032,507 @@ void ofApp::drawGame() {
 		// Diable Lighting for Highlights
 		ofDisableLighting();
 
-		// Build and draw white joined outlines for movement/highlight tiles BEFORE per-tile drawing
+		// Draw movable tile corner brackets (nothing on non-movable tiles;
+		// white corner brackets on movable tiles; AP green when hovered or on the hover path)
 		{
-			bool highlightedTiles[BOARD_WIDTH][BOARD_HEIGHT];
-			for (int x = 0; x < BOARD_WIDTH; x++) {
-				for (int y = 0; y < BOARD_HEIGHT; y++) {
-					// Keep movement highlights separate from card hover previews so
-					// the preview pass can use the blue AOE color.
-					highlightedTiles[x][y] = board[x][y].isHighlighted && !board[x][y].isTargetable && !board[x][y].isTargetPreview;
+			bool canShowMoveTiles = isMyTurn() && isCurrentPlayerLocal()
+				&& currentState == STATE_GAMEPLAY && !g_isGameOver && !isReplayMode
+				&& currentAP >= 1 && cardInteractionState == CARD_INTERACTION_STATE_IDLE
+				&& draggedCardIndex == -1 && selectedCardIndex == -1 && hoveredCardIndex == -1
+				&& !isPlayerAnimating && !isProcessingEffect && !isEarthquakeActive;
+
+			if (canShowMoveTiles && !disableAllGlow) {
+				int hovX = -1, hovY = -1;
+				if (!hoverPath.empty()) {
+					hovX = (int)hoverPath.back().x;
+					hovY = (int)hoverPath.back().y;
+				} else {
+					ofVec2f bPos = mouseToBoard(ofGetMouseX(), ofGetMouseY());
+					int gx = (int)floor(bPos.x);
+					int gy = (int)floor(bPos.y);
+					if (gx >= 0 && gx < BOARD_WIDTH && gy >= 0 && gy < BOARD_HEIGHT && board[gx][gy].isHighlighted) {
+						hovX = gx;
+						hovY = gy;
+					}
+				}
+
+				auto isOnMovePath = [&](int tx, int ty) -> bool {
+					if (tx == hovX && ty == hovY) return true;
+					for (size_t pi = 1; pi < hoverPath.size(); ++pi) {
+						if ((int)hoverPath[pi].x == tx && (int)hoverPath[pi].y == ty) return true;
+					}
+					return false;
+				};
+
+				ofPushStyle();
+				ofFill();
+				ofEnableDepthTest();
+				glDepthMask(GL_FALSE);
+
+				const float half = TILE_SIZE * 0.43f;
+				const float bLen = TILE_SIZE * 0.17f;
+				const float bThick = TILE_SIZE * 0.055f;
+				const ofColor whiteCorner(240, 240, 240, 230);
+				const ofColor apGreen(50, 230, 100, 245);
+
+				for (int x = 0; x < BOARD_WIDTH; ++x) {
+					for (int y = 0; y < BOARD_HEIGHT; ++y) {
+						if (g_voidTiles[x][y]) continue;
+						bool isMovable = board[x][y].isHighlighted && !board[x][y].isTargetable && !board[x][y].isTargetPreview;
+						if (!isMovable) continue;
+
+						bool hoveredOrInPath = isOnMovePath(x, y);
+						ofSetColor(hoveredOrInPath ? apGreen : whiteCorner);
+
+						glm::vec3 worldPos = gridToWorld(x, y);
+						float h = board[x][y].hasWall ? (TILE_SIZE * 0.5f + 0.08f) : 0.06f;
+
+						ofPushMatrix();
+						ofTranslate(worldPos.x, h, worldPos.z);
+						ofRotateXDeg(90);
+
+						// Top-left
+						ofDrawRectangle(-half, -half, bLen, bThick);
+						ofDrawRectangle(-half, -half, bThick, bLen);
+						// Top-right
+						ofDrawRectangle(half - bLen, -half, bLen, bThick);
+						ofDrawRectangle(half - bThick, -half, bThick, bLen);
+						// Bottom-left
+						ofDrawRectangle(-half, half - bThick, bLen, bThick);
+						ofDrawRectangle(-half, half - bLen, bThick, bLen);
+						// Bottom-right
+						ofDrawRectangle(half - bLen, half - bThick, bLen, bThick);
+						ofDrawRectangle(half - bThick, half - bLen, bThick, bLen);
+
+						ofPopMatrix();
+					}
+				}
+
+				glDepthMask(GL_TRUE);
+				safePopStyle();
+			}
+		}
+
+		// --- SPELL TARGETING UI: RUNES (PREVIEWS) & ANIMATED SPELL CIRCLES (PLAYABLE NOW) ---
+		loadSpellUiAssets();
+		{
+			int activeCardForSpellUI = -1;
+			if (currentState != STATE_DRAFTING) {
+				if (isCurrentPlayerLocal()) {
+					if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING)
+						activeCardForSpellUI = interactingCardIndex;
+					else if (draggedCardIndex != -1)
+						activeCardForSpellUI = draggedCardIndex;
+					else if (selectedCardIndex != -1)
+						activeCardForSpellUI = selectedCardIndex;
+					else
+						activeCardForSpellUI = hoveredCardIndex;
+				} else if (opponentHoverType == HOVER_HAND_CARD) {
+					activeCardForSpellUI = opponentHoverCardIndex;
 				}
 			}
 
-			// Make outlines slightly dimmer and a touch closer to the tile surface
-			// so bloom doesn't create a floating halo above them.
-			ofColor whiteColor(232, 232, 232, 240); // #e8e8e8 for board highlights (restored brightness)
-			float avgSurfaceY = 0.03f; // Average surface height for flat tiles (slightly lower)
-			drawJoinedOutlines(highlightedTiles, whiteColor, avgSurfaceY);
-		}
+			float nowSpellTime = ofGetElapsedTimef();
+			float dtSpell = std::clamp((float)ofGetLastFrameTime(), 0.001f, 0.1f);
 
-		// Build and draw blue range fills + joined outlines for card hover previews
-		{
-			bool previewTiles[BOARD_WIDTH][BOARD_HEIGHT];
-			for (int x = 0; x < BOARD_WIDTH; x++) {
-				for (int y = 0; y < BOARD_HEIGHT; y++) {
-					previewTiles[x][y] = board[x][y].isTargetPreview && !board[x][y].isTargetable;
-					if (previewTiles[x][y]) {
-						glm::vec3 wp = gridToWorld(x, y);
-						float h = board[x][y].hasWall ? (TILE_SIZE * 0.5f + 0.055f) : 0.028f;
-						ofSetColor(45, 145, 255, 70);
-						ofPushMatrix();
-						ofTranslate(wp.x, h, wp.z);
-						ofRotateXDeg(90);
-						ofDrawRectangle(-TILE_SIZE * 0.5f, -TILE_SIZE * 0.5f, TILE_SIZE, TILE_SIZE);
-						ofPopMatrix();
+			// Track whether a card is currently being previewed or targeted
+			bool hasActiveCardTargeting = (activeCardForSpellUI != -1);
+			float targetRuneAlpha = hasActiveCardTargeting ? 1.0f : 0.0f;
+			float runeRate = (targetRuneAlpha > s_runeVisibilityAlpha) ? 4.0f : 5.0f; // 0.25s fade-in, 0.20s fade-out
+			s_runeVisibilityAlpha = ofLerp(s_runeVisibilityAlpha, targetRuneAlpha, std::clamp(runeRate * dtSpell, 0.0f, 1.0f));
+
+			// If dragging a card and releasing into targeting, DO NOT reset Appear back to frame 0
+			bool isSameCardContinuing = (activeCardForSpellUI == s_spellTargetLastCardIdx && activeCardForSpellUI != -1);
+			if (activeCardForSpellUI != s_spellTargetLastCardIdx || ((int)cardInteractionState != s_spellTargetLastState && !isSameCardContinuing)) {
+				s_spellTargetLastCardIdx = activeCardForSpellUI;
+				s_spellTargetLastState = (int)cardInteractionState;
+				s_spellTargetStateStartTime = nowSpellTime;
+				s_spellTargetHasTransitionedToIdle = false;
+			} else {
+				s_spellTargetLastState = (int)cardInteractionState;
+			}
+			float animElapsed = std::max(0.0f, nowSpellTime - s_spellTargetStateStartTime);
+
+			int activeOwnerID = 0;
+			if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+				activeOwnerID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
+			}
+			int colorIdx = std::clamp(activeOwnerID, 0, 3);
+			const auto & circleSet = s_spellCircles[colorIdx];
+			ofColor teamCol = getPlayerThemeColor(activeOwnerID);
+
+			ofVec2f mBoard = mouseToBoard(ofGetMouseX(), ofGetMouseY());
+			int mTileX = (int)floor(mBoard.x);
+			int mTileY = (int)floor(mBoard.y);
+
+			ofPushStyle();
+			ofEnableDepthTest();
+			glDepthMask(GL_FALSE);
+			safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+
+			// Helper to draw a single 127x127 glyph subsection from the 4x4 sheets
+			auto drawRuneGlyphOnTile = [&](int tx, int ty, float elev, const ofColor & col) {
+				unsigned int seed = (unsigned int)(tx * 73856093 ^ ty * 19349663 ^ 0x9e3779b9);
+				int sheetIdx = (int)(seed % 7);
+				int glyphIdx = (int)((seed / 7) % 16);
+				int cCol = glyphIdx % 4;
+				int cRow = glyphIdx / 4;
+
+				const ofImage & sheet = s_spellRuneSheets[sheetIdx];
+				if (!sheet.isAllocated() || sheet.getWidth() <= 0 || sheet.getHeight() <= 0) return;
+
+				float srcGlyphW = sheet.getWidth() / 4.0f;
+				float srcGlyphH = sheet.getHeight() / 4.0f;
+				float srcX = (float)cCol * srcGlyphW;
+				float srcY = (float)cRow * srcGlyphH;
+
+				glm::vec3 wp = gridToWorld(tx, ty);
+				const float runeSize = TILE_SIZE * 0.70f;
+
+				ofPushMatrix();
+				ofTranslate(wp.x, elev, wp.z);
+				ofRotateXDeg(90.0f);
+				ofSetColor(col);
+				sheet.drawSubsection(-runeSize * 0.5f, -runeSize * 0.5f, runeSize, runeSize,
+					srcX, srcY, srcGlyphW, srcGlyphH);
+				ofPopMatrix();
+			};
+
+			// Compute active multi-tile splash mask for hovered board tile
+			bool currentSplashTiles[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
+			bool hasActiveSplash = false;
+			if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()
+				&& activeCardForSpellUI >= 0 && activeCardForSpellUI < (int)players[currentPlayerIndex].hand.size()
+				&& isCurrentPlayerLocal()
+				&& mTileX >= 0 && mTileX < BOARD_WIDTH && mTileY >= 0 && mTileY < BOARD_HEIGHT
+				&& !g_voidTiles[mTileX][mTileY]
+				&& (board[mTileX][mTileY].isTargetPreview || board[mTileX][mTileY].isTargetable)) {
+
+				const Card & spCard = players[currentPlayerIndex].hand[activeCardForSpellUI];
+				int px = players[currentPlayerIndex].x;
+				int py = players[currentPlayerIndex].y;
+				int hx = mTileX;
+				int hy = mTileY;
+
+				if (spCard.type == CARD_MAGIC_BOLT) {
+					glm::ivec2 aoeOrigin(hx, hy);
+					glm::vec2 cPos((float)px, (float)py);
+					glm::vec2 tPos((float)hx, (float)hy);
+					auto [rNum, rSides] = getCardRangeDice(spCard, 2, 20);
+					if (rNum <= 0 || rSides <= 0) {
+						rNum = 2;
+						rSides = 20;
+					}
+					float maxBoltRange = (float)(rNum * rSides);
+					if ((float)getRequiredRollForDistance(cPos, tPos) > maxBoltRange) {
+						glm::vec2 cCenter = cPos + 0.5f;
+						glm::vec2 tCenter = tPos + 0.5f;
+						glm::vec2 dir = tCenter - cCenter;
+						float len = glm::length(dir);
+						if (len > 0.001f) {
+							dir /= len;
+							glm::vec2 rayStart = cCenter + dir * (0.5f / std::max(std::abs(dir.x), std::abs(dir.y)));
+							glm::vec2 shortPt = rayStart + dir * ((maxBoltRange / 5.0f) + 0.001f);
+							aoeOrigin = glm::ivec2((int)floor(shortPt.x), (int)floor(shortPt.y));
+						}
+					}
+					int maxRadius = (spCard.aoeRadiusDiceNum > 0 && spCard.aoeRadiusDiceSides > 0) ? (spCard.aoeRadiusDiceNum * spCard.aoeRadiusDiceSides) : 20;
+					glm::vec2 originF((float)aoeOrigin.x, (float)aoeOrigin.y);
+					for (int x = 0; x < BOARD_WIDTH; ++x) {
+						for (int y = 0; y < BOARD_HEIGHT; ++y) {
+							if (g_voidTiles[x][y] || board[x][y].hasWall) continue;
+							if (x == hx && y == hy && board[x][y].isTargetable) continue;
+							int needed = (x == aoeOrigin.x && y == aoeOrigin.y) ? 0 : getRequiredRollForDistance(originF, glm::vec2((float)x, (float)y));
+							if (needed <= maxRadius && getClearLosRay(originF, glm::vec2((float)x, (float)y), CARD_FIREBALL).hasLos) {
+								currentSplashTiles[x][y] = true;
+								hasActiveSplash = true;
+							}
+						}
+					}
+				} else if (spCard.type == CARD_PSIONIC_WAVE) {
+					const int maxRadius = 40;
+					for (int x = 0; x < BOARD_WIDTH; ++x) {
+						for (int y = 0; y < BOARD_HEIGHT; ++y) {
+							if (g_voidTiles[x][y] || (x == px && y == py)) continue;
+							int cx2 = px * 2 + 1, cy2 = py * 2 + 1;
+							int tx2 = x * 2 + 1, ty2 = y * 2 + 1;
+							const int fDirs[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+							long long best = LLONG_MAX;
+							for (int fi = 0; fi < 4; ++fi) {
+								for (int fj = 0; fj < 4; ++fj) {
+									long long dx = (long long)(cx2 + fDirs[fi][0]) - (tx2 + fDirs[fj][0]);
+									long long dy = (long long)(cy2 + fDirs[fi][1]) - (ty2 + fDirs[fj][1]);
+									long long d2 = dx * dx + dy * dy;
+									if (d2 < best) best = d2;
+								}
+							}
+							int neededFeet = (int)std::max(1LL, (long long)std::ceil(std::sqrt((long double)best) * 2.5L - 0.1L));
+							if (neededFeet <= maxRadius) {
+								currentSplashTiles[x][y] = true;
+								hasActiveSplash = true;
+							}
+						}
+					}
+				} else if (spCard.type == CARD_CHAIN_LIGHTNING) {
+					glm::vec2 centerF((float)hx, (float)hy);
+					for (int dx = -1; dx <= 1; ++dx) {
+						for (int dy = -1; dy <= 1; ++dy) {
+							int nx = hx + dx, ny = hy + dy;
+							if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT) continue;
+							if (g_voidTiles[nx][ny] || board[nx][ny].hasWall) continue;
+							if (dx == 0 && dy == 0 && board[nx][ny].isTargetable) continue;
+							if ((dx == 0 && dy == 0) || getClearLosRay(centerF, glm::vec2((float)nx, (float)ny), CARD_FIREBALL).hasLos) {
+								currentSplashTiles[nx][ny] = true;
+								hasActiveSplash = true;
+							}
+						}
+					}
+				} else if (spCard.type == CARD_MAGIC_BLAST) {
+					glm::vec2 centerF((float)hx, (float)hy);
+					for (int dx = -1; dx <= 1; ++dx) {
+						for (int dy = -1; dy <= 1; ++dy) {
+							if (std::abs(dx) + std::abs(dy) > 1) continue;
+							int nx = hx + dx, ny = hy + dy;
+							if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT) continue;
+							if (g_voidTiles[nx][ny] || board[nx][ny].hasWall) continue;
+							if (dx == 0 && dy == 0 && board[nx][ny].isTargetable) continue;
+							if ((dx == 0 && dy == 0) || getClearLosRay(centerF, glm::vec2((float)nx, (float)ny), CARD_FIREBALL).hasLos) {
+								currentSplashTiles[nx][ny] = true;
+								hasActiveSplash = true;
+							}
+						}
+					}
+				} else if (spCard.targeting == TARGET_CLEAVE_ADJACENT || spCard.isCleave) {
+					if (std::abs(hx - px) + std::abs(hy - py) == 1) {
+						int dx = hx - px, dy = hy - py;
+						for (int s = -1; s <= 1; ++s) {
+							int cx = (dy != 0) ? (hx + s) : hx;
+							int cy = (dx != 0) ? (hy + s) : hy;
+							if (cx < 0 || cx >= BOARD_WIDTH || cy < 0 || cy >= BOARD_HEIGHT) continue;
+							if (g_voidTiles[cx][cy] || board[cx][cy].hasWall) continue;
+							if (cx != px && cy != py && isTileWall(cx, py) && isTileWall(px, cy)) continue;
+							if (cx == hx && cy == hy && board[cx][cy].isTargetable) continue;
+							currentSplashTiles[cx][cy] = true;
+							hasActiveSplash = true;
+						}
+					}
+				} else if (spCard.targeting == TARGET_LINEAR_PIERCE || spCard.isLinearPierce) {
+					int ddx = hx - px, ddy = hy - py;
+					if ((ddx == 0 && std::abs(ddy) >= 1 && std::abs(ddy) <= 2) || (ddy == 0 && std::abs(ddx) >= 1 && std::abs(ddx) <= 2)) {
+						int ux = (ddx > 0) ? 1 : ((ddx < 0) ? -1 : 0);
+						int uy = (ddy > 0) ? 1 : ((ddy < 0) ? -1 : 0);
+						int t1x = px + ux, t1y = py + uy;
+						int t2x = px + ux * 2, t2y = py + uy * 2;
+						if (t1x >= 0 && t1x < BOARD_WIDTH && t1y >= 0 && t1y < BOARD_HEIGHT && !g_voidTiles[t1x][t1y] && !isTileWall(t1x, t1y)) {
+							if (!(board[t1x][t1y].isTargetable && t1x == hx && t1y == hy)) {
+								currentSplashTiles[t1x][t1y] = true;
+								hasActiveSplash = true;
+							}
+							if (t2x >= 0 && t2x < BOARD_WIDTH && t2y >= 0 && t2y < BOARD_HEIGHT && !g_voidTiles[t2x][t2y] && !isTileWall(t2x, t2y)) {
+								if (!(board[t2x][t2y].isTargetable && t2x == hx && t2y == hy)) {
+									currentSplashTiles[t2x][t2y] = true;
+									hasActiveSplash = true;
+								}
+							}
+						}
+					}
+				} else if (spCard.type == CARD_FLAIL) {
+					for (int dx = -1; dx <= 1; ++dx) {
+						for (int dy = -1; dy <= 1; ++dy) {
+							if (dx == 0 && dy == 0) continue;
+							int nx = px + dx, ny = py + dy;
+							if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT) continue;
+							if (g_voidTiles[nx][ny] || board[nx][ny].hasWall) continue;
+							if (std::abs(dx) == 1 && std::abs(dy) == 1 && isTileWall(px + dx, py) && isTileWall(px, py + dy)) continue;
+							if (board[nx][ny].isTargetable) continue;
+							currentSplashTiles[nx][ny] = true;
+							hasActiveSplash = true;
+						}
+					}
+				} else if (spCard.type == CARD_FORTIFY) {
+					if (std::abs(hx - px) + std::abs(hy - py) == 1) {
+						auto hasWallOrUnit = [&](int wx, int wy) {
+							if (board[wx][wy].hasWall) return true;
+							for (const auto & pu : players) {
+								if (pu.health > 0 && pu.x == wx && pu.y == wy && pu.isWallUnit) return true;
+							}
+							return false;
+						};
+						if (hasWallOrUnit(hx, hy)) {
+							bool visited[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
+							std::queue<glm::ivec2> q;
+							std::vector<glm::ivec2> linkedWalls;
+							q.push({ hx, hy });
+							visited[hx][hy] = true;
+							const int wDirs[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } };
+							while (!q.empty()) {
+								glm::ivec2 cur = q.front();
+								q.pop();
+								linkedWalls.push_back(cur);
+								for (auto & d : wDirs) {
+									int nx = cur.x + d[0], ny = cur.y + d[1];
+									if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !visited[nx][ny] && hasWallOrUnit(nx, ny)) {
+										visited[nx][ny] = true;
+										q.push({ nx, ny });
+									}
+								}
+							}
+							const int oDirs[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+							for (const auto & w : linkedWalls) {
+								if (!(w.x == hx && w.y == hy) && !board[w.x][w.y].isTargetable) {
+									currentSplashTiles[w.x][w.y] = true;
+									hasActiveSplash = true;
+								}
+								for (auto & d : oDirs) {
+									int nx = w.x + d[0], ny = w.y + d[1];
+									if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT) continue;
+									if (g_voidTiles[nx][ny] || board[nx][ny].hasWall) continue;
+									if (nx == px && ny == py) continue;
+									if (board[nx][ny].isTargetable) continue;
+									currentSplashTiles[nx][ny] = true;
+									hasActiveSplash = true;
+								}
+							}
+						}
+					}
+				} else if (spCard.type == CARD_GIANT_MAGIC_HAND) {
+					if (std::abs(hx - px) + std::abs(hy - py) == 1) {
+						int dx = hx - px, dy = hy - py;
+						int pushX = hx + dx, pushY = hy + dy;
+						int pullX = px - dx, pullY = py - dy;
+						if (pushX >= 0 && pushX < BOARD_WIDTH && pushY >= 0 && pushY < BOARD_HEIGHT && !g_voidTiles[pushX][pushY] && !board[pushX][pushY].hasWall) {
+							currentSplashTiles[pushX][pushY] = true;
+							hasActiveSplash = true;
+						}
+						if (pullX >= 0 && pullX < BOARD_WIDTH && pullY >= 0 && pullY < BOARD_HEIGHT && !g_voidTiles[pullX][pullY] && !board[pullX][pullY].hasWall && !board[pullX][pullY].hasPlayer) {
+							currentSplashTiles[pullX][pullY] = true;
+							hasActiveSplash = true;
+						}
+					}
+				} else if (spCard.isAoe || spCard.hasRadius || spCard.aoeRadiusDiceNum > 0) {
+					int maxRadius = spCard.staticRadiusFeet > 0 ? spCard.staticRadiusFeet
+																: ((spCard.radiusDiceCount > 0 && spCard.radiusDieType > 0) ? (spCard.radiusDiceCount * spCard.radiusDieType)
+																															: (spCard.aoeRadiusDiceNum * spCard.aoeRadiusDiceSides));
+					if (maxRadius > 0) {
+						glm::vec2 centerF((float)hx, (float)hy);
+						for (int x = 0; x < BOARD_WIDTH; ++x) {
+							for (int y = 0; y < BOARD_HEIGHT; ++y) {
+								if (g_voidTiles[x][y] || board[x][y].hasWall) continue;
+								if (x == hx && y == hy && board[x][y].isTargetable) continue;
+								int needed = (x == hx && y == hy) ? 0 : getRequiredRollForDistance(centerF, glm::vec2((float)x, (float)y));
+								if (needed <= maxRadius && getClearLosRay(centerF, glm::vec2((float)x, (float)y), CARD_FIREBALL).hasLos) {
+									currentSplashTiles[x][y] = true;
+									hasActiveSplash = true;
+								}
+							}
+						}
 					}
 				}
 			}
 
-			ofColor previewBlue(80, 185, 255, 235);
-			float avgSurfaceY = 0.035f;
-			drawJoinedOutlines(previewTiles, previewBlue, avgSurfaceY);
-		}
+			if (hasActiveSplash) {
+				memcpy(s_splashTiles, currentSplashTiles, sizeof(s_splashTiles));
+				s_splashOwner = activeOwnerID;
+			}
+			float targetSplashAlpha = hasActiveSplash ? 1.0f : 0.0f;
+			s_splashAlpha = ofLerp(s_splashAlpha, targetSplashAlpha, std::clamp(6.0f * dtSpell, 0.0f, 1.0f));
+			if (s_splashAlpha <= 0.004f && !hasActiveSplash) {
+				s_splashAlpha = 0.0f;
+				memset(s_splashTiles, 0, sizeof(s_splashTiles));
+			}
 
-		// Build and draw yellow joined outlines for special effect previews (Chain Lightning AOE)
-		{
-			bool yellowPreviewTiles[BOARD_WIDTH][BOARD_HEIGHT];
-			for (int x = 0; x < BOARD_WIDTH; x++) {
-				for (int y = 0; y < BOARD_HEIGHT; y++) {
-					yellowPreviewTiles[x][y] = false;
+			// 1. In-Range, Non-Playable Preview Tiles -> White Runes that fade in, stay at 100%, and fade out
+			if (s_spellRuneSheetsLoaded && s_runeVisibilityAlpha > 0.005f) {
+				for (int x = 0; x < BOARD_WIDTH; ++x) {
+					for (int y = 0; y < BOARD_HEIGHT; ++y) {
+						if (g_voidTiles[x][y]) continue;
+						if (board[x][y].isTargetPreview && !board[x][y].isTargetable) {
+							float splashFade = s_splashTiles[x][y] ? (1.0f - s_splashAlpha) : 1.0f;
+							int curAlpha = (int)(255.0f * s_runeVisibilityAlpha * std::clamp(splashFade, 0.0f, 1.0f));
+							if (curAlpha > 1) {
+								float h = board[x][y].hasWall ? (TILE_SIZE * 0.5f + 0.055f) : 0.038f;
+								drawRuneGlyphOnTile(x, y, h, ofColor(245, 245, 255, curAlpha));
+							}
+						}
+					}
 				}
 			}
 
-			// Populate from visual-only active preview list
+			// 2. Playable Right Now Tiles -> Animated Spell Circle (Starts Appear -> Smoothly Loops Idle)
+			if (circleSet.loaded) {
+				const float circleSize = TILE_SIZE * 0.90f; // 10% smaller to fit squarely on the tile
+				float appearDur = (circleSet.appear.fps > 0.0f && circleSet.appear.numFrames > 0)
+					? ((float)circleSet.appear.numFrames / circleSet.appear.fps)
+					: 1.0f;
+
+				if (animElapsed >= appearDur) {
+					s_spellTargetHasTransitionedToIdle = true;
+				}
+
+				bool isAppearPhase = (animElapsed < appearDur) && !s_spellTargetHasTransitionedToIdle;
+				const SpellCircleSheet & activeSheet = isAppearPhase ? circleSet.appear : circleSet.idle;
+
+				int frame = 0;
+				if (isAppearPhase) {
+					frame = std::clamp((int)(animElapsed * activeSheet.fps), 0, activeSheet.numFrames - 1);
+				} else {
+					float idleElapsed = s_spellTargetHasTransitionedToIdle ? (nowSpellTime - (s_spellTargetStateStartTime + appearDur)) : (animElapsed - appearDur);
+					if (idleElapsed < 0.0f) idleElapsed = animElapsed;
+					frame = ((int)(idleElapsed * activeSheet.fps)) % std::max(1, activeSheet.numFrames);
+				}
+
+				// Strict square frame extraction: frame width matches frame height (512 or 816)
+				float srcFrameW = activeSheet.frameW;
+				float srcFrameH = activeSheet.frameH;
+				float srcX = (float)frame * srcFrameW;
+
+				for (int x = 0; x < BOARD_WIDTH; ++x) {
+					for (int y = 0; y < BOARD_HEIGHT; ++y) {
+						if (g_voidTiles[x][y]) continue;
+						if (board[x][y].isTargetable) {
+							glm::vec3 wp = gridToWorld(x, y);
+							float h = board[x][y].hasWall ? (TILE_SIZE * 0.5f + 0.065f) : 0.042f;
+
+							bool isHoveredTarget = (x == mTileX && y == mTileY);
+							float scaleBump = isHoveredTarget ? 1.04f : 1.0f;
+
+							ofPushMatrix();
+							ofTranslate(wp.x, h, wp.z);
+							ofRotateXDeg(90.0f);
+							ofScale(scaleBump, scaleBump, 1.0f);
+
+							ofSetColor(255, 255, 255, isHoveredTarget ? 255 : 225);
+							activeSheet.img.drawSubsection(-circleSize * 0.5f, -circleSize * 0.5f, circleSize, circleSize,
+								srcX, 0.0f, srcFrameW, srcFrameH);
+							ofPopMatrix();
+						}
+					}
+				}
+			} else {
+				bool targetableTiles[BOARD_WIDTH][BOARD_HEIGHT];
+				for (int x = 0; x < BOARD_WIDTH; x++) {
+					for (int y = 0; y < BOARD_HEIGHT; y++) {
+						targetableTiles[x][y] = board[x][y].isTargetable;
+					}
+				}
+				ofColor fallbackColor = getPlayerThemeColor(activeOwnerID);
+				drawJoinedOutlines(targetableTiles, fallbackColor, 0.04f);
+			}
+
+			// Yellow outline preview for Chain Lightning AoE
+			bool yellowPreviewTiles[BOARD_WIDTH][BOARD_HEIGHT] = {};
 			for (const auto & t : activeYellowPreviewTiles) {
 				if (t.x >= 0 && t.x < BOARD_WIDTH && t.y >= 0 && t.y < BOARD_HEIGHT) {
 					yellowPreviewTiles[t.x][t.y] = true;
 				}
 			}
+			ofColor yellowColor(255, 215, 0, 220);
+			drawJoinedOutlines(yellowPreviewTiles, yellowColor, 0.035f);
 
-			ofColor yellowColor(255, 215, 0, 220); // Yellow for Chain Lightning AOE
-			float avgSurfaceY = 0.035f;
-			drawJoinedOutlines(yellowPreviewTiles, yellowColor, avgSurfaceY);
+			glDepthMask(GL_TRUE);
+			safePopStyle();
 		}
 
-		// Build and draw green fills + joined outlines for clickable targetable tiles
-		{
-			bool targetableTiles[BOARD_WIDTH][BOARD_HEIGHT];
-			for (int x = 0; x < BOARD_WIDTH; x++) {
-				for (int y = 0; y < BOARD_HEIGHT; y++) {
-					targetableTiles[x][y] = board[x][y].isTargetable;
-					if (targetableTiles[x][y]) {
-						glm::vec3 wp = gridToWorld(x, y);
-						float h = board[x][y].hasWall ? (TILE_SIZE * 0.5f + 0.06f) : 0.032f;
-						ofSetColor(35, 235, 95, 95);
-						ofPushMatrix();
-						ofTranslate(wp.x, h, wp.z);
-						ofRotateXDeg(90);
-						ofDrawRectangle(-TILE_SIZE * 0.5f, -TILE_SIZE * 0.5f, TILE_SIZE, TILE_SIZE);
-						ofPopMatrix();
-					}
-				}
-			}
-
-			ofColor greenColor(55, 255, 100, 245);
-			float avgSurfaceY = 0.04f;
-			drawJoinedOutlines(targetableTiles, greenColor, avgSurfaceY);
-		}
-
-		// Draw combined pierce outlines using the joined-outline mesh so
-		// adjacent tiles render as a single continuous outline (respecting
-		// the same join logic as other outline passes).
 		if (!activeCombinedPierceTargets.empty()) {
 			bool combinedTiles[BOARD_WIDTH][BOARD_HEIGHT];
 			memset(combinedTiles, 0, sizeof(combinedTiles));
@@ -24241,8 +25054,7 @@ void ofApp::drawGame() {
 		}
 
 		// (Outlines drawn earlier before per-tile loop)
-
-		// 5. Tactical Dungeon Trail: Clean connected path with directional step chevrons
+		// 5. Tactical Dungeon Trail: Clean connected AP-green path with directional step chevrons
 		bool showAutoMovePath = isMyTurn() && isCurrentPlayerLocal()
 			&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1 && hoveredCardIndex == -1 && !isPlayerAnimating;
 		if ((playerAction == PIECE_SELECTED || showAutoMovePath) && hoverPath.size() > 1) {
@@ -24250,7 +25062,7 @@ void ofApp::drawGame() {
 			ofEnableDepthTest();
 			ofPushStyle();
 
-			ofColor trailCol(120, 220, 160, 200);
+			ofColor trailCol(50, 230, 100, 215);
 
 			// A. Draw connecting center line between steps
 			ofSetLineWidth(3.0f);
@@ -24263,7 +25075,7 @@ void ofApp::drawGame() {
 				ofDrawLine(p1.x, y1, p1.z, p2.x, y2, p2.z);
 			}
 
-			// B. Draw small directional chevrons along path tiles
+			// B. Draw directional chevrons along path tiles
 			for (size_t i = 1; i < hoverPath.size(); ++i) {
 				glm::ivec2 prev((int)hoverPath[i - 1].x, (int)hoverPath[i - 1].y);
 				glm::ivec2 curr((int)hoverPath[i].x, (int)hoverPath[i].y);
@@ -24286,40 +25098,12 @@ void ofApp::drawGame() {
 				// Directional step chevron
 				float s = TILE_SIZE * 0.16f;
 				ofSetLineWidth(2.5f);
-				ofSetColor(180, 255, 210, 240);
+				ofSetColor(90, 255, 140, 245);
 				ofDrawLine(-s * 0.7f, s * 0.5f, 0.0f, -s * 0.5f);
 				ofDrawLine(s * 0.7f, s * 0.5f, 0.0f, -s * 0.5f);
 
 				ofPopMatrix();
 			}
-
-			// C. Destination tile corner brackets
-			glm::ivec2 dest((int)hoverPath.back().x, (int)hoverPath.back().y);
-			glm::vec3 destPos = gridToWorld(dest.x, dest.y);
-			float destY = board[dest.x][dest.y].hasWall ? (TILE_SIZE * 0.5f + 0.08f) : 0.08f;
-
-			ofPushMatrix();
-			ofTranslate(destPos.x, destY, destPos.z);
-			ofRotateXDeg(90);
-			float half = TILE_SIZE * 0.44f;
-			float bLen = TILE_SIZE * 0.15f;
-			ofSetLineWidth(3.0f);
-			ofSetColor(240, 255, 220, 240);
-
-			// Top-left
-			ofDrawLine(-half, -half, -half + bLen, -half);
-			ofDrawLine(-half, -half, -half, -half + bLen);
-			// Top-right
-			ofDrawLine(half, -half, half - bLen, -half);
-			ofDrawLine(half, -half, half, -half + bLen);
-			// Bottom-left
-			ofDrawLine(-half, half, -half + bLen, half);
-			ofDrawLine(-half, half, -half, half - bLen);
-			// Bottom-right
-			ofDrawLine(half, half, half - bLen, half);
-			ofDrawLine(half, half, half, half - bLen);
-
-			ofPopMatrix();
 
 			ofPopStyle();
 			glDepthMask(GL_TRUE);
@@ -24426,15 +25210,7 @@ void ofApp::drawGame() {
 				}
 
 				if (impactVisible) {
-					// Draw impact tile outline
-					ofPushMatrix();
 					glm::vec3 tileCenter = gridToWorld(tr.impactTile.x, tr.impactTile.y);
-					ofTranslate(tileCenter.x, 0.08f + 0.02f, tileCenter.z);
-					ofRotateXDeg(90);
-					ofSetColor(255, 220, 0, col.a);
-					drawThickRect(TILE_SIZE, TILE_SIZE * 0.08f);
-					ofPopMatrix();
-
 					// Impact glow on tile
 					float pulse = 1.0f + 0.25f * sin((now - tr.startTime) * 16.0f);
 					ofPushMatrix();
@@ -24444,20 +25220,73 @@ void ofApp::drawGame() {
 					ofDrawCircle(0, 0, (TILE_SIZE * 0.18f) * pulse);
 					ofPopMatrix();
 				}
+			}
 
-				// Draw adjacent tile outlines (only on visible tiles)
-				for (const auto & adjTile : tr.adjacentTiles) {
-					if (g_modifierFogOfWar && tracerLocalTeam != 255) {
-						if (adjTile.x < 0 || adjTile.x >= BOARD_WIDTH || adjTile.y < 0 || adjTile.y >= BOARD_HEIGHT || !g_visibleTiles[adjTile.x][adjTile.y]) continue;
+			// Team-colored corner brackets on tiles hit by spells (fade in -> hold -> fade out)
+			if (!s_spellHitCorners.empty()) {
+				int cornerLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+				float nowCorner = ofGetElapsedTimef();
+				const float half = TILE_SIZE * 0.43f;
+				const float bLen = TILE_SIZE * 0.17f;
+				const float bThick = TILE_SIZE * 0.055f;
+
+				ofPushStyle();
+				ofFill();
+				ofDisableLighting();
+				ofEnableDepthTest();
+				glDepthMask(GL_FALSE);
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+
+				for (auto it = s_spellHitCorners.begin(); it != s_spellHitCorners.end();) {
+					float elapsed = nowCorner - it->startTime;
+					float totalDur = it->holdDuration + it->fadeOutDur;
+					if (elapsed >= totalDur) {
+						it = s_spellHitCorners.erase(it);
+						continue;
 					}
-					ofPushMatrix();
-					glm::vec3 adjTileCenter = gridToWorld(adjTile.x, adjTile.y);
-					ofTranslate(adjTileCenter.x, 0.08f + 0.02f, adjTileCenter.z);
-					ofRotateXDeg(90);
-					ofSetColor(255, 220, 0, (unsigned char)(col.a * 0.6f));
-					drawThickRect(TILE_SIZE, TILE_SIZE * 0.06f);
-					ofPopMatrix();
+					if (it->x >= 0 && it->x < BOARD_WIDTH && it->y >= 0 && it->y < BOARD_HEIGHT && !g_voidTiles[it->x][it->y]) {
+						bool visible = !(g_modifierFogOfWar && cornerLocalTeam != 255 && !g_visibleTiles[it->x][it->y]);
+						if (visible) {
+							float alphaNorm = 1.0f;
+							if (elapsed < it->fadeInDur) {
+								alphaNorm = elapsed / std::max(0.001f, it->fadeInDur);
+							} else if (elapsed > it->holdDuration) {
+								alphaNorm = 1.0f - ((elapsed - it->holdDuration) / std::max(0.001f, it->fadeOutDur));
+							}
+							alphaNorm = std::clamp(alphaNorm, 0.0f, 1.0f);
+
+							ofColor teamCol = getPlayerThemeColor(it->ownerID);
+							teamCol.a = (unsigned char)(245.0f * alphaNorm);
+							ofSetColor(teamCol);
+
+							glm::vec3 worldPos = gridToWorld(it->x, it->y);
+							float h = board[it->x][it->y].hasWall ? (TILE_SIZE * 0.5f + 0.08f) : 0.06f;
+
+							ofPushMatrix();
+							ofTranslate(worldPos.x, h, worldPos.z);
+							ofRotateXDeg(90);
+
+							// Top-left
+							ofDrawRectangle(-half, -half, bLen, bThick);
+							ofDrawRectangle(-half, -half, bThick, bLen);
+							// Top-right
+							ofDrawRectangle(half - bLen, -half, bLen, bThick);
+							ofDrawRectangle(half - bThick, -half, bThick, bLen);
+							// Bottom-left
+							ofDrawRectangle(-half, half - bThick, bLen, bThick);
+							ofDrawRectangle(-half, half - bLen, bThick, bLen);
+							// Bottom-right
+							ofDrawRectangle(half - bLen, half - bThick, bLen, bThick);
+							ofDrawRectangle(half - bThick, half - bLen, bThick, bLen);
+
+							ofPopMatrix();
+						}
+					}
+					++it;
 				}
+
+				glDepthMask(GL_TRUE);
+				safePopStyle();
 			}
 
 			// --- DRAW 3D TUMBLING STONE CHUNKS ---
@@ -25287,7 +26116,7 @@ void ofApp::drawGame() {
 		float tabH = 34.0f * scale;
 		float tabGap = 6.0f * scale;
 		float barPixelScaleTabs = std::max(2.0f, std::round(scale * 2.0f));
-		float p1OrbSizeTabs = 46.0f * barPixelScaleTabs;
+		float p1OrbSizeTabs = 56.0f * barPixelScaleTabs;
 
 		float midY = (p1_discardRect.getBottom() + p1_deckRect.y) * 0.5f;
 		float totalH = (float)opponentIDs.size() * tabH + (float)(opponentIDs.size() - 1) * tabGap;
@@ -26547,12 +27376,12 @@ void ofApp::drawGame() {
 			activeOwnerID_cur = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
 		}
 		int localViewID = (myLocalPlayerID == 255) ? 0 : myLocalPlayerID;
-		bool hideAllAP = (currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL || activeOwnerID_cur < 0);
+		bool hideAllAP = ((currentState == STATE_DRAFTING && !isInGameDraft) || currentState == STATE_INITIATIVE_ROLL || activeOwnerID_cur < 0);
 		bool skipDrawP0AP = hideAllAP || (activeOwnerID_cur != localViewID);
 		bool skipDrawP1AP = hideAllAP || (activeOwnerID_cur == localViewID);
 
 		float dtFrame = ofGetLastFrameTime();
-		if (dtFrame > 0.1f) dtFrame = 0.016f;
+		if (dtFrame > 0.1f || dtFrame <= 0.0f) dtFrame = 0.016f;
 		float alphaFadeSpeed = 8.0f;
 		g_p0_apBoxAlpha = skipDrawP0AP ? std::max(0.0f, g_p0_apBoxAlpha - alphaFadeSpeed * dtFrame) : std::min(1.0f, g_p0_apBoxAlpha + alphaFadeSpeed * dtFrame);
 		g_p1_apBoxAlpha = skipDrawP1AP ? std::max(0.0f, g_p1_apBoxAlpha - alphaFadeSpeed * dtFrame) : std::min(1.0f, g_p1_apBoxAlpha + alphaFadeSpeed * dtFrame);
@@ -26573,7 +27402,7 @@ void ofApp::drawGame() {
 			}
 		}
 
-		float orbSize = 46.0f * barPixelScale;
+		float orbSize = 56.0f * barPixelScale;
 
 		float p0_gapMidY = (p0_discardRect.getBottom() + p0_deckRect.y) * 0.5f;
 		float p0_orbX = p0_deckRect.getRight() + (16.0f * scale);
@@ -26587,8 +27416,47 @@ void ofApp::drawGame() {
 		s_p1ApOrbRect.set(p1_orbX, p1_orbY, orbSize, orbSize);
 		s_hudHandRightLimit = std::min(p1BarLayout.barLeftX, s_p1ApOrbRect.x);
 
-		auto drawApOrb = [&](const ofRectangle & orbRect, int apValue, float textAlpha, const std::string & apLabel, const std::string & previewDiff, const ofColor & previewCol) {
-			int frameIdx = (apValue <= 0) ? 0 : ((apValue >= 10) ? 16 : std::clamp((int)std::round((float)apValue * 16.0f / 10.0f), 1, 15));
+		int p0OrbAp = (!skipDrawP0AP) ? displayedAP : 0;
+		bool hideOpponentAP = false;
+		if (g_modifierFogOfWar && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+			int owner = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
+			int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+			if (localTeam != 255 && owner != localTeam) {
+				if (!g_visibleTiles[players[currentPlayerIndex].x][players[currentPlayerIndex].y]) {
+					hideOpponentAP = true;
+				}
+			}
+		}
+		int p1OrbAp = (!skipDrawP1AP && !hideOpponentAP) ? displayedAP : 0;
+
+		if (!g_isSecondPass) {
+			if (globalTurnCounter != s_lastVisualApTurn || currentPlayerIndex != s_lastVisualApActor || turnStartDeferredAtFrame != s_lastVisualApDeferredFrame) {
+				s_lastVisualApTurn = globalTurnCounter;
+				s_lastVisualApActor = currentPlayerIndex;
+				s_lastVisualApDeferredFrame = turnStartDeferredAtFrame;
+				if (!skipDrawP0AP) s_p0VisualApFill = 0.0f;
+				if (!skipDrawP1AP) s_p1VisualApFill = 0.0f;
+			}
+
+			auto stepOrbFill = [&](float & curFill, int targetAp) {
+				float tgt = (float)std::max(0, targetAp);
+				float diff = tgt - curFill;
+				if (std::abs(diff) <= 0.01f) {
+					curFill = tgt;
+				} else if (diff > 0.0f) {
+					float rate = std::max(8.0f, tgt * 2.2f) * dtFrame;
+					curFill = std::min(tgt, curFill + rate);
+				} else {
+					float rate = std::max(12.0f, std::abs(diff) * 6.0f) * dtFrame;
+					curFill = std::max(tgt, curFill - rate);
+				}
+			};
+			stepOrbFill(s_p0VisualApFill, p0OrbAp);
+			stepOrbFill(s_p1VisualApFill, p1OrbAp);
+		}
+
+		auto drawApOrb = [&](const ofRectangle & orbRect, float visualApFill, float textAlpha, const std::string & apLabel, const std::string & previewDiff, const ofColor & previewCol) {
+			int frameIdx = (visualApFill <= 0.01f) ? 0 : ((visualApFill >= 10.0f) ? 16 : std::clamp((int)std::round(visualApFill * 16.0f / 10.0f), 1, 16));
 
 			if (s_apOrbTilesetImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
 				TEXT_PASS_BEGIN()
@@ -26604,7 +27472,7 @@ void ofApp::drawGame() {
 
 			if (textAlpha > 0.01f && !apLabel.empty()) {
 				ofRectangle b = uiFont.getStringBoundingBox(apLabel, 0, 0);
-				float ts = (b.width > 0.0f) ? std::min(1.35f * scale, (orbRect.width * 0.80f) / b.width) : scale;
+				float ts = (b.width > 0.0f) ? std::min(1.45f * scale, (orbRect.width * 0.80f) / b.width) : scale;
 				ofColor fillC(255, 255, 255, (int)(255 * textAlpha));
 				ofColor outC(0, 0, 0, (int)(255 * textAlpha));
 				drawPixelTextCentered(uiFont, apLabel, orbRect.getCenter().x, orbRect.getCenter().y, ts, fillC, 2, outC);
@@ -26620,7 +27488,7 @@ void ofApp::drawGame() {
 			if (orbRect.inside(ofGetMouseX(), ofGetMouseY())) {
 				isShowingTooltip = true;
 				tooltipPos = glm::vec2(ofGetMouseX(), ofGetMouseY());
-				tooltipText = (textAlpha > 0.01f && !apLabel.empty()) ? apLabel : "0 AP";
+				tooltipText = !apLabel.empty() ? apLabel : "0 AP";
 			}
 		};
 
@@ -26638,25 +27506,16 @@ void ofApp::drawGame() {
 					diffColor = ofColor(50, 220, 100);
 				}
 			}
-			int p0OrbAp = (!skipDrawP0AP) ? displayedAP : 0;
-			drawApOrb(s_p0ApOrbRect, p0OrbAp, g_p0_apBoxAlpha, g_p0_apText_cache, diffText, diffColor);
+			std::string p0Label = skipDrawP0AP ? "0 AP" : (ofToString((int)std::round(s_p0VisualApFill)) + " AP");
+			float p0Alpha = skipDrawP0AP ? 0.85f : std::max(0.85f, g_p0_apBoxAlpha);
+			drawApOrb(s_p0ApOrbRect, s_p0VisualApFill, p0Alpha, p0Label, diffText, diffColor);
 		}
 
 		// --- Draw P1 AP Orb (Left of Opponent Health Bar) ---
 		{
-			bool hideOpponentAP = false;
-			if (g_modifierFogOfWar && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-				int owner = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
-				int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
-				if (localTeam != 255 && owner != localTeam) {
-					if (!g_visibleTiles[players[currentPlayerIndex].x][players[currentPlayerIndex].y]) {
-						hideOpponentAP = true;
-					}
-				}
-			}
-			std::string apTextToRender = hideOpponentAP ? "? AP" : g_p1_apText_cache;
-			int p1OrbAp = (!skipDrawP1AP && !hideOpponentAP) ? displayedAP : 0;
-			drawApOrb(s_p1ApOrbRect, p1OrbAp, g_p1_apBoxAlpha, apTextToRender, "", ofColor::white);
+			std::string apTextToRender = hideOpponentAP ? "? AP" : (skipDrawP1AP ? "0 AP" : (ofToString((int)std::round(s_p1VisualApFill)) + " AP"));
+			float p1Alpha = (skipDrawP1AP && !hideOpponentAP) ? 0.85f : std::max(0.85f, g_p1_apBoxAlpha);
+			drawApOrb(s_p1ApOrbRect, s_p1VisualApFill, p1Alpha, apTextToRender, "", ofColor::white);
 		}
 
 		// --- DRAW P0 & P1 STATUSES DYNAMICALLY ABOVE THEIR BARS ---
@@ -27520,13 +28379,163 @@ void ofApp::drawGame() {
 		g_isBurningCard = false;
 	}
 
-	// --- Draw Card Played Display (UI-based popup after card is played) ---
-	for (const auto & disp : activeCardDisplays) {
-		ofSetColor(255, disp.currentAlpha);
-		float globalScale = getUIScaleFromHeight(ofGetHeight());
-		float w = kCardPixelWidth * kHandCardVisualScale * getHandCardVisualBoost(ofGetHeight()) * globalScale * disp.currentScale;
-		float h = kCardPixelHeight * kHandCardVisualScale * getHandCardVisualBoost(ofGetHeight()) * globalScale * disp.currentScale;
-		drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, disp.card, disp.currentPos.x - w / 2, disp.currentPos.y - h / 2, w, h, nullptr);
+	// --- Draw Card Played Display & Secondary Effect Cards (Top-Left or Top-Right, furthest from caster) ---
+	{
+		bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+		int mx = ofGetMouseX();
+		int my = ofGetMouseY();
+
+		const Card * hoveredShowcaseCard = nullptr;
+		ofRectangle hoveredShowcaseRect;
+		bool hoveredPlaceOnLeft = false;
+
+		if (!activeCardDisplays.empty()) {
+			PlayedCardDisplaySlotLayout slotLayout = computePlayedCardDisplayLayout(s_activeDisplayContext.side, turnTimerEnabled, timerVis);
+			Player * casterPtr = nullptr;
+			if (s_activeDisplayContext.casterPlayerID != -1) {
+				int cIdx = findPlayerIndexByID(s_activeDisplayContext.casterPlayerID);
+				if (cIdx >= 0 && cIdx < (int)players.size()) casterPtr = &players[cIdx];
+			}
+
+			for (const auto & disp : activeCardDisplays) {
+				float w = slotLayout.mainRect.width * disp.currentScale;
+				float h = slotLayout.mainRect.height * disp.currentScale;
+				glm::vec2 c = slotLayout.mainRect.getCenter();
+				float drawX = c.x - w * 0.5f;
+				float drawY = c.y - h * 0.5f;
+
+				if (!g_isSecondPass) {
+					ofPushStyle();
+					ofSetColor(0, 0, 0, (int)(95.0f * (disp.currentAlpha / 255.0f)));
+					ofDrawRectRounded(drawX + 5.0f, drawY + 8.0f, w, h, 10.0f);
+					safePopStyle();
+				}
+
+				ofSetColor(255, (int)disp.currentAlpha);
+				drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, disp.card, drawX, drawY, w, h, casterPtr);
+
+				if (!g_isSecondPass && disp.currentScale > 0.8f && ofRectangle(drawX, drawY, w, h).inside(mx, my)) {
+					hoveredShowcaseCard = &disp.card;
+					hoveredShowcaseRect.set(drawX, drawY, w, h);
+					hoveredPlaceOnLeft = (s_activeDisplayContext.side == 1);
+				}
+			}
+		}
+
+		float nowSec = ofGetElapsedTimef();
+		for (const auto & anim : s_secondaryCardVisuals) {
+			float elapsed = nowSec - anim.startTime;
+			if (elapsed < 0.0f) continue;
+
+			PlayedCardDisplaySlotLayout slotLayout = computePlayedCardDisplayLayout(anim.side, turnTimerEnabled, timerVis);
+			ofRectangle slotRect = computeSecondarySlotRect(slotLayout, anim.slotIndex, anim.totalInGroup);
+			glm::vec2 slotCenter = slotRect.getCenter();
+
+			glm::vec2 drawCenter = slotCenter;
+			float drawW = slotRect.width;
+			float drawH = slotRect.height;
+			float alpha = 255.0f;
+			bool burning = false;
+			float burnProg = 0.0f;
+
+			if (elapsed < anim.flyInDuration) {
+				glm::vec2 flyFrom = anim.startScreenPos;
+				float startW = slotRect.width * 0.45f;
+				float startH = slotRect.height * 0.45f;
+
+				if ((anim.kind == SEC_CARD_DESTROY || anim.kind == SEC_CARD_STEAL) && anim.sourceUnitID != -1) {
+					int srcIdx = findPlayerIndexByID(anim.sourceUnitID);
+					if (srcIdx >= 0) {
+						ofRectangle srcRect = getUnitDeckScreenRect(srcIdx);
+						flyFrom = srcRect.getCenter();
+						startW = srcRect.width;
+						startH = srcRect.height;
+					} else if (flyFrom.x >= 0.0f) {
+						startW = kCardPixelWidth * 0.45f * slotLayout.scale;
+						startH = kCardPixelHeight * 0.45f * slotLayout.scale;
+					}
+				}
+				if (flyFrom.x < 0.0f) flyFrom = slotLayout.mainRect.getCenter();
+
+				float t = std::clamp(elapsed / std::max(0.01f, anim.flyInDuration), 0.0f, 1.0f);
+				float ease = 1.0f - powf(1.0f - t, 3.0f);
+				drawCenter = glm::mix(flyFrom, slotCenter, ease);
+				drawW = ofLerp(startW, slotRect.width, ease);
+				drawH = ofLerp(startH, slotRect.height, ease);
+			} else if (elapsed < anim.flyInDuration + anim.holdDuration) {
+				drawCenter = slotCenter;
+				drawW = slotRect.width;
+				drawH = slotRect.height;
+			} else {
+				float exitElapsed = elapsed - (anim.flyInDuration + anim.holdDuration);
+				float t = std::clamp(exitElapsed / std::max(0.01f, anim.flyOutOrBurnDuration), 0.0f, 1.0f);
+				if (anim.kind == SEC_CARD_DESTROY) {
+					drawCenter = slotCenter;
+					drawW = slotRect.width;
+					drawH = slotRect.height;
+					burning = true;
+					burnProg = t;
+					if (anim.hideFace) {
+						alpha = 255.0f * (1.0f - t * t);
+					}
+				} else {
+					ofRectangle destRect;
+					int destIdx = (anim.destUnitID != -1) ? findPlayerIndexByID(anim.destUnitID) : -1;
+					if (destIdx >= 0) {
+						destRect = getUnitDeckScreenRect(destIdx);
+					} else if (anim.fallbackEndScreenPos.x >= 0.0f) {
+						float fw = kCardPixelWidth * 0.45f * slotLayout.scale;
+						float fh = kCardPixelHeight * 0.45f * slotLayout.scale;
+						destRect.set(anim.fallbackEndScreenPos.x - fw * 0.5f, anim.fallbackEndScreenPos.y - fh * 0.5f, fw, fh);
+					} else {
+						destRect = slotRect;
+					}
+					float ease = t * t * (3.0f - 2.0f * t);
+					drawCenter = glm::mix(slotCenter, glm::vec2(destRect.getCenter()), ease);
+					drawW = ofLerp(slotRect.width, destRect.width, ease);
+					drawH = ofLerp(slotRect.height, destRect.height, ease);
+					if (t > 0.78f) {
+						alpha = ofLerp(255.0f, 0.0f, (t - 0.78f) / 0.22f);
+					}
+				}
+			}
+
+			float drawX = drawCenter.x - drawW * 0.5f;
+			float drawY = drawCenter.y - drawH * 0.5f;
+
+			if (!g_isSecondPass && elapsed >= anim.flyInDuration && (!burning || burnProg < 0.20f)) {
+				ofColor glowCol = (anim.kind == SEC_CARD_DESTROY)
+					? ofColor(255, 95, 45, 200)
+					: (anim.kind == SEC_CARD_STEAL ? ofColor(90, 220, 255, 210) : ofColor(115, 235, 130, 195));
+				if (anim.hideFace)
+					drawCardBackGlowAura(drawX, drawY, drawW, drawH, glowCol);
+				else
+					drawCardGlowAura(drawX, drawY, drawW, drawH, glowCol);
+			}
+
+			if (anim.hideFace) {
+				ofSetColor(255, (int)alpha);
+				drawCardBackSafe(cardBackImage, drawX, drawY, drawW, drawH);
+			} else {
+				g_isBurningCard = burning;
+				g_burnProgress = burnProg;
+				ofSetColor(255, (int)alpha);
+				drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, anim.card, drawX, drawY, drawW, drawH, nullptr);
+				g_isBurningCard = false;
+				g_burnProgress = 0.0f;
+
+				if (!g_isSecondPass && !burning && elapsed >= anim.flyInDuration && ofRectangle(drawX, drawY, drawW, drawH).inside(mx, my)) {
+					hoveredShowcaseCard = &anim.card;
+					hoveredShowcaseRect.set(drawX, drawY, drawW, drawH);
+					hoveredPlaceOnLeft = (anim.side == 1);
+				}
+			}
+		}
+
+		if (hoveredShowcaseCard && !isShowingPileView && cardInteractionState == CARD_INTERACTION_STATE_IDLE) {
+			drawCardSideNoteTooltip(cardEffectFont, *hoveredShowcaseCard,
+				hoveredShowcaseRect.x, hoveredShowcaseRect.y, hoveredShowcaseRect.width, hoveredShowcaseRect.height, hoveredPlaceOnLeft);
+		}
 	}
 
 	// --- Draw Tooltip (drawn last to be on top of everything) ---
@@ -28707,15 +29716,15 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 	// Dismiss card animations early if clicked
 	if (button == OF_MOUSE_BUTTON_LEFT && !activeCardDisplays.empty()) {
-		float scale = getUIScaleFromHeight(ofGetHeight());
-		float animCardBaseWidth = kCardPixelWidth * kHandCardVisualScale * getHandCardVisualBoost(ofGetHeight()) * scale;
-		float animCardBaseHeight = kCardPixelHeight * kHandCardVisualScale * getHandCardVisualBoost(ofGetHeight()) * scale;
+		bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+		PlayedCardDisplaySlotLayout slotLayout = computePlayedCardDisplayLayout(s_activeDisplayContext.side, turnTimerEnabled, timerVis);
 
 		bool dismissed = false;
 		for (auto it = activeCardDisplays.begin(); it != activeCardDisplays.end(); ++it) {
-			float w = animCardBaseWidth * it->currentScale;
-			float h = animCardBaseHeight * it->currentScale;
-			ofRectangle rect(it->currentPos.x - w / 2, it->currentPos.y - h / 2, w, h);
+			float w = slotLayout.mainRect.width * it->currentScale;
+			float h = slotLayout.mainRect.height * it->currentScale;
+			glm::vec2 c = slotLayout.mainRect.getCenter();
+			ofRectangle rect(c.x - w * 0.5f, c.y - h * 0.5f, w, h);
 			if (rect.inside(x, y)) {
 				activeCardDisplays.erase(it);
 				dismissed = true;
@@ -28765,6 +29774,8 @@ void ofApp::mousePressed(int x, int y, int button) {
 				activeDiceRolls.clear();
 				activeFloatingTexts.clear();
 				activeCardDisplays.clear();
+				s_secondaryCardVisuals.clear();
+				s_activeDisplayContext = ActiveDisplayContext();
 				activeStolenCardAnimations.clear();
 				activePlayedCardAnimations.clear();
 				activeRemovedCardAnimations.clear();
@@ -34866,6 +35877,12 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 		}
 	}
 
+	if (interactingCardType == CARD_TRAIN || interactingCardType == CARD_BURST_OF_LIGHT
+		|| interactingCardType == CARD_WISDOM_BOON || interactingCardType == CARD_DOUBLE_HANDED
+		|| interactingCardType == CARD_DISPEL) {
+		++s_cardPlaySerial;
+	}
+
 	// Card-type dispatcher: execute based on card type + menu choice
 	switch (interactingCardType) {
 
@@ -37770,19 +38787,26 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 							Card destroyed = target.deck[idx];
 							target.deck.erase(target.deck.begin() + idx);
 
-							RemovedCardAnimation rem;
-							rem.card = destroyed;
 							if (amnesiaIsDraftStyle && !chosenUISlots.empty()) {
+								RemovedCardAnimation rem;
+								rem.card = destroyed;
 								int slotIdx = *chosenUISlots.begin();
 								rem.startPos = glm::vec2(startX + (float)slotIdx * (cardW + spacing) + cardW * 0.5f, startY + cardH * 0.5f);
 								rem.burnDelay = 0.7f;
-							} else {
-								rem.startPos = glm::vec2(ofGetWidth() / 2.0f + (removed * 50.0f - 75.0f), ofGetHeight() / 2.0f);
+								rem.startTime = baseTime + (removed * 0.2f);
+								rem.currentScale = 1.8f;
+								rem.currentAlpha = 255.0f;
+								activeRemovedCardAnimations.push_back(rem);
+							} else if (!headless) {
+								int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+								int tgtOwner = target.isMinion ? target.ownerID : target.playerID;
+								bool hideAmnesia = g_modifierFogOfWar && localTeam != 255 && tgtOwner != localTeam;
+								bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+								int dispSide = choosePlayedCardDisplaySide(currentPlayerIndex, players, getActiveCamera(), myLocalPlayerID, turnTimerEnabled, timerVis, TILE_SIZE);
+								ofRectangle dRect = getUnitDeckScreenRect(targetIndex);
+								spawnSecondaryCardVisual(destroyed, SEC_CARD_DESTROY, currentPlayerIndex, target.playerID, -1,
+									hideAmnesia, 0.0f, dispSide, dRect.getCenter(), glm::vec2(-1.0f, -1.0f), 0.45f, activeCardDisplays);
 							}
-							rem.startTime = baseTime + (removed * 0.2f);
-							rem.currentScale = 1.8f;
-							rem.currentAlpha = 255.0f;
-							activeRemovedCardAnimations.push_back(rem);
 
 							removed++;
 						}
@@ -38605,8 +39629,21 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 				addedNames.push_back(draftedCard.name);
 				if (draftedCard.shuffleOnDraft && draftedCard.shuffleCardCount > 0 && !draftedCard.shuffleCardName.empty()) {
 					if (const Card * extraCard = findCardByName(draftedCard.shuffleCardName)) {
+						++s_cardPlaySerial;
+						int draftOwner = p.isMinion ? p.ownerID : p.playerID;
+						int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+						bool hideExtra = g_modifierFogOfWar && localTeam != 255 && draftOwner != localTeam;
+						bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+						int dispSide = choosePlayedCardDisplaySide(cmdDraftPlayerIdx, players, getActiveCamera(), myLocalPlayerID, turnTimerEnabled, timerVis, TILE_SIZE);
+						ofRectangle dRect = getUnitDeckScreenRect(cmdDraftPlayerIdx);
+						glm::vec2 start2D(ofGetWidth() * 0.5f, ofGetHeight() * 0.5f);
+
 						for (int sc = 0; sc < draftedCard.shuffleCardCount; ++sc) {
 							p.deck.push_back(*extraCard);
+							if (!headless) {
+								spawnSecondaryCardVisual(*extraCard, SEC_CARD_ADD_TO_DECK, cmdDraftPlayerIdx, -1, p.playerID,
+									hideExtra, 0.0f, dispSide, start2D, dRect.getCenter(), 0.45f, activeCardDisplays);
+							}
 						}
 					}
 				}
@@ -39409,6 +40446,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 		break;
 	}
 	case CMD_RENEWED_INSPIRATION: {
+		++s_cardPlaySerial;
 		int playerIdx = cmd.params[0];
 		int riCardIndex = cmd.params[2];
 
@@ -40212,15 +41250,10 @@ bool ofApp::processEffectOp(EffectOp & op) {
 						target->deck.pop_back();
 
 						if (!hideBurnedCard && !headless) {
-							RemovedCardAnimation anim;
-							anim.card = c;
-							anim.flyStartPos = dRect.getCenter();
-							anim.flyStartScale = 0.45f;
-							anim.startPos = glm::vec2(ofGetWidth() / 2.0f + ((animSlotOffset % 5) * 45.0f - 90.0f), ofGetHeight() / 2.0f - 40.0f);
-							anim.startTime = ofGetElapsedTimef() + (animSlotOffset * 0.15f);
-							anim.currentScale = 1.6f;
-							anim.currentAlpha = 255.0f;
-							activeRemovedCardAnimations.push_back(anim);
+							bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+							int dispSide = choosePlayedCardDisplaySide(currentPlayerIndex, players, getActiveCamera(), myLocalPlayerID, turnTimerEnabled, timerVis, TILE_SIZE);
+							spawnSecondaryCardVisual(c, SEC_CARD_DESTROY, currentPlayerIndex, target->playerID, -1,
+								false, (float)animSlotOffset * 0.14f, dispSide, dRect.getCenter(), glm::vec2(-1.0f, -1.0f), 0.45f, activeCardDisplays);
 							animSlotOffset++;
 						}
 
@@ -41889,23 +42922,42 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				for (const auto & c : allCards) {
 					if (c.type == (CardType)ctype) {
 						target.deck.push_back(c);
-						if (!headless && c.type != CARD_NONE && !target.isMinion) {
-							ofRectangle dRect = getUnitDeckScreenRect(tidx);
-							float cW, cH, sp, sx, sy;
-							getDraftCardMetrics(false, cW, cH, sp, sx, sy);
-							DraftPickedMove mv;
-							mv.card = c;
-							mv.startFrame = (int)simulationFrame;
-							mv.delayFrames = std::max(1, (int)std::round(kCardShowcaseHoldSec * (float)turnTimerFramesPerSecond));
-							mv.durationFrames = std::max(1, (int)std::round(kCardShowcaseFlyOutSec * (float)turnTimerFramesPerSecond));
-							mv.startPos = glm::vec2(ofGetWidth() * 0.5f, ofGetHeight() * 0.5f);
-							mv.endPos = dRect.getCenter();
-							mv.startW = cW;
-							mv.startH = cH;
-							mv.endScale = std::min(dRect.width, dRect.height) / std::max(1.0f, std::max(mv.startW, mv.startH));
-							mv.ownerIndex = tidx;
-							mv.finished = false;
-							scheduleDraftPickedMove(mv);
+						bool shouldShowcaseAdd = !headless && c.type != CARD_NONE
+							&& currentCardOutcome.cardType != CARD_MIND_THEFT
+							&& currentCardOutcome.cardType != CARD_SUMMON_GOLEM
+							&& (!target.isMinion || currentCardOutcome.cardType == CARD_RAISE_DEAD
+								|| currentCardOutcome.cardType == CARD_DOUBLE_HANDED || currentCardOutcome.cardType == CARD_VAMPIRE_BITE);
+
+						if (shouldShowcaseAdd) {
+							int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+							int targetOwner = target.isMinion ? target.ownerID : target.playerID;
+							int casterOwner = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
+								? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID)
+								: targetOwner;
+							bool casterVisible = (localTeam == 255 || casterOwner == localTeam
+								|| (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size() && g_visibleTiles[players[currentPlayerIndex].x][players[currentPlayerIndex].y]));
+							bool targetVisible = (localTeam == 255 || targetOwner == localTeam || g_visibleTiles[target.x][target.y]);
+
+							if (casterVisible || targetVisible) {
+								bool hideAdded = g_modifierFogOfWar && localTeam != 255 && !casterVisible && (targetOwner != localTeam);
+								bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+								int dispSide = choosePlayedCardDisplaySide(currentPlayerIndex, players, getActiveCamera(), myLocalPlayerID, turnTimerEnabled, timerVis, TILE_SIZE);
+								PlayedCardDisplaySlotLayout slotLay = computePlayedCardDisplayLayout(dispSide, turnTimerEnabled, timerVis);
+								ofRectangle dRect = getUnitDeckScreenRect(tidx);
+
+								glm::vec2 start2D = slotLay.mainRect.getCenter();
+								if (currentCardOutcome.cardType == CARD_RAISE_DEAD) {
+									glm::vec3 sp = getActiveCamera().worldToScreen(gridToWorld(target.x, target.y));
+									start2D = glm::vec2(sp.x, sp.y);
+								} else if ((s_activeDisplayContext.serial != s_cardPlaySerial || activeCardDisplays.empty())
+									&& currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+									glm::vec3 sp = getActiveCamera().worldToScreen(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y));
+									start2D = glm::vec2(sp.x, sp.y);
+								}
+
+								spawnSecondaryCardVisual(c, SEC_CARD_ADD_TO_DECK, currentPlayerIndex, -1, target.playerID,
+									hideAdded, 0.0f, dispSide, start2D, dRect.getCenter(), 0.45f, activeCardDisplays);
+							}
 						}
 						// Only shuffle and show visual for main players (0, 1), not minions
 						if (!target.isMinion) {
@@ -41941,20 +42993,21 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 				bool hideDestroyedCard = g_modifierFogOfWar && localTeam != 255 && targetOwner != localTeam;
 
-				// If it's not being stolen, show the destruction animation (hidden in Fog of War if unseen)
 				if (!op.data.removeTopCard.isSteal) {
-					if (!hideDestroyedCard) {
+					int casterOwner = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
+						? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID)
+						: targetOwner;
+					bool casterVisible = (localTeam == 255) || (casterOwner == localTeam)
+						|| (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size() && g_visibleTiles[players[currentPlayerIndex].x][players[currentPlayerIndex].y]);
+
+					if (!headless && (!hideDestroyedCard || casterVisible)) {
+						bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+						int dispSide = choosePlayedCardDisplaySide(currentPlayerIndex, players, getActiveCamera(), myLocalPlayerID, turnTimerEnabled, timerVis, TILE_SIZE);
 						ofRectangle dRect = getUnitDeckScreenRect(tidx);
-						RemovedCardAnimation rem;
-						rem.card = destroyed;
-						rem.flyStartPos = dRect.getCenter();
-						rem.flyStartScale = 0.45f;
-						rem.startPos = glm::vec2(ofGetWidth() / 2.0f, ofGetHeight() / 2.0f);
-						rem.startTime = ofGetElapsedTimef();
-						rem.burnDelay = kCardShowcaseHoldSec;
-						rem.currentScale = kCardShowcaseCenterScale;
-						rem.currentAlpha = 255.0f;
-						activeRemovedCardAnimations.push_back(rem);
+						spawnSecondaryCardVisual(destroyed, SEC_CARD_DESTROY, currentPlayerIndex, target.playerID, -1,
+							hideDestroyedCard, 0.0f, dispSide, dRect.getCenter(), glm::vec2(-1.0f, -1.0f), 0.45f, activeCardDisplays);
+					}
+					if (!hideDestroyedCard) {
 						addGameLog(getPlayerSteamName(tidx) + " had top card '" + destroyed.name + "' destroyed");
 					} else {
 						addGameLog(getPlayerSteamName(tidx) + " had top card destroyed");
@@ -42804,6 +43857,8 @@ void ofApp::processVisualEvents() {
 		visualEvents.clear();
 		activeDiceRolls.clear();
 		activeCardDisplays.clear();
+		s_secondaryCardVisuals.clear();
+		s_activeDisplayContext = ActiveDisplayContext();
 		activeFloatingTexts.clear();
 		activeTracers.clear();
 		isPlayerAnimating = false;
@@ -45286,15 +46341,12 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		int arrowOwner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
 		int arrowLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 		bool hideArrowSacrifice = (g_modifierFogOfWar && arrowLocalTeam != 255 && arrowOwner != arrowLocalTeam && !g_visibleTiles[currentPlayer.x][currentPlayer.y]);
-		if (!hideArrowSacrifice) {
-			RemovedCardAnimation rem;
-			rem.card = destroyed;
-			rem.startPos = glm::vec2(ofGetWidth() / 2.0f, ofGetHeight() / 2.0f);
-			rem.startTime = ofGetElapsedTimef();
-			rem.burnDelay = kCardShowcaseHoldSec;
-			rem.currentScale = kCardShowcaseCenterScale;
-			rem.currentAlpha = 255.0f;
-			activeRemovedCardAnimations.push_back(rem);
+		if (!hideArrowSacrifice && !headless) {
+			bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+			int dispSide = choosePlayedCardDisplaySide(currentPlayerIndex, players, getActiveCamera(), myLocalPlayerID, turnTimerEnabled, timerVis, TILE_SIZE);
+			ofRectangle srcRect = getUnitDeckScreenRect(currentPlayerIndex);
+			spawnSecondaryCardVisual(destroyed, SEC_CARD_DESTROY, currentPlayerIndex, currentPlayer.playerID, -1,
+				false, 0.0f, dispSide, srcRect.getCenter(), glm::vec2(-1.0f, -1.0f), 0.45f, activeCardDisplays);
 		}
 
 		auto [rN, rS] = getCardRangeDice(playedCard, 2, 20);
@@ -45666,16 +46718,19 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			addOp.data.addCard.cardType = (int)stolenCard.type;
 			queueEffect(addOp);
 
-			if (currentPlayer.isMinion) {
-				StolenCardAnimation newAnim;
-				newAnim.card = stolenCard;
-				newAnim.startTime = ofGetElapsedTimef();
-				newAnim.startPos = gridToWorld(targetPlayer->x, targetPlayer->y);
-				int ownerSlot = currentPlayer.ownerID;
-				ofRectangle deckRect = isMultiplayer ? ((ownerSlot == myLocalPlayerID) ? p0_deckRect : p1_deckRect) : ((ownerSlot == 0) ? p0_deckRect : p1_deckRect);
-				newAnim.targetPos = deckRect.getCenter();
-				newAnim.currentPos = getActiveCamera().worldToScreen(newAnim.startPos);
-				activeStolenCardAnimations.push_back(newAnim);
+			if (!headless) {
+				int victimOwner = targetPlayer->isMinion ? targetPlayer->ownerID : targetPlayer->playerID;
+				int thiefOwner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
+				int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+				bool thiefVisible = (localTeam == 255 || thiefOwner == localTeam || g_visibleTiles[currentPlayer.x][currentPlayer.y]);
+				bool hideStolen = g_modifierFogOfWar && localTeam != 255 && victimOwner != localTeam && !thiefVisible;
+
+				bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+				int dispSide = choosePlayedCardDisplaySide(currentPlayerIndex, players, getActiveCamera(), myLocalPlayerID, turnTimerEnabled, timerVis, TILE_SIZE);
+				ofRectangle srcRect = getUnitDeckScreenRect(resolvedTargetIndex);
+				ofRectangle dstRect = getUnitDeckScreenRect(currentPlayerIndex);
+				spawnSecondaryCardVisual(stolenCard, SEC_CARD_STEAL, currentPlayerIndex, targetPlayer->playerID, currentPlayer.playerID,
+					hideStolen, 0.0f, dispSide, srcRect.getCenter(), dstRect.getCenter(), 0.45f, activeCardDisplays);
 			}
 			currentCardOutcome.targetPlayerIndex = resolvedTargetIndex;
 		}
@@ -45716,6 +46771,7 @@ CardPlayResult ofApp::playCard(int cardIndex, int targetX, int targetY) {
 
 	if (cardIndex < 0 || cardIndex >= static_cast<int>(currentPlayer.hand.size())) return CARD_PLAY_RESULT_NOT_PLAYABLE;
 
+	++s_cardPlaySerial;
 	Card playedCard = currentPlayer.hand[cardIndex];
 
 	if (isMultiplayer) {
@@ -45895,15 +46951,15 @@ glm::vec2 ofApp::getCardDisplayUIPosition(int playerIndex) {
 }
 //--------------------------------------------------------------
 void ofApp::createCardDisplay(const Card & card, int playerIndex, bool forceVisibleForAllPlayers) {
-	if (!isMultiplayer) return; // ONLY in multiplayer
+	if (!isMultiplayer && !isVsAI && !isAIvsAI) return;
 
 	bool isOpponent = true;
 	if (playerIndex >= 0 && playerIndex < (int)players.size()) {
 		int ownerID = players[playerIndex].isMinion ? players[playerIndex].ownerID : players[playerIndex].playerID;
-		if (ownerID == myLocalPlayerID) isOpponent = false;
+		if (ownerID == myLocalPlayerID && !isAIvsAI) isOpponent = false;
 	}
 
-	if (!isOpponent && !forceVisibleForAllPlayers) return; // Only show opponent's plays
+	if (!isOpponent && !forceVisibleForAllPlayers) return;
 
 	// FOG OF WAR: If the opponent plays a card while not in line of sight, do not reveal the card popup!
 	if (g_modifierFogOfWar && playerIndex >= 0 && playerIndex < (int)players.size()) {
@@ -45911,10 +46967,14 @@ void ofApp::createCardDisplay(const Card & card, int playerIndex, bool forceVisi
 		int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 		if (localTeam != 255 && ownerID != localTeam) {
 			if (!g_visibleTiles[players[playerIndex].x][players[playerIndex].y]) {
-				return; // Suppressed: Played in fog!
+				return;
 			}
 		}
 	}
+
+	bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
+	int chosenSide = choosePlayedCardDisplaySide(playerIndex, players, getActiveCamera(), myLocalPlayerID, turnTimerEnabled, timerVis, TILE_SIZE);
+	PlayedCardDisplaySlotLayout slotLayout = computePlayedCardDisplayLayout(chosenSide, turnTimerEnabled, timerVis);
 
 	// Hearthstone-style: Replace any currently visible card displays instantly
 	activeCardDisplays.clear();
@@ -45922,17 +46982,17 @@ void ofApp::createCardDisplay(const Card & card, int playerIndex, bool forceVisi
 	PlayedCardDisplay disp;
 	disp.card = card;
 	disp.startTime = ofGetElapsedTimef();
-
-	// Centered on the opponent's side of the screen (safely clear of edge-anchored profiles/minions)
-	float cx = ofGetWidth() / 2.0f;
-	float cy = ofGetHeight() * (myLocalPlayerID == 0 ? 0.30f : 0.70f);
-
-	disp.startPos = glm::vec2(cx, cy);
+	disp.startPos = slotLayout.mainRect.getCenter();
 	disp.currentPos = disp.startPos;
-	disp.startScale = 2.4f; // Hearthstone-style larger presentation scale
-	disp.currentScale = disp.startScale;
+	disp.startScale = 1.0f;
+	disp.currentScale = 0.1f;
 	disp.currentAlpha = 255.0f;
 	activeCardDisplays.push_back(disp);
+
+	s_activeDisplayContext.serial = s_cardPlaySerial;
+	s_activeDisplayContext.side = chosenSide;
+	s_activeDisplayContext.casterPlayerIndex = playerIndex;
+	s_activeDisplayContext.casterPlayerID = (playerIndex >= 0 && playerIndex < (int)players.size()) ? players[playerIndex].playerID : -1;
 }
 //--------------------------------------------------------------
 ofVec2f ofApp::mouseToBoard(int x, int y) {
@@ -48672,14 +49732,9 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 		ofLogNotice("Snapshot") << "Restored Map Seed: " << currentMapSeed;
 	}
 
-	// Synchronize player colors from the restored match seed
-	{
-		std::vector<int> palette = { 0, 1, 2, 3 };
-		std::mt19937 colorRng(currentMapSeed ^ 0xC01075U);
-		std::shuffle(palette.begin(), palette.end(), colorRng);
-		for (int i = 0; i < 4; ++i) {
-			g_playerColorIndices[i] = palette[i];
-		}
+	// Fixed deterministic player colors: 0=Blue, 1=Red, 2=Gold, 3=Orange
+	for (int i = 0; i < 4; ++i) {
+		g_playerColorIndices[i] = i;
 	}
 
 	// Reset transient visuals and interaction state
@@ -48708,6 +49763,13 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	activeFloatingTexts.clear();
 	particles.clear();
 	activeCardDisplays.clear();
+	s_secondaryCardVisuals.clear();
+	s_activeDisplayContext = ActiveDisplayContext();
+	s_p0VisualApFill = 0.0f;
+	s_p1VisualApFill = 0.0f;
+	s_lastVisualApTurn = -1;
+	s_lastVisualApActor = -1;
+	s_lastVisualApDeferredFrame = -1;
 	activePlayedCardAnimations.clear();
 	activeRemovedCardAnimations.clear();
 	activeStolenCardAnimations.clear();
@@ -49165,6 +50227,25 @@ void ofApp::spawnTracer(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, o
 	t.color = color;
 
 	activeTracers.push_back(t);
+
+	if (impactTile.x >= 0 && impactTile.x < BOARD_WIDTH && impactTile.y >= 0 && impactTile.y < BOARD_HEIGHT) {
+		int ownerID = 0;
+		if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+			ownerID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
+		}
+		bool refreshed = false;
+		for (auto & sc : s_spellHitCorners) {
+			if (sc.x == impactTile.x && sc.y == impactTile.y && sc.ownerID == ownerID) {
+				sc.startTime = t.startTime;
+				sc.holdDuration = std::max(0.25f, duration);
+				refreshed = true;
+				break;
+			}
+		}
+		if (!refreshed) {
+			s_spellHitCorners.push_back({ impactTile.x, impactTile.y, ownerID, t.startTime, std::max(0.25f, duration), 0.20f, 0.25f });
+		}
+	}
 }
 
 void ofApp::spawnTracerWithAdjacent(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, const std::vector<glm::ivec2> & adjacentTiles, ofColor color, float duration) {
@@ -49180,23 +50261,28 @@ void ofApp::spawnTracerWithAdjacent(glm::vec3 start, glm::vec3 end, glm::ivec2 i
 	t.duration = duration;
 	t.color = color;
 
-	// Mark impact tile highlighted immediately
-	int tx = impactTile.x;
-	int ty = impactTile.y;
-	if (tx >= 0 && tx < BOARD_WIDTH && ty >= 0 && ty < BOARD_HEIGHT) {
-		board[tx][ty].isHighlighted = true;
-	}
-
-	// Mark adjacent tiles highlighted
-	for (const auto & adj : adjacentTiles) {
-		int ax = adj.x;
-		int ay = adj.y;
-		if (ax >= 0 && ax < BOARD_WIDTH && ay >= 0 && ay < BOARD_HEIGHT) {
-			board[ax][ay].isHighlighted = true;
-		}
-	}
-
 	activeTracers.push_back(t);
+
+	int ownerID = 0;
+	if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+		ownerID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
+	}
+	auto pushHitCorner = [&](int cx, int cy) {
+		if (cx < 0 || cx >= BOARD_WIDTH || cy < 0 || cy >= BOARD_HEIGHT) return;
+		for (auto & sc : s_spellHitCorners) {
+			if (sc.x == cx && sc.y == cy && sc.ownerID == ownerID) {
+				sc.startTime = t.startTime;
+				sc.holdDuration = std::max(0.25f, duration);
+				return;
+			}
+		}
+		s_spellHitCorners.push_back({ cx, cy, ownerID, t.startTime, std::max(0.25f, duration), 0.20f, 0.25f });
+	};
+
+	pushHitCorner(impactTile.x, impactTile.y);
+	for (const auto & adj : adjacentTiles) {
+		pushHitCorner(adj.x, adj.y);
+	}
 }
 
 // Compute tracer endpoints: start at caster tile face midpoint toward target,
@@ -50543,145 +51629,101 @@ void ofApp::drawExpandingAOERings(float surfaceY) {
 		safePopStyle();
 	};
 
-	auto drawRepeatingRing = [&](glm::ivec2 centerTile, int maxRadiusFeet, CardType cType, float duration, float startTimeOverride = -1.0f) {
-		float now = ofGetElapsedTimef();
-		float progress = (startTimeOverride >= 0.0f)
-			? std::clamp((now - startTimeOverride) / duration, 0.0f, 1.0f)
-			: std::fmod(now, duration) / duration;
+	auto drawSplashGlyphMask = [&](bool mask[BOARD_WIDTH][BOARD_HEIGHT], int ownerID, float alphaNorm) {
+		if (alphaNorm <= 0.005f) return;
+		ofColor aoeTeamCol = getPlayerThemeColor(ownerID);
+		aoeTeamCol.a = (unsigned char)(255.0f * std::clamp(alphaNorm, 0.0f, 1.0f));
 
-		float currentRadiusFeet = 1.0f + (progress * std::max(0.0f, (float)(maxRadiusFeet - 1)));
-		bool highlightedTiles[BOARD_WIDTH][BOARD_HEIGHT];
-		memset(highlightedTiles, 0, sizeof(highlightedTiles));
+		if (s_spellRuneSheetsLoaded) {
+			ofPushStyle();
+			ofEnableDepthTest();
+			glDepthMask(GL_FALSE);
+			safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 
-		bool anyTile = false;
-		glm::vec2 centerF((float)centerTile.x, (float)centerTile.y);
+			const float runeSize = TILE_SIZE * 0.70f;
+			for (int x = 0; x < BOARD_WIDTH; ++x) {
+				for (int y = 0; y < BOARD_HEIGHT; ++y) {
+					if (!mask[x][y]) continue;
 
-		for (int x = 0; x < BOARD_WIDTH; x++) {
-			for (int y = 0; y < BOARD_HEIGHT; y++) {
-				if (g_voidTiles[x][y]) continue;
-				if (cType != CARD_PSIONIC_WAVE && board[x][y].hasWall) continue;
+					unsigned int seed = (unsigned int)(x * 73856093 ^ y * 19349663 ^ 0x9e3779b9);
+					int sheetIdx = (int)(seed % 7);
+					int glyphIdx = (int)((seed / 7) % 16);
+					int cCol = glyphIdx % 4;
+					int cRow = glyphIdx / 4;
 
-				if (cType == CARD_CHAIN_LIGHTNING) {
-					int dx = std::abs(x - centerTile.x);
-					int dy = std::abs(y - centerTile.y);
-					float stepDist = (float)std::max(dx, dy);
-					if (stepDist > progress * 1.35f || dx > 1 || dy > 1) continue;
-					if (!getClearLosRay(centerF, glm::vec2((float)x, (float)y), CARD_FIREBALL).hasLos) continue;
-				} else if (cType == CARD_MAGIC_BLAST) {
-					int dist = std::abs(x - centerTile.x) + std::abs(y - centerTile.y);
-					if ((float)dist > progress * 1.35f || dist > 1) continue;
-					if (!getClearLosRay(centerF, glm::vec2((float)x, (float)y), CARD_FIREBALL).hasLos) continue;
-				} else if (cType == CARD_PSIONIC_WAVE) {
-					int neededFeet = 0;
-					if (x != centerTile.x || y != centerTile.y) {
-						int cx2 = centerTile.x * 2 + 1, cy2 = centerTile.y * 2 + 1;
-						int tx2 = x * 2 + 1, ty2 = y * 2 + 1;
-						const int fDirs[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-						long long best = LLONG_MAX;
-						for (int fi = 0; fi < 4; ++fi) {
-							for (int fj = 0; fj < 4; ++fj) {
-								long long dx = (long long)(cx2 + fDirs[fi][0]) - (tx2 + fDirs[fj][0]);
-								long long dy = (long long)(cy2 + fDirs[fi][1]) - (ty2 + fDirs[fj][1]);
-								long long d2 = dx * dx + dy * dy;
-								if (d2 < best) best = d2;
-							}
-						}
-						neededFeet = (int)std::max(1LL, (long long)std::ceil(std::sqrt((long double)best) * 2.5L - 0.1L));
-					}
-					if (neededFeet > (int)currentRadiusFeet) continue;
-				} else {
-					int neededFeet = (x == centerTile.x && y == centerTile.y) ? 0 : getRequiredRollForDistance(centerF, glm::vec2((float)x, (float)y));
-					if (neededFeet > (int)currentRadiusFeet) continue;
+					const ofImage & sheet = s_spellRuneSheets[sheetIdx];
+					if (sheet.isAllocated() && sheet.getWidth() > 0 && sheet.getHeight() > 0) {
+						float srcGlyphW = sheet.getWidth() / 4.0f;
+						float srcGlyphH = sheet.getHeight() / 4.0f;
+						float srcX = (float)cCol * srcGlyphW;
+						float srcY = (float)cRow * srcGlyphH;
 
-					// Magic Bolt AoE obeys full spell LOS & Gap Rule; Psionic Wave ignores walls
-					if (cType == CARD_MAGIC_BOLT) {
-						if (!getClearLosRay(centerF, glm::vec2((float)x, (float)y), CARD_FIREBALL).hasLos) continue;
+						glm::vec3 wp = gridToWorld(x, y);
+						float h = board[x][y].hasWall ? (TILE_SIZE * 0.5f + 0.058f) : (surfaceY + 0.045f);
+
+						ofPushMatrix();
+						ofTranslate(wp.x, h, wp.z);
+						ofRotateXDeg(90.0f);
+						ofSetColor(aoeTeamCol);
+						sheet.drawSubsection(-runeSize * 0.5f, -runeSize * 0.5f, runeSize, runeSize,
+							srcX, srcY, srcGlyphW, srcGlyphH);
+						ofPopMatrix();
 					}
 				}
-
-				highlightedTiles[x][y] = true;
-				anyTile = true;
 			}
-		}
 
-		if (anyTile) {
-			float fade = (progress < 0.15f) ? (progress / 0.15f) : (1.0f - ((progress - 0.15f) / 0.85f));
-			int alpha = (int)std::clamp(235.0f * fade, 40.0f, 235.0f);
-			ofColor aoeOrange(255, 145, 20, alpha);
-			drawInsetJoinedOutlines(highlightedTiles, aoeOrange, surfaceY, TILE_SIZE * 0.16f);
+			glDepthMask(GL_TRUE);
+			safePopStyle();
+		} else {
+			drawInsetJoinedOutlines(mask, aoeTeamCol, surfaceY, TILE_SIZE * 0.16f);
 		}
 	};
 
-	// 1. Live Hover AoE Preview (only appears while hovering over a valid tile on the board)
-	Player & currentPlayer = players[currentPlayerIndex];
-	int activeCardIdx = -1;
-	if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING)
-		activeCardIdx = interactingCardIndex;
-	else if (draggedCardIndex != -1)
-		activeCardIdx = draggedCardIndex;
-	else if (selectedCardIndex != -1)
-		activeCardIdx = selectedCardIndex;
-	else
-		activeCardIdx = hoveredCardIndex;
-
-	if (activeCardIdx >= 0 && activeCardIdx < (int)currentPlayer.hand.size() && isCurrentPlayerLocal()) {
-		const Card & card = currentPlayer.hand[activeCardIdx];
-		bool isHoverAoeCard = (card.type == CARD_MAGIC_BOLT || card.type == CARD_PSIONIC_WAVE || card.type == CARD_CHAIN_LIGHTNING || card.type == CARD_MAGIC_BLAST);
-
-		if (isHoverAoeCard) {
-			ofVec2f mouseBoard = mouseToBoard(ofGetMouseX(), ofGetMouseY());
-			int hx = (int)floor(mouseBoard.x);
-			int hy = (int)floor(mouseBoard.y);
-
-			if (hx >= 0 && hx < BOARD_WIDTH && hy >= 0 && hy < BOARD_HEIGHT) {
-				if (board[hx][hy].isTargetPreview || board[hx][hy].isTargetable) {
-					glm::ivec2 aoeOrigin(hx, hy);
-					int maxRadius = 20;
-
-					if (card.type == CARD_PSIONIC_WAVE) {
-						aoeOrigin = glm::ivec2(currentPlayer.x, currentPlayer.y);
-						maxRadius = 40;
-					} else if (card.type == CARD_MAGIC_BOLT) {
-						// If hovered tile exceeds 40ft bolt range, anchor the AoE at the 40ft impact tile along the ray
-						glm::vec2 cPos((float)currentPlayer.x, (float)currentPlayer.y);
-						glm::vec2 tPos((float)hx, (float)hy);
-						auto [rNum, rSides] = getCardRangeDice(card, 2, 20);
-						if (rNum <= 0 || rSides <= 0) {
-							rNum = 2;
-							rSides = 20;
-						}
-						float maxBoltRange = (float)(rNum * rSides);
-						if ((float)getRequiredRollForDistance(cPos, tPos) > maxBoltRange) {
-							glm::vec2 cCenter = cPos + 0.5f;
-							glm::vec2 tCenter = tPos + 0.5f;
-							glm::vec2 dir = tCenter - cCenter;
-							float len = glm::length(dir);
-							if (len > 0.001f) {
-								dir /= len;
-								glm::vec2 rayStart = cCenter + dir * (0.5f / std::max(std::abs(dir.x), std::abs(dir.y)));
-								glm::vec2 shortPt = rayStart + dir * ((maxBoltRange / 5.0f) + 0.001f);
-								aoeOrigin = glm::ivec2((int)floor(shortPt.x), (int)floor(shortPt.y));
-							}
-						}
-						maxRadius = (card.aoeRadiusDiceNum > 0 && card.aoeRadiusDiceSides > 0) ? (card.aoeRadiusDiceNum * card.aoeRadiusDiceSides) : 20;
-					}
-
-					if (aoeOrigin.x >= 0 && aoeOrigin.x < BOARD_WIDTH && aoeOrigin.y >= 0 && aoeOrigin.y < BOARD_HEIGHT) {
-						drawRepeatingRing(aoeOrigin, maxRadius, card.type, 1.35f);
-					}
-				}
-			}
-		}
+	// 1. Live Hover Spell Splash (fades in smoothly when hovering valid tiles, fades out when leaving)
+	if (s_splashAlpha > 0.005f) {
+		drawSplashGlyphMask(s_splashTiles, s_splashOwner, s_splashAlpha);
 	}
 
-	// 2. Active Cast-Time Rings (e.g., when Psionic Wave is cast)
+	// 2. Active Cast-Time AoE (e.g., when Psionic Wave is cast: smooth fade in -> steady -> fade out)
+	int castOwner = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
 	for (auto it = activeMagicBoltAOERings.begin(); it != activeMagicBoltAOERings.end();) {
 		float elapsed = ofGetElapsedTimef() - it->startTime;
 		if (elapsed > it->duration) {
 			it = activeMagicBoltAOERings.erase(it);
 			continue;
 		}
-		drawRepeatingRing(it->centerTile, it->maxRadiusFeet, static_cast<CardType>(it->cardType), it->duration, it->startTime);
+		float fadeInDur = std::min(0.20f, it->duration * 0.25f);
+		float fadeOutDur = std::min(0.25f, it->duration * 0.25f);
+		float alphaNorm = 1.0f;
+		if (elapsed < fadeInDur) {
+			alphaNorm = elapsed / std::max(0.001f, fadeInDur);
+		} else if (elapsed > (it->duration - fadeOutDur)) {
+			alphaNorm = (it->duration - elapsed) / std::max(0.001f, fadeOutDur);
+		}
+
+		bool castMask[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			for (int y = 0; y < BOARD_HEIGHT; ++y) {
+				if (g_voidTiles[x][y] || (x == it->centerTile.x && y == it->centerTile.y)) continue;
+				int cx2 = it->centerTile.x * 2 + 1, cy2 = it->centerTile.y * 2 + 1;
+				int tx2 = x * 2 + 1, ty2 = y * 2 + 1;
+				const int fDirs[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+				long long best = LLONG_MAX;
+				for (int fi = 0; fi < 4; ++fi) {
+					for (int fj = 0; fj < 4; ++fj) {
+						long long dx = (long long)(cx2 + fDirs[fi][0]) - (tx2 + fDirs[fj][0]);
+						long long dy = (long long)(cy2 + fDirs[fi][1]) - (ty2 + fDirs[fj][1]);
+						long long d2 = dx * dx + dy * dy;
+						if (d2 < best) best = d2;
+					}
+				}
+				int neededFeet = (int)std::max(1LL, (long long)std::ceil(std::sqrt((long double)best) * 2.5L - 0.1L));
+				if (neededFeet <= it->maxRadiusFeet) {
+					castMask[x][y] = true;
+				}
+			}
+		}
+		drawSplashGlyphMask(castMask, castOwner, alphaNorm);
 		++it;
 	}
 }
@@ -51919,8 +52961,22 @@ void ofApp::cleanupGame() {
 	s_moldingWalls.clear();
 	s_risingMinions.clear();
 	s_knight2DStates.clear();
+	s_spellHitCorners.clear();
+	s_splashAlpha = 0.0f;
+	memset(s_splashTiles, 0, sizeof(s_splashTiles));
+	s_spellHitCorners.clear();
+	s_splashAlpha = 0.0f;
+	memset(s_splashTiles, 0, sizeof(s_splashTiles));
 	activeDiceRolls.clear();
 	activeCardDisplays.clear();
+	s_secondaryCardVisuals.clear();
+	s_activeDisplayContext = ActiveDisplayContext();
+	s_cardPlaySerial = 0;
+	s_p0VisualApFill = 0.0f;
+	s_p1VisualApFill = 0.0f;
+	s_lastVisualApTurn = -1;
+	s_lastVisualApActor = -1;
+	s_lastVisualApDeferredFrame = -1;
 	activeStolenCardAnimations.clear();
 	activePlayedCardAnimations.clear();
 	activeRemovedCardAnimations.clear();
@@ -53517,12 +54573,8 @@ void ofApp::drawMinionManagerUI() {
 		ofDisableLighting();
 		uiLight.disable();
 
-		ofColor unitTint = ofColor::white;
 		int effectiveOwner = minion.isMinion ? minion.ownerID : minion.playerID;
-		if (effectiveOwner == 0)
-			unitTint = ofColor(255, 60, 60);
-		else if (effectiveOwner == 1)
-			unitTint = ofColor(60, 255, 60);
+		ofColor unitTint = getPlayerThemeColor(effectiveOwner);
 
 		ofSetColor(255);
 
