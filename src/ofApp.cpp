@@ -218,7 +218,59 @@ static ofImage s_armourWardStartImg;
 static ofImage s_armourWardTileImg;
 static ofImage s_apOrbTilesetImg;
 static ofImage s_chatDotsIconImg;
+static ofImage s_hudCloverImg;
+static bool s_hudCloverLoaded = false;
+static ofImage s_hudReplicateImg;
+static bool s_hudReplicateLoaded = false;
 static bool s_healthSpritesLoaded = false;
+
+static void loadHudIcons() {
+	if (!s_hudCloverLoaded) {
+		std::vector<std::string> cloverPaths = {
+			"UI/HUD/Clover.png",
+			"UI/HUD/clover.png",
+			"UI/HUD/Clover.PNG",
+			"data/UI/HUD/Clover.png",
+			"bin/data/UI/HUD/Clover.png",
+			"Units/Assistant/Clover.png"
+		};
+		for (const auto & p : cloverPaths) {
+			std::string fp = ofToDataPath(p, true);
+			if (ofFile(p).exists() || ofFile(fp).exists()) {
+				if (s_hudCloverImg.load(p) || s_hudCloverImg.load(fp)) {
+					s_hudCloverImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+					s_hudCloverImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+					s_hudCloverLoaded = true;
+					break;
+				}
+			}
+		}
+	}
+	if (!s_hudReplicateLoaded) {
+		std::vector<std::string> repPaths = {
+			"UI/HUD/Replicate.png",
+			"UI/HUD/replicate.png",
+			"UI/HUD/Replicate.PNG",
+			"UI/HUD/replicate.PNG",
+			"data/UI/HUD/Replicate.png",
+			"data/UI/HUD/replicate.png",
+			"bin/data/UI/HUD/Replicate.png",
+			"bin/data/UI/HUD/replicate.png"
+		};
+		for (const auto & p : repPaths) {
+			std::string fp = ofToDataPath(p, true);
+			if (ofFile(p).exists() || ofFile(fp).exists()) {
+				if (s_hudReplicateImg.load(p) || s_hudReplicateImg.load(fp)) {
+					s_hudReplicateImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+					s_hudReplicateImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+					s_hudReplicateLoaded = true;
+					ofLogNotice("HUD") << "Loaded Replicate icon from: " << p << " (" << s_hudReplicateImg.getWidth() << "x" << s_hudReplicateImg.getHeight() << ")";
+					break;
+				}
+			}
+		}
+	}
+}
 
 static ofRectangle s_chatToggleIconRect;
 static ofRectangle s_chatTabBtnRect;
@@ -313,6 +365,8 @@ static void loadHealthSprites() {
 	loadNearest(s_armourWardTileImg, "UI/HUD/Armour_ward_tile.png");
 	loadNearest(s_apOrbTilesetImg, "UI/HUD/orb_fill_stamina.png");
 	loadNearest(s_chatDotsIconImg, "UI/HUD/message_dots_square.png");
+
+	loadHudIcons();
 
 	s_healthSpritesLoaded = true;
 	ofLogNotice("UI") << "Loaded modular pixel-art health & armour UI sprites.";
@@ -2369,6 +2423,7 @@ struct PlayerSkinDef {
 
 static const std::vector<PlayerSkinDef> s_playerSkinDefs = {
 	{ "Wizard", 1, 0 },
+	{ "2D Knight", 1, 0 },
 	{ "Nutcracker", 1, 0 },
 	{ "Monk", 2, 1 },
 	{ "Knight", 3, 3 },
@@ -2384,10 +2439,220 @@ static const std::vector<PlayerSkinDef> s_playerSkinDefs = {
 	{ "Tank", 1, -1 } // -1 = requires all 15 Challenge stages completed
 };
 
+enum Knight2DAnimType {
+	KNIGHT_IDLE = 0,
+	KNIGHT_WALK = 1,
+	KNIGHT_RUN = 2,
+	KNIGHT_ATTACK1 = 3,
+	KNIGHT_ATTACK2 = 4,
+	KNIGHT_ATTACK3 = 5,
+	KNIGHT_DEFEND = 6,
+	KNIGHT_HURT = 7,
+	KNIGHT_DEAD = 8
+};
+
+struct Knight2DAnimState {
+	Knight2DAnimType activeAnim = KNIGHT_IDLE;
+	float animStartTime = 0.0f;
+	float animDuration = 0.0f;
+	float deadStartTime = -1.0f;
+	bool facingLeft = false;
+};
+static std::map<int, Knight2DAnimState> s_knight2DStates;
+
+struct Knight2DSheet {
+	ofImage img;
+	int numFrames = 1;
+	float fps = 8.0f;
+};
+
+struct Knight2DAssets {
+	bool attempted = false;
+	bool loaded = false;
+	Knight2DSheet sheets[9];
+	float worldPerSrcPx = 7.5f / 56.0f;
+	float bottomPadPx = 0.0f;
+	float charCenterX = 64.0f;
+	int charPxW = 48;
+	int charPxH = 56;
+	int maxY = 120;
+};
+static Knight2DAssets s_knight2DAssets;
+static ofShader s_sprite2DShader;
+static bool s_sprite2DShaderLoaded = false;
+
+static void load2DKnightSprites() {
+	if (s_knight2DAssets.attempted) return;
+	s_knight2DAssets.attempted = true;
+
+	if (!s_sprite2DShaderLoaded) {
+		std::string vSrc = R"(#version 150
+uniform mat4 modelViewProjectionMatrix;
+in vec4 position;
+in vec2 texcoord;
+out vec2 vTexCoord;
+void main() {
+    vTexCoord = texcoord;
+    gl_Position = modelViewProjectionMatrix * position;
+}
+)";
+		std::string fSrc = R"(#version 150
+uniform sampler2D tex0;
+uniform vec4 uColor;
+in vec2 vTexCoord;
+out vec4 fragColor;
+void main() {
+    vec4 col = texture(tex0, vTexCoord) * uColor;
+    if (col.a < 0.25) discard;
+    fragColor = col;
+}
+)";
+		s_sprite2DShader.setupShaderFromSource(GL_VERTEX_SHADER, vSrc);
+		s_sprite2DShader.setupShaderFromSource(GL_FRAGMENT_SHADER, fSrc);
+		s_sprite2DShader.bindDefaults();
+		s_sprite2DShader.linkProgram();
+		s_sprite2DShaderLoaded = s_sprite2DShader.isLoaded();
+	}
+
+	struct SheetDef {
+		Knight2DAnimType type;
+		const char * file;
+		int frames;
+		float fps;
+	};
+	const SheetDef defs[9] = {
+		{ KNIGHT_IDLE, "Idle.png", 4, 3.5f },
+		{ KNIGHT_WALK, "Walk.png", 8, 6.0f },
+		{ KNIGHT_RUN, "Run.png", 7, 7.5f },
+		{ KNIGHT_ATTACK1, "Attack 1.png", 5, 7.0f },
+		{ KNIGHT_ATTACK2, "Attack 2.png", 4, 6.0f },
+		{ KNIGHT_ATTACK3, "Attack 3.png", 4, 6.0f },
+		{ KNIGHT_DEFEND, "Defend.png", 5, 6.5f },
+		{ KNIGHT_HURT, "Hurt.png", 2, 3.5f },
+		{ KNIGHT_DEAD, "Dead.png", 6, 4.5f }
+	};
+
+	const std::string baseDirs[3] = {
+		"Units/2D Knight/",
+		"data/Units/2D Knight/",
+		"bin/data/Units/2D Knight/"
+	};
+
+	int loadedCount = 0;
+	for (const auto & d : defs) {
+		for (const auto & bd : baseDirs) {
+			std::string full = bd + d.file;
+			if (ofFile(full).exists() && s_knight2DAssets.sheets[d.type].img.load(full)) {
+				auto & sh = s_knight2DAssets.sheets[d.type];
+				sh.numFrames = d.frames;
+				sh.fps = d.fps;
+				sh.img.setImageType(OF_IMAGE_COLOR_ALPHA);
+
+				// Clean alpha and strip black or white backing if present
+				ofPixels & pix = sh.img.getPixels();
+				int imgW = (int)pix.getWidth();
+				int imgH = (int)pix.getHeight();
+				int frameW = std::max(1, imgW / sh.numFrames);
+
+				ofColor cornerTL = pix.getColor(0, 0);
+				ofColor cornerTR = pix.getColor(frameW - 1, 0);
+				bool keyBlack = (cornerTL.a > 200 && cornerTL.r < 18 && cornerTL.g < 18 && cornerTL.b < 18 && cornerTR.r < 18 && cornerTR.g < 18 && cornerTR.b < 18);
+				bool keyWhite = (cornerTL.a > 200 && cornerTL.r > 240 && cornerTL.g > 240 && cornerTL.b > 240 && cornerTR.r > 240 && cornerTR.g > 240 && cornerTR.b > 240);
+
+				for (int y = 0; y < imgH; ++y) {
+					for (int x = 0; x < imgW; ++x) {
+						ofColor c = pix.getColor(x, y);
+						if (c.a < 25) {
+							pix.setColor(x, y, ofColor(0, 0, 0, 0));
+						} else if (keyBlack && c.r < 18 && c.g < 18 && c.b < 18) {
+							pix.setColor(x, y, ofColor(0, 0, 0, 0));
+						} else if (keyWhite && c.r > 240 && c.g > 240 && c.b > 240) {
+							pix.setColor(x, y, ofColor(0, 0, 0, 0));
+						}
+					}
+				}
+				sh.img.update();
+				sh.img.getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
+				sh.img.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+				loadedCount++;
+				break;
+			}
+		}
+	}
+
+	s_knight2DAssets.loaded = (loadedCount > 0 && s_knight2DAssets.sheets[KNIGHT_IDLE].img.isAllocated());
+	if (s_knight2DAssets.loaded) {
+		const ofImage & idleImg = s_knight2DAssets.sheets[KNIGHT_IDLE].img;
+		const ofPixels & pix = idleImg.getPixels();
+		int frameW = std::max(1, (int)pix.getWidth() / s_knight2DAssets.sheets[KNIGHT_IDLE].numFrames);
+		int frameH = (int)pix.getHeight();
+		int minX = frameW, maxX = -1, minY = frameH, maxY = -1;
+
+		for (int y = 0; y < frameH; ++y) {
+			for (int x = 0; x < frameW; ++x) {
+				if (pix.getColor(x, y).a > 30) {
+					minX = std::min(minX, x);
+					maxX = std::max(maxX, x);
+					minY = std::min(minY, y);
+					maxY = std::max(maxY, y);
+				}
+			}
+		}
+		if (maxX >= minX && maxY >= minY) {
+			s_knight2DAssets.charPxW = maxX - minX + 1;
+			s_knight2DAssets.charPxH = std::max(16, maxY - minY + 1);
+			s_knight2DAssets.charCenterX = (float)(minX + maxX) * 0.5f;
+			s_knight2DAssets.maxY = maxY;
+			s_knight2DAssets.worldPerSrcPx = 7.5f / (float)s_knight2DAssets.charPxH;
+			s_knight2DAssets.bottomPadPx = (float)(frameH - 1 - maxY);
+		}
+		ofLogNotice("Models") << "Loaded 2D Knight sprites (" << loadedCount << "/9 sheets). CharBounds: " << s_knight2DAssets.charPxW << "x" << s_knight2DAssets.charPxH << ", CenterX: " << s_knight2DAssets.charCenterX;
+	} else {
+		ofLogWarning("Models") << "Failed to load Units/2D Knight sprites.";
+	}
+}
+
 static std::string s_equippedPlayerSkin = "Wizard";
 static std::string g_playerCustomSkins[4] = { "Wizard", "Wizard", "Wizard", "Wizard" };
 static std::string g_lobbyPlayerSkins[4] = { "Wizard", "Wizard", "Wizard", "Wizard" };
 static std::unordered_map<std::string, ofxAssimpModelLoader> s_customSkinModels;
+
+static bool isPlayer2DKnight(const Player & p) {
+	return !p.isMinion && !p.inTortoiseForm && !p.inGhostForm
+		&& p.playerID >= 0 && p.playerID < 4
+		&& g_playerCustomSkins[p.playerID] == "2D Knight";
+}
+
+static void trigger2DKnightAnim(int playerID, Knight2DAnimType type) {
+	Knight2DAnimState & st = s_knight2DStates[playerID];
+	float now = ofGetElapsedTimef();
+	bool curIsAttack = (st.activeAnim == KNIGHT_ATTACK1 || st.activeAnim == KNIGHT_ATTACK2 || st.activeAnim == KNIGHT_ATTACK3)
+		&& ((now - st.animStartTime) < st.animDuration);
+	if (curIsAttack && (type == KNIGHT_DEFEND || type == KNIGHT_HURT)) return;
+
+	float dur = 0.70f;
+	if (s_knight2DAssets.loaded) {
+		const auto & sh = s_knight2DAssets.sheets[type];
+		if (sh.fps > 0.0f && sh.numFrames > 0) {
+			dur = (float)sh.numFrames / sh.fps;
+		}
+	} else {
+		if (type == KNIGHT_ATTACK1)
+			dur = 5.0f / 7.0f;
+		else if (type == KNIGHT_ATTACK2)
+			dur = 4.0f / 6.0f;
+		else if (type == KNIGHT_ATTACK3)
+			dur = 4.0f / 6.0f;
+		else if (type == KNIGHT_DEFEND)
+			dur = 5.0f / 6.5f;
+		else if (type == KNIGHT_HURT)
+			dur = 2.0f / 3.5f;
+	}
+
+	st.activeAnim = type;
+	st.animStartTime = now;
+	st.animDuration = dur;
+}
 
 static bool isCustomSkinModelPtr(const ofxAssimpModelLoader * mdl) {
 	for (const auto & kv : s_customSkinModels) {
@@ -16794,56 +17059,80 @@ void ofApp::drawCustomisationState() {
 	ofDrawRectRounded(previewBox, 8.0f);
 	ofFill();
 
-	ofxAssimpModelLoader * previewMdl = (viewedSkin.name == "Wizard")
-		? &playerModel
-		: getOrLoadCustomSkinModel(viewedSkin.name, this);
+	if (viewedSkin.name == "2D Knight") {
+		load2DKnightSprites();
+		if (s_knight2DAssets.loaded && s_knight2DAssets.sheets[KNIGHT_IDLE].img.isAllocated() && !(g_isFboPass && !g_renderText)) {
+			const auto & sh = s_knight2DAssets.sheets[KNIGHT_IDLE];
+			int frameIdx = ((int)(ofGetElapsedTimef() * sh.fps)) % sh.numFrames;
+			float frameW = sh.img.getWidth() / (float)sh.numFrames;
+			float frameH = sh.img.getHeight();
 
-	if (previewMdl && previewMdl->getMeshCount() > 0) {
-		ofEnableDepthTest();
-		glClear(GL_DEPTH_BUFFER_BIT);
-		ofDisableLighting();
+			float scaleFactor = (previewBox.height * 0.82f) / (float)std::max(16, s_knight2DAssets.charPxH);
+			float drawW = frameW * scaleFactor;
+			float drawH = frameH * scaleFactor;
+			float drawX = std::round(previewBox.getCenter().x - s_knight2DAssets.charCenterX * scaleFactor);
+			float drawY = std::round((previewBox.getBottom() - previewBox.height * 0.08f) - (float)(s_knight2DAssets.maxY + 1) * scaleFactor);
 
-		float sfX = (float)ofGetViewportWidth() / (float)ofGetWidth();
-		float sfY = (float)ofGetViewportHeight() / (float)ofGetHeight();
-		if (!g_isFboPass) {
-			glEnable(GL_SCISSOR_TEST);
-			glScissor((int)(previewBox.x * sfX), (int)((ofGetHeight() - previewBox.getBottom()) * sfY), (int)(previewBox.width * sfX), (int)(previewBox.height * sfY));
+			TEXT_PASS_BEGIN()
+			ofPushStyle();
+			safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+			ofSetColor(unlocked ? ofColor::white : ofColor(130, 130, 140));
+			sh.img.drawSubsection(drawX, drawY, drawW, drawH, frameIdx * frameW, 0.0f, frameW, frameH);
+			safePopStyle();
+			TEXT_PASS_END()
 		}
+	} else {
+		ofxAssimpModelLoader * previewMdl = (viewedSkin.name == "Wizard")
+			? &playerModel
+			: getOrLoadCustomSkinModel(viewedSkin.name, this);
 
-		const CachedModelRenderData & mc = getOrBuildModelRenderCache(previewMdl);
-		glm::vec3 ext = mc.hasVerts ? (mc.meshMax - mc.meshMin) : glm::vec3(1.0f);
-		float maxD = std::max(0.001f, std::max(ext.x, std::max(ext.y, ext.z)));
-		float uScale = (previewBox.height * 0.68f) / maxD;
-		glm::vec3 anchor = mc.hasVerts ? glm::vec3((mc.meshMin.x + mc.meshMax.x) * 0.5f, mc.meshMin.y, (mc.meshMin.z + mc.meshMax.z) * 0.5f) : glm::vec3(0.0f);
+		if (previewMdl && previewMdl->getMeshCount() > 0) {
+			ofEnableDepthTest();
+			glClear(GL_DEPTH_BUFFER_BIT);
+			ofDisableLighting();
 
-		ofPushMatrix();
-		ofTranslate(previewBox.getCenter().x, previewBox.getBottom() - previewBox.height * 0.14f);
-		ofScale(uScale, uScale, uScale);
-		ofRotateXDeg(14.0f);
-		ofRotateYDeg(180.0f + ofGetElapsedTimef() * -32.0f);
-		ofRotateZDeg(180.0f);
-		ofTranslate(-anchor.x, -anchor.y, -anchor.z);
+			float sfX = (float)ofGetViewportWidth() / (float)ofGetWidth();
+			float sfY = (float)ofGetViewportHeight() / (float)ofGetHeight();
+			if (!g_isFboPass) {
+				glEnable(GL_SCISSOR_TEST);
+				glScissor((int)(previewBox.x * sfX), (int)((ofGetHeight() - previewBox.getBottom()) * sfY), (int)(previewBox.width * sfX), (int)(previewBox.height * sfY));
+			}
 
-		glDisable(GL_CULL_FACE);
-		glEnable(GL_NORMALIZE);
-		glEnable(GL_COLOR_MATERIAL);
-		glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
-		ofSetColor(unlocked ? ofColor::white : ofColor(130, 130, 140));
-		for (unsigned int mi = 0; mi < previewMdl->getMeshCount(); ++mi) {
+			const CachedModelRenderData & mc = getOrBuildModelRenderCache(previewMdl);
+			glm::vec3 ext = mc.hasVerts ? (mc.meshMax - mc.meshMin) : glm::vec3(1.0f);
+			float maxD = std::max(0.001f, std::max(ext.x, std::max(ext.y, ext.z)));
+			float uScale = (previewBox.height * 0.68f) / maxD;
+			glm::vec3 anchor = mc.hasVerts ? glm::vec3((mc.meshMin.x + mc.meshMax.x) * 0.5f, mc.meshMin.y, (mc.meshMin.z + mc.meshMax.z) * 0.5f) : glm::vec3(0.0f);
+
 			ofPushMatrix();
-			ofMultMatrix(previewMdl->getMeshHelper(mi).matrix);
-			bool hasTex = previewMdl->getMeshHelper(mi).hasTexture();
-			if (hasTex) previewMdl->getMeshHelper(mi).getTextureRef().bind();
-			drawCachedModelMeshFaces(previewMdl, mi);
-			if (hasTex) previewMdl->getMeshHelper(mi).getTextureRef().unbind();
-			ofPopMatrix();
-		}
-		glDisable(GL_NORMALIZE);
-		ofPopMatrix();
+			ofTranslate(previewBox.getCenter().x, previewBox.getBottom() - previewBox.height * 0.14f);
+			ofScale(uScale, uScale, uScale);
+			ofRotateXDeg(14.0f);
+			ofRotateYDeg(180.0f + ofGetElapsedTimef() * -32.0f);
+			ofRotateZDeg(180.0f);
+			ofTranslate(-anchor.x, -anchor.y, -anchor.z);
 
-		if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
-		ofDisableDepthTest();
-		ofSetColor(255);
+			glDisable(GL_CULL_FACE);
+			glEnable(GL_NORMALIZE);
+			glEnable(GL_COLOR_MATERIAL);
+			glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+			ofSetColor(unlocked ? ofColor::white : ofColor(130, 130, 140));
+			for (unsigned int mi = 0; mi < previewMdl->getMeshCount(); ++mi) {
+				ofPushMatrix();
+				ofMultMatrix(previewMdl->getMeshHelper(mi).matrix);
+				bool hasTex = previewMdl->getMeshHelper(mi).hasTexture();
+				if (hasTex) previewMdl->getMeshHelper(mi).getTextureRef().bind();
+				drawCachedModelMeshFaces(previewMdl, mi);
+				if (hasTex) previewMdl->getMeshHelper(mi).getTextureRef().unbind();
+				ofPopMatrix();
+			}
+			glDisable(GL_NORMALIZE);
+			ofPopMatrix();
+
+			if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
+			ofDisableDepthTest();
+			ofSetColor(255);
+		}
 	}
 
 	// Back Button
@@ -18379,6 +18668,7 @@ void ofApp::setupGame() {
 	s_risingWalls.clear();
 	s_moldingWalls.clear();
 	s_risingMinions.clear();
+	s_knight2DStates.clear();
 	activeDiceRolls.clear();
 	activeFloatingTexts.clear();
 	particles.clear();
@@ -18895,7 +19185,11 @@ void ofApp::setupGame() {
 
 	for (int i = 0; i < 4; ++i) {
 		if (!g_playerCustomSkins[i].empty() && g_playerCustomSkins[i] != "Wizard") {
-			getOrLoadCustomSkinModel(g_playerCustomSkins[i], this);
+			if (g_playerCustomSkins[i] == "2D Knight") {
+				load2DKnightSprites();
+			} else {
+				getOrLoadCustomSkinModel(g_playerCustomSkins[i], this);
+			}
 		}
 	}
 
@@ -19113,7 +19407,7 @@ static UnitFootstepWeight getUnitFootstepWeight(const Player & p) {
 		if (skin == "Death" || skin == "Demon" || skin == "Tank" || skin == "Tormentor") {
 			return UnitFootstepWeight::HEAVY;
 		}
-		if (skin == "Golem" || skin == "Hellhound" || skin == "Knight" || skin == "KoboldKing"
+		if (skin == "Golem" || skin == "Hellhound" || skin == "Knight" || skin == "2D Knight" || skin == "KoboldKing"
 			|| skin == "Krampus" || skin == "Tortoise" || skin == "WallUnit") {
 			return UnitFootstepWeight::MEDIUM;
 		}
@@ -22420,6 +22714,118 @@ void ofApp::drawGame() {
 			ofPopMatrix();
 			safePopStyle();
 
+			if (isPlayer2DKnight(player)) {
+				load2DKnightSprites();
+				if (s_knight2DAssets.loaded && s_sprite2DShaderLoaded) {
+					float nowK = ofGetElapsedTimef();
+					Knight2DAnimState & kState = s_knight2DStates[player.playerID];
+
+					Knight2DAnimType drawAnim = KNIGHT_IDLE;
+					int frameIdx = 0;
+
+					if (player.health <= 0) {
+						if (kState.deadStartTime < 0.0f) kState.deadStartTime = nowK;
+						drawAnim = KNIGHT_DEAD;
+						const auto & deadSh = s_knight2DAssets.sheets[KNIGHT_DEAD];
+						frameIdx = std::min(deadSh.numFrames - 1, (int)((nowK - kState.deadStartTime) * deadSh.fps));
+					} else {
+						kState.deadStartTime = -1.0f;
+						if (kState.animDuration > 0.0f && (nowK - kState.animStartTime) < kState.animDuration) {
+							drawAnim = kState.activeAnim;
+							const auto & actSh = s_knight2DAssets.sheets[drawAnim];
+							frameIdx = std::min(actSh.numFrames - 1, (int)((nowK - kState.animStartTime) * actSh.fps));
+						} else if (isPlayerAnimating && animatingPlayerIndex == opaquePlayerIdx) {
+							int moveSteps = std::max(1, (int)animationPath.size() - 1);
+							drawAnim = (!s_settingsOneTileMove && moveSteps > 1) ? KNIGHT_RUN : KNIGHT_WALK;
+							const auto & mvSh = s_knight2DAssets.sheets[drawAnim];
+							frameIdx = ((int)(nowK * mvSh.fps)) % mvSh.numFrames;
+						} else {
+							drawAnim = KNIGHT_IDLE;
+							const auto & idSh = s_knight2DAssets.sheets[KNIGHT_IDLE];
+							frameIdx = ((int)(nowK * idSh.fps)) % idSh.numFrames;
+						}
+					}
+
+					const Knight2DSheet & sh = s_knight2DAssets.sheets[drawAnim];
+					if (sh.img.isAllocated() && sh.numFrames > 0) {
+						float frameW = sh.img.getWidth() / (float)sh.numFrames;
+						float frameH = sh.img.getHeight();
+						float spriteW = frameW * s_knight2DAssets.worldPerSrcPx;
+						float spriteH = frameH * s_knight2DAssets.worldPerSrcPx;
+						float halfW = spriteW * 0.5f;
+
+						float centerShiftX = (s_knight2DAssets.charCenterX - (frameW * 0.5f)) * s_knight2DAssets.worldPerSrcPx;
+						float yBot = -s_knight2DAssets.bottomPadPx * s_knight2DAssets.worldPerSrcPx;
+						float yTop = yBot + spriteH;
+
+						float rad = glm::radians(player.facingAngle);
+						glm::vec3 unitForward(-std::sin(rad), 0.0f, -std::cos(rad));
+						glm::vec3 camRight = activeCam.getXAxis();
+						float rightDot = glm::dot(unitForward, camRight);
+						if (rightDot < -0.15f)
+							kState.facingLeft = true;
+						else if (rightDot > 0.15f)
+							kState.facingLeft = false;
+
+						float u0 = (float)frameIdx / (float)sh.numFrames;
+						float u1 = (float)(frameIdx + 1) / (float)sh.numFrames;
+						float effShiftX = centerShiftX;
+						if (kState.facingLeft) {
+							std::swap(u0, u1);
+							effShiftX = -centerShiftX;
+						}
+
+						ofMesh kQuad;
+						kQuad.setMode(OF_PRIMITIVE_TRIANGLES);
+						kQuad.addVertex(glm::vec3(-halfW - effShiftX, yBot, 0.0f));
+						kQuad.addTexCoord(glm::vec2(u0, 1.0f));
+						kQuad.addVertex(glm::vec3(halfW - effShiftX, yBot, 0.0f));
+						kQuad.addTexCoord(glm::vec2(u1, 1.0f));
+						kQuad.addVertex(glm::vec3(halfW - effShiftX, yTop, 0.0f));
+						kQuad.addTexCoord(glm::vec2(u1, 0.0f));
+						kQuad.addVertex(glm::vec3(-halfW - effShiftX, yTop, 0.0f));
+						kQuad.addTexCoord(glm::vec2(u0, 0.0f));
+						kQuad.addIndex(0);
+						kQuad.addIndex(1);
+						kQuad.addIndex(2);
+						kQuad.addIndex(0);
+						kQuad.addIndex(2);
+						kQuad.addIndex(3);
+
+						float yaw = shouldFlipCamera() ? 180.0f : 0.0f;
+						if (shaderWasBound) pbrShader.end();
+
+						ofPushStyle();
+						ofDisableLighting();
+						glDisable(GL_CULL_FACE);
+						ofEnableDepthTest();
+						glDepthMask(GL_TRUE);
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+
+						s_sprite2DShader.begin();
+						s_sprite2DShader.setUniform4f("uColor", 1.0f, 1.0f, 1.0f, 1.0f);
+						s_sprite2DShader.setUniformTexture("tex0", sh.img.getTexture(), 0);
+
+						ofPushMatrix();
+						ofTranslate(pos.x, pos.y, pos.z);
+						ofRotateYDeg(yaw);
+						ofRotateXDeg(-15.0f);
+						kQuad.draw();
+						ofPopMatrix();
+
+						s_sprite2DShader.end();
+
+						ofEnableLighting();
+						safePopStyle();
+
+						if (shaderWasBound) pbrShader.begin();
+					}
+				}
+				ofSetColor(255, 255, 255, 255);
+				glEnable(GL_COLOR_MATERIAL);
+				continue;
+			}
+
 			ofxAssimpModelLoader * currentModel = getModelForPlayer(player);
 
 			// Fallback indicator if the .glb failed to load any meshes
@@ -23075,19 +23481,26 @@ void ofApp::drawGame() {
 				ofPopMatrix();
 			}
 
-			// 7c. DRAW REPLICATE QUEUED
+			// 7c. DRAW REPLICATE QUEUED (Billboard Icon)
 			if (player.replicateQueued) {
+				loadHudIcons();
 				ofPushMatrix();
-				ofTranslate(pos.x, currentOverheadY + 0.3f, pos.z);
-				currentOverheadY += 1.0f;
+				float bob = sin(ofGetElapsedTimef() * 2.5f) * 0.10f;
+				ofTranslate(pos.x, currentOverheadY + 0.4f + bob, pos.z);
+				currentOverheadY += 1.2f;
+
 				glm::vec3 camPos = activeCam.getPosition();
 				float angle = atan2(camPos.x - pos.x, camPos.z - pos.z) * RAD_TO_DEG;
 				ofRotateYDeg(angle);
-				float time = ofGetElapsedTimef();
-				float pulse = 0.8f + 0.2f * sin(time * 3.0f);
-				ofScale(0.015f * pulse, 0.015f * pulse, 0.015f * pulse);
-				ofSetColor(0, 255, 255);
-				SafeDrawText(uiFont, "Replicating", -45, 0);
+
+				if (s_hudReplicateImg.isAllocated()) {
+					float iconH = 1.1f;
+					float aspect = s_hudReplicateImg.getHeight() > 0 ? (s_hudReplicateImg.getWidth() / s_hudReplicateImg.getHeight()) : 1.0f;
+					float iconW = iconH * aspect;
+					ofEnableBlendMode(OF_BLENDMODE_ALPHA);
+					ofSetColor(255, 255, 255, 240);
+					s_hudReplicateImg.draw(-iconW * 0.5f, -iconH * 0.5f, iconW, iconH);
+				}
 				ofPopMatrix();
 			}
 
@@ -23590,87 +24003,137 @@ void ofApp::drawGame() {
 
 					if (foundIdx != -1) {
 						const Player & p = players[foundIdx];
-						ofxAssimpModelLoader * currentModel = &playerModel;
-						if (p.inTortoiseForm)
-							currentModel = &tortoiseModel;
-						else if (p.inGhostForm)
-							currentModel = &ghostModel;
-						else if (p.isSkeleton)
-							currentModel = &skeletonModel;
-						else if (p.isGolem) {
-							if (p.minionTexture == &golemTexElectric && s_golemElectricModel.getMeshCount() > 0)
-								currentModel = &s_golemElectricModel;
-							else if (p.minionTexture == &golemTexFire && s_golemFireModel.getMeshCount() > 0)
-								currentModel = &s_golemFireModel;
-							else
-								currentModel = &golemModel;
-						} else if (p.isWolf)
-							currentModel = &wolfModel;
-						else if (p.isHellhound)
-							currentModel = &hellhoundModel;
-						else if (p.isDemon)
-							currentModel = &demonModel;
-						else if (p.isKoboldKing)
-							currentModel = &koboldKingModel;
-						else if (p.isKobold) {
-							ofxAssimpModelLoader * koboldVariants[4] = {
-								&s_koboldBigNoseModel,
-								&s_koboldDaggerModel,
-								&s_koboldDrummerModel,
-								&s_koboldExplorerModel
-							};
-							int kIdx = getKoboldVariantIndex(p);
-							currentModel = (koboldVariants[kIdx]->getMeshCount() > 0) ? koboldVariants[kIdx] : &koboldModel;
-						} else if (p.isFaerie)
-							currentModel = &faerieModel;
-						else if (p.isWallUnit)
-							currentModel = &wallUnitModel;
-						else if (p.isAssistant)
-							currentModel = &assistantModel;
-						else if (!p.isMinion && p.playerID >= 0 && p.playerID < 4) {
-							const std::string & skin = g_playerCustomSkins[p.playerID];
-							if (skin == "WallUnit")
-								currentModel = &wallUnitModel;
-							else if (skin == "Golem")
-								currentModel = &golemModel;
-							else if (skin == "Faerie")
-								currentModel = &faerieModel;
-							else if (skin == "Demon")
+						if (isPlayer2DKnight(p)) {
+							load2DKnightSprites();
+							if (s_knight2DAssets.loaded && s_knight2DAssets.sheets[KNIGHT_IDLE].img.isAllocated()) {
+								const auto & sh = s_knight2DAssets.sheets[KNIGHT_IDLE];
+								float frameW = sh.img.getWidth() / (float)sh.numFrames;
+								float frameH = sh.img.getHeight();
+								float spriteW = frameW * s_knight2DAssets.worldPerSrcPx;
+								float spriteH = frameH * s_knight2DAssets.worldPerSrcPx;
+								float halfW = spriteW * 0.5f;
+								float yBot = -s_knight2DAssets.bottomPadPx * s_knight2DAssets.worldPerSrcPx;
+								float yTop = yBot + spriteH;
+								float u1 = 1.0f / (float)sh.numFrames;
+								ofMesh gQuad;
+								gQuad.setMode(OF_PRIMITIVE_TRIANGLES);
+								gQuad.addVertex(glm::vec3(-halfW, yBot, 0.0f));
+								gQuad.addTexCoord(glm::vec2(0.0f, 1.0f));
+								gQuad.addVertex(glm::vec3(halfW, yBot, 0.0f));
+								gQuad.addTexCoord(glm::vec2(u1, 1.0f));
+								gQuad.addVertex(glm::vec3(halfW, yTop, 0.0f));
+								gQuad.addTexCoord(glm::vec2(u1, 0.0f));
+								gQuad.addVertex(glm::vec3(-halfW, yTop, 0.0f));
+								gQuad.addTexCoord(glm::vec2(0.0f, 0.0f));
+								gQuad.addIndex(0);
+								gQuad.addIndex(1);
+								gQuad.addIndex(2);
+								gQuad.addIndex(0);
+								gQuad.addIndex(2);
+								gQuad.addIndex(3);
+
+								glm::vec3 startWorld = gridToWorld(entry.fromX, entry.fromY);
+								float yaw = shouldFlipCamera() ? 180.0f : 0.0f;
+								ofPushStyle();
+								safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+								ofSetColor(255, 255, 255, 110);
+								ofEnableDepthTest();
+								glDepthMask(GL_FALSE);
+								ofPushMatrix();
+								ofTranslate(startWorld.x, 0.0f, startWorld.z);
+								ofRotateYDeg(yaw);
+								ofRotateXDeg(-15.0f);
+								sh.img.getTexture().bind();
+								gQuad.draw();
+								sh.img.getTexture().unbind();
+								ofPopMatrix();
+								glDepthMask(GL_TRUE);
+								safeDisableBlendMode();
+								safePopStyle();
+							}
+						} else {
+							ofxAssimpModelLoader * currentModel = &playerModel;
+							if (p.inTortoiseForm)
+								currentModel = &tortoiseModel;
+							else if (p.inGhostForm)
+								currentModel = &ghostModel;
+							else if (p.isSkeleton)
+								currentModel = &skeletonModel;
+							else if (p.isGolem) {
+								if (p.minionTexture == &golemTexElectric && s_golemElectricModel.getMeshCount() > 0)
+									currentModel = &s_golemElectricModel;
+								else if (p.minionTexture == &golemTexFire && s_golemFireModel.getMeshCount() > 0)
+									currentModel = &s_golemFireModel;
+								else
+									currentModel = &golemModel;
+							} else if (p.isWolf)
+								currentModel = &wolfModel;
+							else if (p.isHellhound)
+								currentModel = &hellhoundModel;
+							else if (p.isDemon)
 								currentModel = &demonModel;
-							else if (!skin.empty() && skin != "Wizard") {
-								if (ofxAssimpModelLoader * customMdl = getOrLoadCustomSkinModel(skin, this)) {
-									currentModel = customMdl;
+							else if (p.isKoboldKing)
+								currentModel = &koboldKingModel;
+							else if (p.isKobold) {
+								ofxAssimpModelLoader * koboldVariants[4] = {
+									&s_koboldBigNoseModel,
+									&s_koboldDaggerModel,
+									&s_koboldDrummerModel,
+									&s_koboldExplorerModel
+								};
+								int kIdx = getKoboldVariantIndex(p);
+								currentModel = (koboldVariants[kIdx]->getMeshCount() > 0) ? koboldVariants[kIdx] : &koboldModel;
+							} else if (p.isFaerie)
+								currentModel = &faerieModel;
+							else if (p.isWallUnit)
+								currentModel = &wallUnitModel;
+							else if (p.isAssistant)
+								currentModel = &assistantModel;
+							else if (!p.isMinion && p.playerID >= 0 && p.playerID < 4) {
+								const std::string & skin = g_playerCustomSkins[p.playerID];
+								if (skin == "WallUnit")
+									currentModel = &wallUnitModel;
+								else if (skin == "Golem")
+									currentModel = &golemModel;
+								else if (skin == "Faerie")
+									currentModel = &faerieModel;
+								else if (skin == "Demon")
+									currentModel = &demonModel;
+								else if (!skin.empty() && skin != "Wizard") {
+									if (ofxAssimpModelLoader * customMdl = getOrLoadCustomSkinModel(skin, this)) {
+										currentModel = customMdl;
+									}
 								}
 							}
-						}
 
-						glm::vec3 startWorld = gridToWorld(entry.fromX, entry.fromY);
-						glm::mat4 modelMat(1.0f);
-						modelMat = glm::translate(modelMat, glm::vec3(startWorld.x, 0.0f, startWorld.z));
-						modelMat = modelMat * glm::rotate(glm::mat4(1.0f), glm::radians(p.facingAngle), glm::vec3(0, 1, 0));
-						float modelVisualScale = getModelVisualScale(currentModel);
-						modelMat = modelMat * glm::scale(glm::mat4(1.0f), glm::vec3(modelVisualScale, -modelVisualScale, modelVisualScale));
+							glm::vec3 startWorld = gridToWorld(entry.fromX, entry.fromY);
+							glm::mat4 modelMat(1.0f);
+							modelMat = glm::translate(modelMat, glm::vec3(startWorld.x, 0.0f, startWorld.z));
+							modelMat = modelMat * glm::rotate(glm::mat4(1.0f), glm::radians(p.facingAngle), glm::vec3(0, 1, 0));
+							float modelVisualScale = getModelVisualScale(currentModel);
+							modelMat = modelMat * glm::scale(glm::mat4(1.0f), glm::vec3(modelVisualScale, -modelVisualScale, modelVisualScale));
 
-						ofPushStyle();
-						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-						ofSetColor(255, 255, 255, 110); // Translucent ghostly model
-						ofEnableDepthTest();
-						glDepthMask(GL_FALSE);
+							ofPushStyle();
+							safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+							ofSetColor(255, 255, 255, 110); // Translucent ghostly model
+							ofEnableDepthTest();
+							glDepthMask(GL_FALSE);
 
-						ofPushMatrix();
-						ofMultMatrix(modelMat);
-						ofMultMatrix(currentModel->getModelMatrix());
-						for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
 							ofPushMatrix();
-							ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
-							drawCachedModelMeshFaces(currentModel, mi);
+							ofMultMatrix(modelMat);
+							ofMultMatrix(currentModel->getModelMatrix());
+							for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
+								ofPushMatrix();
+								ofMultMatrix(currentModel->getMeshHelper(mi).matrix);
+								drawCachedModelMeshFaces(currentModel, mi);
+								ofPopMatrix();
+							}
 							ofPopMatrix();
-						}
-						ofPopMatrix();
 
-						glDepthMask(GL_TRUE);
-						safeDisableBlendMode();
-						safePopStyle();
+							glDepthMask(GL_TRUE);
+							safeDisableBlendMode();
+							safePopStyle();
+						}
 					}
 				}
 			} else if (entry.hasTracers && entry.casterX != -1 && entry.targetX != -1) {
@@ -25177,6 +25640,25 @@ void ofApp::drawGame() {
 		}
 	}
 
+	static bool s_hudReplicateAttempted = false;
+	static ofImage s_hudReplicateImg;
+	if (!s_hudReplicateAttempted) {
+		s_hudReplicateAttempted = true;
+		const char * repPaths[] = {
+			"UI/HUD/Replicate.png",
+			"UI/HUD/Replicate.PNG",
+			"data/UI/HUD/Replicate.png",
+			"bin/data/UI/HUD/Replicate.png"
+		};
+		for (const char * rp : repPaths) {
+			if (ofFile(rp).exists() && s_hudReplicateImg.load(rp)) {
+				s_hudReplicateImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+				s_hudReplicateImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+				break;
+			}
+		}
+	}
+
 	// --- 1. MOVEMENT PATH AP COST BADGE (CIRCULAR WITH -X NUMBER) ---
 	bool showAutoMoveBadge = isMyTurn() && isCurrentPlayerLocal()
 		&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1 && hoveredCardIndex == -1 && !isPlayerAnimating;
@@ -25525,17 +26007,36 @@ void ofApp::drawGame() {
 					if (extraC <= 0) extraC = 1;
 					hoverExtraDraws = baseD + extraC;
 				}
+				bool hoverHasRep = u.replicateQueued;
 
-				if (totalLuck > 0 || hoverExtraDraws > 0) {
+				if (totalLuck > 0 || hoverExtraDraws > 0 || hoverHasRep) {
 					float hoverCloverSz = 42.0f * uiScaleLocal;
 					float hoverFanH = 40.0f * uiScaleLocal;
 					float hoverFanCardH = hoverFanH * 0.86f;
 					float hoverFanCardW = hoverFanCardH * (kCardPixelWidth / kCardPixelHeight);
 					int hoverFanCount = std::min(4, hoverExtraDraws);
 					float hoverFanW = (hoverExtraDraws > 0) ? (hoverFanCardW + (float)std::max(0, hoverFanCount - 1) * (hoverFanCardW * 0.42f) + 8.0f * uiScaleLocal) : 0.0f;
-					float iconGap = (totalLuck > 0 && hoverExtraDraws > 0) ? (10.0f * uiScaleLocal) : 0.0f;
-					float rowW = (totalLuck > 0 ? hoverCloverSz : 0.0f) + iconGap + hoverFanW;
-					float rowH = std::max(totalLuck > 0 ? hoverCloverSz : 0.0f, hoverExtraDraws > 0 ? hoverFanH : 0.0f);
+					float hoverRepH = 40.0f * uiScaleLocal;
+					float hoverRepW = (hoverHasRep && s_hudReplicateImg.isAllocated() && s_hudReplicateImg.getHeight() > 0)
+						? (hoverRepH * (s_hudReplicateImg.getWidth() / s_hudReplicateImg.getHeight()))
+						: (hoverHasRep ? hoverRepH : 0.0f);
+					float iconGap = 10.0f * uiScaleLocal;
+
+					float rowW = 0.0f;
+					auto addHoverItemW = [&](float w) {
+						if (w <= 0.0f) return;
+						if (rowW > 0.0f) rowW += iconGap;
+						rowW += w;
+					};
+					if (totalLuck > 0) addHoverItemW(hoverCloverSz);
+					if (hoverExtraDraws > 0) addHoverItemW(hoverFanW);
+					if (hoverHasRep) addHoverItemW(hoverRepW);
+
+					float rowH = 0.0f;
+					if (totalLuck > 0) rowH = std::max(rowH, hoverCloverSz);
+					if (hoverExtraDraws > 0) rowH = std::max(rowH, hoverFanH);
+					if (hoverHasRep) rowH = std::max(rowH, hoverRepH);
+
 					float rowTopY = infoY - rowH * 0.22f;
 					float rowCenterY = rowTopY + rowH * 0.5f;
 					float curX = sp.x - rowW * 0.5f;
@@ -25585,6 +26086,23 @@ void ofApp::drawGame() {
 
 					if (hoverExtraDraws > 0) {
 						drawMiniCardFan(curX + hoverFanW * 0.5f, rowCenterY, hoverFanH, hoverExtraDraws);
+						curX += hoverFanW + iconGap;
+					}
+
+					if (hoverHasRep && s_hudReplicateImg.isAllocated()) {
+						ofRectangle repRect(
+							std::round(curX),
+							std::round(rowCenterY - hoverRepH * 0.5f),
+							std::round(hoverRepW),
+							std::round(hoverRepH));
+						if (!(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofPushStyle();
+							ofSetColor(255, 255, 255, 255);
+							s_hudReplicateImg.draw(repRect);
+							ofPopStyle();
+							TEXT_PASS_END()
+						}
 					}
 
 					infoY = rowTopY + rowH + (12.0f * uiScaleLocal);
@@ -25613,9 +26131,6 @@ void ofApp::drawGame() {
 				}
 				if (u.summonedOnTurnCycle == globalTurnCounter) {
 					lines.push_back("Summoning Sickness");
-				}
-				if (u.replicateQueued) {
-					lines.push_back("Replicate Active");
 				}
 
 				// Weaknesses
@@ -26149,6 +26664,8 @@ void ofApp::drawGame() {
 
 		auto drawPlayerStatuses = [&](Player * tgtPlayer, float anchorX, float ceilingY, bool alignRight) {
 			if (!tgtPlayer) return;
+			loadHudIcons();
+
 			int tgtIdx = findPlayerIndexByID(tgtPlayer->playerID);
 			int passiveLuck = (tgtIdx >= 0) ? computePassiveLuck(tgtIdx) : 0;
 			int totalLuck = tgtPlayer->luck + passiveLuck;
@@ -26183,13 +26700,14 @@ void ofApp::drawGame() {
 				extraDrawTotal = baseDraw + stackedExtra;
 			}
 
+			bool hasRep = tgtPlayer->replicateQueued;
+
 			struct StatusEntry {
 				std::string text;
 				ofColor color;
 				std::string tooltip;
 			};
 			std::vector<StatusEntry> entries;
-			if (tgtPlayer->replicateQueued) entries.push_back({ "Replicate", ofColor::cyan, "Replicate: Next card played will be copied to hand" });
 			if (tgtPlayer->nextTurnAPBonus > 0) entries.push_back({ "+" + ofToString(tgtPlayer->nextTurnAPBonus) + " AP Next Turn", ofColor::green, "Grants extra Action Points next turn" });
 			if (tgtPlayer->strengthenElementsTurnsRemaining > 0) entries.push_back({ "Elem Buff (" + ofToString(tgtPlayer->strengthenElementsTurnsRemaining) + ")", ofColor::orange, "Strengthen Elements: Copies Fire/Electric cards to hand" });
 			if (tgtPlayer->necroSkeletonBuffTurns > 0) entries.push_back({ "Necro Buff (" + ofToString(tgtPlayer->necroSkeletonBuffTurns) + ")", ofColor(160, 80, 255), "Skeletons share Luck and deal +" + ofToString(tgtPlayer->necroSkeletonExtraDmg) + " damage" });
@@ -26201,12 +26719,12 @@ void ofApp::drawGame() {
 			if (tgtPlayer->isParalyzed) entries.push_back({ "Paralyzed", ofColor::yellow, "Paralyzed: Coin flip at start of turn (2 Heads cures)" });
 			if (tgtPlayer->sleepTurnsRemaining > 0) entries.push_back({ "Sleeping (" + ofToString(tgtPlayer->sleepTurnsRemaining) + ")", ofColor::cyan, "Sleeping: Skips turn. Wakes up upon taking damage or when timer expires" });
 
-			bool hasIconRow = (totalLuck > 0 || extraDrawTotal > 0 || !hudDice.empty());
+			bool hasIconRow = (totalLuck > 0 || extraDrawTotal > 0 || hasRep || !hudDice.empty());
 			if (!hasIconRow && entries.empty()) return;
 
 			float curY = ceilingY - (8.0f * scale);
 
-			// 1. Visual Icon Row: Clover Luck Badge + Extra Draw Card Fan + Spinning HUD AP Dice
+			// 1. Visual Icon Row: Clover Luck Badge + Extra Draw Card Fan + Replicate Icon + Spinning HUD AP Dice
 			if (hasIconRow) {
 				float cloverSz = std::max(51.0f, 57.0f * scale);
 				float fanH = std::max(44.0f, 48.0f * scale);
@@ -26214,12 +26732,18 @@ void ofApp::drawGame() {
 				float fanCardW = fanCardH * (kCardPixelWidth / kCardPixelHeight);
 				int fanDisplayCount = std::min(4, extraDrawTotal);
 				float fanW = (extraDrawTotal > 0) ? (fanCardW + (float)std::max(0, fanDisplayCount - 1) * (fanCardW * 0.42f) + 10.0f * scale) : 0.0f;
+				float repH = std::max(44.0f, 48.0f * scale);
+				float repAspect = (s_hudReplicateImg.isAllocated() && s_hudReplicateImg.getHeight() > 0)
+					? (s_hudReplicateImg.getWidth() / s_hudReplicateImg.getHeight())
+					: 1.0f;
+				float repW = hasRep ? (repH * repAspect) : 0.0f;
 				float diceSz = std::max(34.0f, 38.0f * scale);
 				float iconGap = 8.0f * scale;
 
 				float rowMaxH = 0.0f;
 				if (totalLuck > 0) rowMaxH = std::max(rowMaxH, cloverSz);
 				if (extraDrawTotal > 0) rowMaxH = std::max(rowMaxH, fanH);
+				if (hasRep) rowMaxH = std::max(rowMaxH, repH);
 				if (!hudDice.empty()) rowMaxH = std::max(rowMaxH, diceSz);
 
 				float rowW = 0.0f;
@@ -26230,6 +26754,7 @@ void ofApp::drawGame() {
 				};
 				if (totalLuck > 0) appendRowItemW(cloverSz);
 				if (extraDrawTotal > 0) appendRowItemW(fanW);
+				if (hasRep) appendRowItemW(repW);
 				if (!hudDice.empty()) {
 					appendRowItemW((float)hudDice.size() * diceSz + (float)(hudDice.size() - 1) * iconGap);
 				}
@@ -26294,6 +26819,27 @@ void ofApp::drawGame() {
 					}
 
 					cursorX += fanW + iconGap;
+				}
+
+				if (hasRep) {
+					float repTopY = curY - rowMaxH * 0.5f - repH * 0.5f;
+					ofRectangle repRect(std::round(cursorX), std::round(repTopY), std::round(repW), std::round(repH));
+					if (s_hudReplicateImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofSetColor(255, 255, 255, 255);
+						s_hudReplicateImg.draw(repRect);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+
+					if (repRect.inside(ofGetMouseX(), ofGetMouseY())) {
+						isShowingTooltip = true;
+						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
+						tooltipText = "Replicate: Next card played will be copied to hand";
+					}
+
+					cursorX += repW + iconGap;
 				}
 
 				if (!hudDice.empty()) {
@@ -34382,6 +34928,10 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 		currentEffectSequence.blackboard[1] = wallUnitIdx;
 
 		if (safeChoice == "push" || safeChoice == "PUSH") {
+			if (!headless && !isFastForwarding && isPlayer2DKnight(players[currentPlayerIndex])) {
+				trigger2DKnightAnim(players[currentPlayerIndex].playerID, KNIGHT_ATTACK1);
+				players[currentPlayerIndex].facingAngle = glm::degrees(atan2((float)dir.x, (float)dir.y)) + 180.0f;
+			}
 			magicHandPushDir = dir;
 
 			magicHandPushedUnitIndex = -1;
@@ -38745,6 +39295,10 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			}
 
 			if (targetIdx != -1) {
+				if (!headless && !isFastForwarding && isPlayer2DKnight(players[currentPlayerIndex])) {
+					trigger2DKnightAnim(players[currentPlayerIndex].playerID, KNIGHT_ATTACK1);
+					players[currentPlayerIndex].facingAngle = glm::degrees(atan2((float)(targetX - players[currentPlayerIndex].x), (float)(targetY - players[currentPlayerIndex].y))) + 180.0f;
+				}
 				if (!isProcessingEffect) beginEffectSequence();
 
 				currentEffectSequence.blackboard[0] = 3;
@@ -41838,6 +42392,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			switch (op.data.modifyStat.statType) {
 			case 0: // HP
 				target.health = std::max(0, std::min(target.health + delta, target.maxHealth));
+				if (delta < 0 && target.health > 0 && !headless && !isFastForwarding && isPlayer2DKnight(target)) {
+					trigger2DKnightAnim(target.playerID, KNIGHT_HURT);
+				}
 				break;
 			case 1: // MaxHP
 				target.maxHealth += delta;
@@ -41855,6 +42412,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.block += delta;
 				if (delta != 0) {
 					if (delta > 0) {
+						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
+							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
+						}
 						int expCycle = globalTurnCounter + 1;
 						if (targetIndex < currentPlayerIndex) expCycle = globalTurnCounter + 2;
 						target.defenseCycle = expCycle;
@@ -41863,7 +42423,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					std::string s = (delta > 0 ? "+" : "") + ofToString(delta) + " Block";
 					queueFloatingTextVisual(tPos, s, ofColor::gray);
 					if (delta > 0) {
-						// FIX: Trigger only if the Tortoise ITSELF gains Defense on its own turn!
 						bool isSpike = false;
 						if (target.inTortoiseForm && targetIndex == currentPlayerIndex) isSpike = true;
 
@@ -41875,6 +42434,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.barrier += delta;
 				if (delta != 0) {
 					if (delta > 0) {
+						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
+							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
+						}
 						int expCycle = globalTurnCounter + 1;
 						if (targetIndex < currentPlayerIndex) expCycle = globalTurnCounter + 2;
 						target.defenseCycle = expCycle;
@@ -41884,7 +42446,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					queueFloatingTextVisual(tPos, s, ofColor::hotPink);
 
 					if (delta > 0) {
-						// FIX: Trigger only if the Tortoise ITSELF gains Defense on its own turn!
 						bool isSpike = false;
 						if (target.inTortoiseForm && targetIndex == currentPlayerIndex) isSpike = true;
 
@@ -41896,6 +42457,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.holyBlock += delta;
 				if (delta != 0) {
 					if (delta > 0) {
+						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
+							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
+						}
 						int expCycle = globalTurnCounter + 1;
 						if (targetIndex < currentPlayerIndex) expCycle = globalTurnCounter + 2;
 						target.defenseCycle = expCycle;
@@ -41905,7 +42469,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					queueFloatingTextVisual(tPos, s, ofColor::yellow);
 
 					if (delta > 0) {
-						// FIX: Trigger only if the Tortoise ITSELF gains Defense on its own turn!
 						bool isSpike = false;
 						if (target.inTortoiseForm && targetIndex == currentPlayerIndex) isSpike = true;
 
@@ -41917,6 +42480,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.ward += delta;
 				if (delta != 0) {
 					if (delta > 0) {
+						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
+							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
+						}
 						int expCycle = globalTurnCounter + 1;
 						if (targetIndex < currentPlayerIndex) expCycle = globalTurnCounter + 2;
 						target.defenseCycle = expCycle;
@@ -41926,7 +42492,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					queueFloatingTextVisual(tPos, s, ofColor::black);
 
 					if (delta > 0) {
-						// FIX: Trigger only if the Tortoise ITSELF gains Defense on its own turn!
 						bool isSpike = false;
 						if (target.inTortoiseForm && targetIndex == currentPlayerIndex) isSpike = true;
 
@@ -41942,6 +42507,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.fortification += delta;
 				if (delta != 0) {
 					if (delta > 0) {
+						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
+							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
+						}
 						int expCycle = globalTurnCounter + 1;
 						if (targetIndex < currentPlayerIndex) expCycle = globalTurnCounter + 2;
 						target.defenseCycle = expCycle;
@@ -41951,7 +42519,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					queueFloatingTextVisual(tPos, s, ofColor(55, 55, 65));
 
 					if (delta > 0) {
-						// FIX: Trigger only if the Tortoise ITSELF gains Defense on its own turn!
 						bool isSpike = false;
 						if (target.inTortoiseForm && targetIndex == currentPlayerIndex) isSpike = true;
 
@@ -45200,6 +45767,25 @@ CardPlayResult ofApp::playCard(int cardIndex, int targetX, int targetY) {
 
 	// --- 3. COMMON CLEANUP ---
 	if (playedSuccessfully) {
+		if (!headless && !isFastForwarding && isPlayer2DKnight(currentPlayer)) {
+			if (playedCard.type == CARD_STAB) {
+				trigger2DKnightAnim(currentPlayer.playerID, KNIGHT_ATTACK3);
+			} else if (playedCard.type == CARD_SLASH) {
+				trigger2DKnightAnim(currentPlayer.playerID, KNIGHT_ATTACK2);
+			} else if (playedCard.damageType == DAMAGE_PHYSICAL
+				&& (playedCard.type != CARD_FORTIFY || !currentCardOutcome.attackTargetIndices.empty())
+				&& (playedCard.baseDamage > 0 || playedCard.damageDiceNum > 0
+					|| playedCard.type == CARD_SHIELD_BASH || playedCard.type == CARD_MASTER_FIST
+					|| playedCard.type == CARD_ROCK_CRUSH || playedCard.type == CARD_DRAIN_PUNCH
+					|| playedCard.type == CARD_VAMPIRE_BITE || playedCard.type == CARD_FLAIL
+					|| playedCard.type == CARD_FLURRY_OF_FISTS)) {
+				trigger2DKnightAnim(currentPlayer.playerID, KNIGHT_ATTACK1);
+			}
+			if (targetX != currentPlayer.x || targetY != currentPlayer.y) {
+				currentPlayer.facingAngle = glm::degrees(atan2((float)(targetX - currentPlayer.x), (float)(targetY - currentPlayer.y))) + 180.0f;
+			}
+		}
+
 		currentAP -= costToPay;
 		// Mark AP as paid for this card outcome so applyCardOutcomeEffects doesn't double-deduct
 		currentCardOutcome.apPaid = true;
@@ -51332,6 +51918,7 @@ void ofApp::cleanupGame() {
 	s_risingWalls.clear();
 	s_moldingWalls.clear();
 	s_risingMinions.clear();
+	s_knight2DStates.clear();
 	activeDiceRolls.clear();
 	activeCardDisplays.clear();
 	activeStolenCardAnimations.clear();
