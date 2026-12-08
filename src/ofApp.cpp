@@ -25250,6 +25250,132 @@ void ofApp::drawGame() {
 				drawPixelTextCentered(uiFont, unitName, sp.x, infoY, textScale * 1.05f, ofColor::white, 2, ofColor::black);
 				infoY += lineStep;
 
+				// Line 2: Mini 2D/Screen-Space AP Dice & Coin (no "AP" text)
+				std::vector<int> apMiniDiceSides;
+				int apFlatBonus = 0;
+
+				if (u.isAssistant) {
+					apMiniDiceSides.push_back(2); // Coin
+				} else if (u.nextTurnD10AP) {
+					apMiniDiceSides.push_back(10); // Hasten active -> switches to d10
+				} else if (u.isMagicWallUnit) {
+					apMiniDiceSides.push_back(g_modifierExperimentalBalancing ? 4 : 6);
+				} else if (u.isMinion) {
+					int apN = (u.minionAPDiceNum > 0) ? u.minionAPDiceNum : 1;
+					int apS = (u.minionAPDiceSides > 0) ? u.minionAPDiceSides : 6;
+					for (int di = 0; di < apN; ++di)
+						apMiniDiceSides.push_back(apS);
+					apFlatBonus += u.minionAPFlatBonus;
+				} else {
+					if (g_modifierExperimentalBalancing) {
+						apMiniDiceSides.push_back(4);
+						apFlatBonus += 2;
+					} else {
+						apMiniDiceSides.push_back(6);
+					}
+				}
+
+				// Extra AP dice (e.g., Rebalanced Hasten +1d4)
+				if (u.extraAPDiceNum > 0 && u.extraAPDiceSides > 0) {
+					for (int ei = 0; ei < u.extraAPDiceNum; ++ei)
+						apMiniDiceSides.push_back(u.extraAPDiceSides);
+				}
+
+				if (!apMiniDiceSides.empty()) {
+					float dieBoxSize = 26.0f * uiScaleLocal;
+					float dieGap = 6.0f * uiScaleLocal;
+					float diceRowW = (float)apMiniDiceSides.size() * dieBoxSize + (float)(apMiniDiceSides.size() - 1) * dieGap;
+
+					std::string flatStr = (apFlatBonus > 0) ? ("+" + ofToString(apFlatBonus)) : "";
+					float flatW = flatStr.empty() ? 0.0f : (uiFont.getStringBoundingBox(flatStr, 0, 0).width * textScale + 6.0f * uiScaleLocal);
+					float totalRowW = diceRowW + flatW;
+
+					float rowStartX = sp.x - totalRowW * 0.5f;
+					float dieCenterY = infoY + (dieBoxSize * 0.25f);
+
+					if (!g_isSecondPass) {
+						ofPushStyle();
+						ofEnableDepthTest();
+						glClear(GL_DEPTH_BUFFER_BIT);
+						glDepthMask(GL_TRUE);
+						ofDisableLighting();
+						glDisable(GL_CULL_FACE);
+
+						float nowSpin = ofGetElapsedTimef();
+						float baseR = dieBoxSize * 0.46f;
+
+						for (size_t di = 0; di < apMiniDiceSides.size(); ++di) {
+							int sides = apMiniDiceSides[di];
+							float dieCenterX = rowStartX + (float)di * (dieBoxSize + dieGap) + dieBoxSize * 0.5f;
+
+							ofPushMatrix();
+							ofTranslate(dieCenterX, dieCenterY, 0.0f);
+
+							if (sides == 2) {
+								float cScale = baseR * 0.54f;
+								ofScale(cScale, cScale, cScale);
+								ofRotateXDeg(18.0f);
+								ofRotateYDeg(nowSpin * 55.0f + (float)di * 35.0f);
+								ofRotateXDeg(90.0f);
+
+								glEnable(GL_COLOR_MATERIAL);
+								glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+								ofSetColor(255, 255, 255, 255);
+								coinFacesTexture.bind();
+								coinMesh.draw();
+								coinFacesTexture.unbind();
+								glDisable(GL_COLOR_MATERIAL);
+							} else {
+								float dScale = baseR;
+								ofMesh * dMesh = &d6Mesh;
+								ofTexture * dTex = &d6Texture;
+
+								if (sides == 4) {
+									dScale = baseR * 1.08f;
+									dMesh = &d4Mesh;
+									dTex = &d4Texture;
+								} else if (sides == 6) {
+									dScale = baseR * 0.72f;
+									dMesh = &d6Mesh;
+									dTex = &d6Texture;
+								} else if (sides == 10) {
+									dScale = baseR * 1.06f;
+									dMesh = &d10Mesh;
+									dTex = &d10Texture;
+								} else if (sides == 20) {
+									dScale = baseR * 1.04f;
+									dMesh = &d20Mesh;
+									dTex = &d20Texture;
+								}
+
+								ofScale(dScale, dScale, dScale);
+								ofRotateXDeg(18.0f);
+								ofRotateYDeg(180.0f + nowSpin * -40.0f + (float)di * 35.0f);
+								ofRotateZDeg(180.0f);
+
+								glDisable(GL_COLOR_MATERIAL);
+								ofSetColor(255, 255, 255, 255);
+								dTex->bind();
+								dMesh->draw();
+								dTex->unbind();
+							}
+
+							ofPopMatrix();
+						}
+
+						glBindTexture(GL_TEXTURE_2D, 0);
+						ofDisableDepthTest();
+						safePopStyle();
+					}
+
+					if (!flatStr.empty()) {
+						float flatX = rowStartX + diceRowW + (flatW * 0.5f);
+						drawPixelTextCentered(uiFont, flatStr, flatX, dieCenterY, textScale, ofColor::white, 2, ofColor::black);
+					}
+
+					infoY += dieBoxSize + (8.0f * uiScaleLocal);
+				}
+
 				std::vector<std::string> lines;
 
 				// Forms
@@ -25266,9 +25392,6 @@ void ofApp::drawGame() {
 				if (u.nextTurnAPBonus > 0) {
 					lines.push_back("+" + ofToString(u.nextTurnAPBonus) + " AP Next Turn");
 				}
-				if (u.nextTurnD10AP) {
-					lines.push_back("D10 AP");
-				}
 				if (u.strengthenElementsTurnsRemaining > 0) {
 					lines.push_back("Elem Buff (" + ofToString(u.strengthenElementsTurnsRemaining) + ")");
 				}
@@ -25282,20 +25405,8 @@ void ofApp::drawGame() {
 					lines.push_back("Kick: Free");
 				}
 
-				// Minion AP dice
-				if (u.isAssistant) {
-					if (g_modifierExperimentalBalancing) {
-						lines.push_back(u.assistantRerollUsedThisTurn ? "Reroll: Used" : "Reroll: Available");
-					}
-					lines.push_back("AP: Coinflip");
-				} else if (u.isMagicWallUnit) {
-					lines.push_back("AP: 1d6 (Magic Wall)");
-				} else if (u.isMinion) {
-					int apN = (u.minionAPDiceNum > 0) ? u.minionAPDiceNum : 1;
-					int apS = (u.minionAPDiceSides > 0) ? u.minionAPDiceSides : 6;
-					std::string apStr = "AP: " + ofToString(apN) + "d" + ofToString(apS);
-					if (u.minionAPFlatBonus > 0) apStr += "+" + ofToString(u.minionAPFlatBonus);
-					lines.push_back(apStr);
+				if (u.isAssistant && g_modifierExperimentalBalancing) {
+					lines.push_back(u.assistantRerollUsedThisTurn ? "Reroll: Used" : "Reroll: Available");
 				}
 
 				// Status Effects
