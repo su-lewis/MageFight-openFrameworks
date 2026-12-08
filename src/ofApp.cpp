@@ -4452,26 +4452,24 @@ static ofRectangle computeHandAreaRect(float screenW, float screenH) {
 	float sideInset = deckBottomGap;
 
 	float barPixelScale = std::max(2.0f, std::round(baseScale * 2.0f));
-	float heartW = 36.0f * barPixelScale;
-	float barOverlap = 4.0f * barPixelScale;
+	float heartW = 36.0f * barPixelScale * 1.25f;
+	float barOverlap = 5.0f * barPixelScale;
 	float maxHealthSpan = (11.0f + 14.0f * 9.0f) * barPixelScale; // 15-pip health bar width
-	float orbSize = 32.0f * barPixelScale;
-	float apOrbGap = 8.0f * baseScale;
 
 	float p0_heartX = sideInset + staticUICardWidth + (16.0f * baseScale);
-	float p0_apRight = p0_heartX + heartW - barOverlap + maxHealthSpan + apOrbGap + orbSize;
+	float p0_barRight = p0_heartX + heartW - barOverlap + maxHealthSpan;
 
 	float p1_deckLeft = screenW - staticUICardWidth - sideInset;
 	float p1_heartX = p1_deckLeft - (16.0f * baseScale) - heartW;
-	float p1_apLeft = p1_heartX + barOverlap - maxHealthSpan - apOrbGap - orbSize;
+	float p1_barLeft = p1_heartX + barOverlap - maxHealthSpan;
 
-	if (s_hudHandLeftLimit > 0.0f) p0_apRight = std::max(p0_apRight, s_hudHandLeftLimit);
-	if (s_hudHandRightLimit > 0.0f) p1_apLeft = std::min(p1_apLeft, s_hudHandRightLimit);
+	if (s_hudHandLeftLimit > 0.0f) p0_barRight = std::max(p0_barRight, s_hudHandLeftLimit);
+	if (s_hudHandRightLimit > 0.0f) p1_barLeft = std::min(p1_barLeft, s_hudHandRightLimit);
 
-	// Clearance buffer so cards never cross the right edge of P0's AP orb or left edge of P1's AP orb
+	// Clearance buffer so cards fill the freed space right up to the health bars
 	float padding = 14.0f * baseScale;
-	float left = p0_apRight + padding;
-	float right = p1_apLeft - padding;
+	float left = p0_barRight + padding;
+	float right = p1_barLeft - padding;
 
 	float handAreaWidth = std::max(0.0f, right - left);
 
@@ -20117,23 +20115,36 @@ void ofApp::prepareGameVisualState() {
 
 	if (hasUnlimitedAP) currentAP = 99;
 
-	if (s_settingsOneTileMove && currentState == STATE_GAMEPLAY && !g_isGameOver && !isReplayMode
+	if (currentState == STATE_GAMEPLAY && !g_isGameOver && !isReplayMode
 		&& isMyTurn() && isCurrentPlayerLocal() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()
 		&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1) {
 		selectedPieceGridX = players[currentPlayerIndex].x;
 		selectedPieceGridY = players[currentPlayerIndex].y;
-		calculateHighlights();
+
+		int mx = ofGetMouseX();
+		int my = ofGetMouseY();
+		bool overUiOverlay = endTurnButtonRect.inside(mx, my) || isShowingPileView || isHoveringPile || (isChatOpen && chatWindowRect.inside(mx, my));
 
 		if (hoveredCardIndex == -1 && !isPlayerAnimating && !isProcessingEffect && !isEarthquakeActive && currentAP >= 1) {
-			ofVec2f bPos = mouseToBoard(ofGetMouseX(), ofGetMouseY());
-			int gx = (int)floor(bPos.x);
-			int gy = (int)floor(bPos.y);
-			if (gx >= 0 && gx < BOARD_WIDTH && gy >= 0 && gy < BOARD_HEIGHT && board[gx][gy].isHighlighted) {
-				hoverPath = findShortestPath({ (float)selectedPieceGridX, (float)selectedPieceGridY }, { (float)gx, (float)gy });
+			calculateHighlights();
+			if (!overUiOverlay) {
+				ofVec2f bPos = mouseToBoard(mx, my);
+				int gx = (int)floor(bPos.x);
+				int gy = (int)floor(bPos.y);
+				if (gx >= 0 && gx < BOARD_WIDTH && gy >= 0 && gy < BOARD_HEIGHT && board[gx][gy].isHighlighted) {
+					hoverPath = findShortestPath({ (float)selectedPieceGridX, (float)selectedPieceGridY }, { (float)gx, (float)gy });
+				} else {
+					hoverPath.clear();
+				}
 			} else {
 				hoverPath.clear();
 			}
 		} else {
+			for (int bx = 0; bx < BOARD_WIDTH; ++bx) {
+				for (int by = 0; by < BOARD_HEIGHT; ++by) {
+					board[bx][by].isHighlighted = false;
+				}
+			}
 			hoverPath.clear();
 		}
 	}
@@ -23383,7 +23394,16 @@ void ofApp::drawGame() {
 				static bool cloverAttempted = false;
 				static ofImage cloverImage;
 				if (!cloverAttempted) {
-					cloverImage.load("Units/Assistant/Clover.png");
+					const char * cloverPaths[] = {
+						"UI/HUD/Clover.png",
+						"UI/HUD/Clover.PNG",
+						"data/UI/HUD/Clover.png",
+						"bin/data/UI/HUD/Clover.png",
+						"Units/Assistant/Clover.png"
+					};
+					for (const char * cp : cloverPaths) {
+						if (ofFile(cp).exists() && cloverImage.load(cp)) break;
+					}
 					if (cloverImage.isAllocated()) {
 						cloverImage.setAnchorPercent(0.5f, 0.5f);
 						// Force Linear filtering so it renders smoothly before any global pixel shaders are applied
@@ -23730,9 +23750,9 @@ void ofApp::drawGame() {
 		// (Outlines drawn earlier before per-tile loop)
 
 		// 5. Tactical Dungeon Trail: Clean connected path with directional step chevrons
-		bool showOneTilePath = s_settingsOneTileMove && isMyTurn() && isCurrentPlayerLocal()
+		bool showAutoMovePath = isMyTurn() && isCurrentPlayerLocal()
 			&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1 && hoveredCardIndex == -1 && !isPlayerAnimating;
-		if ((playerAction == PIECE_SELECTED || showOneTilePath) && hoverPath.size() > 1) {
+		if ((playerAction == PIECE_SELECTED || showAutoMovePath) && hoverPath.size() > 1) {
 			glDepthMask(GL_FALSE);
 			ofEnableDepthTest();
 			ofPushStyle();
@@ -24773,12 +24793,13 @@ void ofApp::drawGame() {
 		float tabW = 46.0f * scale;
 		float tabH = 34.0f * scale;
 		float tabGap = 6.0f * scale;
-		float marginFromDeck = 12.0f * scale;
+		float barPixelScaleTabs = std::max(2.0f, std::round(scale * 2.0f));
+		float p1OrbSizeTabs = 46.0f * barPixelScaleTabs;
 
 		float midY = (p1_discardRect.getBottom() + p1_deckRect.y) * 0.5f;
 		float totalH = (float)opponentIDs.size() * tabH + (float)(opponentIDs.size() - 1) * tabGap;
 		float startY = midY - (totalH * 0.5f);
-		float tabX = p1_deckRect.x - tabW - marginFromDeck;
+		float tabX = p1_deckRect.x - (16.0f * scale) - p1OrbSizeTabs - (10.0f * scale) - tabW;
 
 		auto getTabShortName = [](int id) -> std::string {
 			std::string fullName = getPlayerNameByID(id);
@@ -24847,6 +24868,7 @@ void ofApp::drawGame() {
 	// Pixel art sprite dimensions
 	const float heartNativeW = 36.0f;
 	const float heartNativeH = 33.0f;
+	const float heartScaleMult = 1.25f;
 	const float healthStartNativeW = 11.0f;
 	const float healthTileNativeW = 12.0f;
 	const float healthNativeH = 15.0f;
@@ -24863,7 +24885,7 @@ void ofApp::drawGame() {
 	float barPixelScale = std::max(2.0f, std::round(scale * 2.0f));
 
 	float healthBarWidth = 214.0f * barPixelScale;
-	float healthBarHeight = heartNativeH * barPixelScale;
+	float healthBarHeight = heartNativeH * barPixelScale * heartScaleMult;
 
 	struct HealthBarLayoutOut {
 		float ceilingY = 0.0f;
@@ -24900,15 +24922,15 @@ void ofApp::drawGame() {
 			TEXT_PASS_END()
 		};
 
-		float heartW = heartNativeW * barPixelScale;
-		float heartH = heartNativeH * barPixelScale;
+		float heartW = heartNativeW * barPixelScale * heartScaleMult;
+		float heartH = heartNativeH * barPixelScale * heartScaleMult;
 
 		// Anchor local player heart next to P0 deck; anchor opponent heart to the left of P1 deck
 		float heartX = !isOpponent ? (p0_deckRect.getRight() + (16.0f * scale)) : (p1_deckRect.getLeft() - (16.0f * scale) - heartW);
 		float heartY = y + std::max(0.0f, (healthBarHeight - heartH) * 0.5f);
 
 		// Overlap between Heart and Health Segment 1
-		float barGap = -4.0f * barPixelScale;
+		float barGap = -5.0f * barPixelScale;
 		float segOriginX = isOpponent ? (heartX - barGap) : (heartX + heartW + barGap);
 
 		float row1HealthY = heartY + (heartH * 0.54f) - (healthNativeH * barPixelScale * 0.5f);
@@ -25092,10 +25114,30 @@ void ofApp::drawGame() {
 		return out;
 	};
 
+	static bool s_hudCloverAttempted = false;
+	static ofImage s_hudCloverImg;
+	if (!s_hudCloverAttempted) {
+		s_hudCloverAttempted = true;
+		const char * cloverPaths[] = {
+			"UI/HUD/Clover.png",
+			"UI/HUD/Clover.PNG",
+			"data/UI/HUD/Clover.png",
+			"bin/data/UI/HUD/Clover.png",
+			"Units/Assistant/Clover.png"
+		};
+		for (const char * cp : cloverPaths) {
+			if (ofFile(cp).exists() && s_hudCloverImg.load(cp)) {
+				s_hudCloverImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+				s_hudCloverImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+				break;
+			}
+		}
+	}
+
 	// --- 1. MOVEMENT PATH AP COST BADGE (CIRCULAR WITH -X NUMBER) ---
-	bool showOneTileBadge = s_settingsOneTileMove && isMyTurn() && isCurrentPlayerLocal()
+	bool showAutoMoveBadge = isMyTurn() && isCurrentPlayerLocal()
 		&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1 && hoveredCardIndex == -1 && !isPlayerAnimating;
-	if ((playerAction == PIECE_SELECTED || showOneTileBadge) && hoverPath.size() > 1) {
+	if ((playerAction == PIECE_SELECTED || showAutoMoveBadge) && hoverPath.size() > 1) {
 		int apCost = (int)hoverPath.size() - 1;
 		glm::vec3 destWorld = gridToWorld(hoverPath.back().x, hoverPath.back().y);
 		glm::vec3 destScreen = getActiveCamera().worldToScreen(destWorld + glm::vec3(0, 0.4f, 0));
@@ -25127,6 +25169,83 @@ void ofApp::drawGame() {
 			safePopStyle();
 		}
 	}
+
+	auto drawMiniDiceRow2D = [&](const std::vector<int> & diceSidesList, float rowStartX, float dieCenterY, float dieBoxSize, float dieGap) {
+		if (diceSidesList.empty() || g_isSecondPass) return;
+
+		ofPushStyle();
+		ofEnableDepthTest();
+		glClear(GL_DEPTH_BUFFER_BIT);
+		glDepthMask(GL_TRUE);
+		ofDisableLighting();
+		glDisable(GL_CULL_FACE);
+
+		float nowSpin = ofGetElapsedTimef();
+		float baseR = dieBoxSize * 0.46f;
+
+		for (size_t di = 0; di < diceSidesList.size(); ++di) {
+			int sides = diceSidesList[di];
+			float dieCenterX = rowStartX + (float)di * (dieBoxSize + dieGap) + dieBoxSize * 0.5f;
+
+			ofPushMatrix();
+			ofTranslate(dieCenterX, dieCenterY, 0.0f);
+
+			if (sides == 2) {
+				float cScale = baseR * 0.54f;
+				ofScale(cScale, cScale, cScale);
+				ofRotateXDeg(18.0f);
+				ofRotateYDeg(nowSpin * 55.0f + (float)di * 35.0f);
+				ofRotateXDeg(90.0f);
+
+				glEnable(GL_COLOR_MATERIAL);
+				glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+				ofSetColor(255, 255, 255, 255);
+				coinFacesTexture.bind();
+				coinMesh.draw();
+				coinFacesTexture.unbind();
+				glDisable(GL_COLOR_MATERIAL);
+			} else {
+				float dScale = baseR;
+				ofMesh * dMesh = &d6Mesh;
+				ofTexture * dTex = &d6Texture;
+
+				if (sides == 4) {
+					dScale = baseR * 1.08f;
+					dMesh = &d4Mesh;
+					dTex = &d4Texture;
+				} else if (sides == 6) {
+					dScale = baseR * 0.72f;
+					dMesh = &d6Mesh;
+					dTex = &d6Texture;
+				} else if (sides == 10) {
+					dScale = baseR * 1.06f;
+					dMesh = &d10Mesh;
+					dTex = &d10Texture;
+				} else if (sides == 20) {
+					dScale = baseR * 1.04f;
+					dMesh = &d20Mesh;
+					dTex = &d20Texture;
+				}
+
+				ofScale(dScale, dScale, dScale);
+				ofRotateXDeg(18.0f);
+				ofRotateYDeg(180.0f + nowSpin * -40.0f + (float)di * 35.0f);
+				ofRotateZDeg(180.0f);
+
+				glDisable(GL_COLOR_MATERIAL);
+				ofSetColor(255, 255, 255, 255);
+				dTex->bind();
+				dMesh->draw();
+				dTex->unbind();
+			}
+
+			ofPopMatrix();
+		}
+
+		glBindTexture(GL_TEXTURE_2D, 0);
+		ofDisableDepthTest();
+		safePopStyle();
+	};
 
 	// --- 2. FLOATING IN-WORLD UNIT HP & SHIELD PIPS (2D SCREEN OVERLAY) ---
 	if (settingsInWorldHPMode != 2 && !players.empty()) {
@@ -25282,8 +25401,8 @@ void ofApp::drawGame() {
 				}
 
 				if (!apMiniDiceSides.empty()) {
-					float dieBoxSize = 26.0f * uiScaleLocal;
-					float dieGap = 6.0f * uiScaleLocal;
+					float dieBoxSize = 39.0f * uiScaleLocal; // 50% larger
+					float dieGap = 8.0f * uiScaleLocal;
 					float diceRowW = (float)apMiniDiceSides.size() * dieBoxSize + (float)(apMiniDiceSides.size() - 1) * dieGap;
 
 					std::string flatStr = (apFlatBonus > 0) ? ("+" + ofToString(apFlatBonus)) : "";
@@ -25291,82 +25410,9 @@ void ofApp::drawGame() {
 					float totalRowW = diceRowW + flatW;
 
 					float rowStartX = sp.x - totalRowW * 0.5f;
-					float dieCenterY = infoY + (dieBoxSize * 0.25f);
+					float dieCenterY = infoY + (dieBoxSize * 0.28f);
 
-					if (!g_isSecondPass) {
-						ofPushStyle();
-						ofEnableDepthTest();
-						glClear(GL_DEPTH_BUFFER_BIT);
-						glDepthMask(GL_TRUE);
-						ofDisableLighting();
-						glDisable(GL_CULL_FACE);
-
-						float nowSpin = ofGetElapsedTimef();
-						float baseR = dieBoxSize * 0.46f;
-
-						for (size_t di = 0; di < apMiniDiceSides.size(); ++di) {
-							int sides = apMiniDiceSides[di];
-							float dieCenterX = rowStartX + (float)di * (dieBoxSize + dieGap) + dieBoxSize * 0.5f;
-
-							ofPushMatrix();
-							ofTranslate(dieCenterX, dieCenterY, 0.0f);
-
-							if (sides == 2) {
-								float cScale = baseR * 0.54f;
-								ofScale(cScale, cScale, cScale);
-								ofRotateXDeg(18.0f);
-								ofRotateYDeg(nowSpin * 55.0f + (float)di * 35.0f);
-								ofRotateXDeg(90.0f);
-
-								glEnable(GL_COLOR_MATERIAL);
-								glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
-								ofSetColor(255, 255, 255, 255);
-								coinFacesTexture.bind();
-								coinMesh.draw();
-								coinFacesTexture.unbind();
-								glDisable(GL_COLOR_MATERIAL);
-							} else {
-								float dScale = baseR;
-								ofMesh * dMesh = &d6Mesh;
-								ofTexture * dTex = &d6Texture;
-
-								if (sides == 4) {
-									dScale = baseR * 1.08f;
-									dMesh = &d4Mesh;
-									dTex = &d4Texture;
-								} else if (sides == 6) {
-									dScale = baseR * 0.72f;
-									dMesh = &d6Mesh;
-									dTex = &d6Texture;
-								} else if (sides == 10) {
-									dScale = baseR * 1.06f;
-									dMesh = &d10Mesh;
-									dTex = &d10Texture;
-								} else if (sides == 20) {
-									dScale = baseR * 1.04f;
-									dMesh = &d20Mesh;
-									dTex = &d20Texture;
-								}
-
-								ofScale(dScale, dScale, dScale);
-								ofRotateXDeg(18.0f);
-								ofRotateYDeg(180.0f + nowSpin * -40.0f + (float)di * 35.0f);
-								ofRotateZDeg(180.0f);
-
-								glDisable(GL_COLOR_MATERIAL);
-								ofSetColor(255, 255, 255, 255);
-								dTex->bind();
-								dMesh->draw();
-								dTex->unbind();
-							}
-
-							ofPopMatrix();
-						}
-
-						glBindTexture(GL_TEXTURE_2D, 0);
-						ofDisableDepthTest();
-						safePopStyle();
-					}
+					drawMiniDiceRow2D(apMiniDiceSides, rowStartX, dieCenterY, dieBoxSize, dieGap);
 
 					if (!flatStr.empty()) {
 						float flatX = rowStartX + diceRowW + (flatW * 0.5f);
@@ -25399,7 +25445,47 @@ void ofApp::drawGame() {
 				int passLuck = computePassiveLuck((int)uIdx);
 				int totalLuck = u.luck + passLuck;
 				if (totalLuck > 0) {
-					lines.push_back("+" + ofToString(totalLuck) + " Luck");
+					float hoverCloverSz = 42.0f * uiScaleLocal;
+					ofRectangle cloverRect(
+						std::round(sp.x - hoverCloverSz * 0.5f),
+						std::round(infoY - hoverCloverSz * 0.25f),
+						std::round(hoverCloverSz),
+						std::round(hoverCloverSz));
+
+					if (s_hudCloverImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofSetColor(255, 255, 255, 255);
+						s_hudCloverImg.draw(cloverRect);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+
+					std::string luckStr = ofToString(totalLuck);
+					float badgeTextScale = quantizePixelTextScale(std::clamp(textScale * 0.90f, 0.50f, 1.50f));
+					ofRectangle tb = uiFont.getStringBoundingBox(luckStr, 0, 0);
+					float padX = 6.0f * uiScaleLocal;
+					float padY = 4.0f * uiScaleLocal;
+					float boxW = std::max(20.0f * uiScaleLocal, tb.width * badgeTextScale + padX * 2.0f);
+					float boxH = std::max(18.0f * uiScaleLocal, tb.height * badgeTextScale + padY * 2.0f);
+					ofRectangle badgeRect(
+						std::round(cloverRect.getCenter().x - boxW * 0.5f),
+						std::round(cloverRect.getCenter().y - boxH * 0.5f),
+						std::round(boxW),
+						std::round(boxH));
+
+					if (!(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofFill();
+						ofSetColor(0, 0, 0, 185);
+						ofDrawRectRounded(badgeRect, 6.0f * uiScaleLocal);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+					drawPixelTextCentered(uiFont, luckStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeTextScale, ofColor::white, 0, ofColor::black);
+
+					infoY = cloverRect.getBottom() + (12.0f * uiScaleLocal);
 				}
 				if (u.freeKickTurns > 0) {
 					lines.push_back("Kick: Free");
@@ -25875,18 +25961,19 @@ void ofApp::drawGame() {
 			}
 		}
 
-		float orbSize = 32.0f * barPixelScale;
-		float apOrbGap = 8.0f * scale;
+		float orbSize = 46.0f * barPixelScale;
 
-		float p0_orbX = p0BarLayout.barRightX + apOrbGap;
-		float p0_orbY = p0BarLayout.heartY + (healthBarHeight - orbSize) * 0.5f;
+		float p0_gapMidY = (p0_discardRect.getBottom() + p0_deckRect.y) * 0.5f;
+		float p0_orbX = p0_deckRect.getRight() + (16.0f * scale);
+		float p0_orbY = p0_gapMidY - (orbSize * 0.5f);
 		s_p0ApOrbRect.set(p0_orbX, p0_orbY, orbSize, orbSize);
-		s_hudHandLeftLimit = s_p0ApOrbRect.getRight();
+		s_hudHandLeftLimit = std::max(p0BarLayout.barRightX, s_p0ApOrbRect.getRight());
 
-		float p1_orbX = p1BarLayout.barLeftX - apOrbGap - orbSize;
-		float p1_orbY = p1BarLayout.heartY + (healthBarHeight - orbSize) * 0.5f;
+		float p1_gapMidY = (p1_discardRect.getBottom() + p1_deckRect.y) * 0.5f;
+		float p1_orbX = p1_deckRect.getLeft() - (16.0f * scale) - orbSize;
+		float p1_orbY = p1_gapMidY - (orbSize * 0.5f);
 		s_p1ApOrbRect.set(p1_orbX, p1_orbY, orbSize, orbSize);
-		s_hudHandRightLimit = s_p1ApOrbRect.x;
+		s_hudHandRightLimit = std::min(p1BarLayout.barLeftX, s_p1ApOrbRect.x);
 
 		auto drawApOrb = [&](const ofRectangle & orbRect, int apValue, float textAlpha, const std::string & apLabel, const std::string & previewDiff, const ofColor & previewCol) {
 			int frameIdx = (apValue <= 0) ? 0 : ((apValue >= 10) ? 16 : std::clamp((int)std::round((float)apValue * 16.0f / 10.0f), 1, 15));
@@ -25905,7 +25992,7 @@ void ofApp::drawGame() {
 
 			if (textAlpha > 0.01f && !apLabel.empty()) {
 				ofRectangle b = uiFont.getStringBoundingBox(apLabel, 0, 0);
-				float ts = (b.width > 0.0f) ? std::min(1.15f * scale, (orbRect.width * 0.82f) / b.width) : scale;
+				float ts = (b.width > 0.0f) ? std::min(1.35f * scale, (orbRect.width * 0.80f) / b.width) : scale;
 				ofColor fillC(255, 255, 255, (int)(255 * textAlpha));
 				ofColor outC(0, 0, 0, (int)(255 * textAlpha));
 				drawPixelTextCentered(uiFont, apLabel, orbRect.getCenter().x, orbRect.getCenter().y, ts, fillC, 2, outC);
@@ -25969,20 +26056,39 @@ void ofApp::drawGame() {
 			int passiveLuck = (tgtIdx >= 0) ? computePassiveLuck(tgtIdx) : 0;
 			int totalLuck = tgtPlayer->luck + passiveLuck;
 
+			struct HudDieIcon {
+				int sides;
+				std::string tooltip;
+			};
+			std::vector<HudDieIcon> hudDice;
+			if (tgtPlayer->nextTurnD10AP) {
+				hudDice.push_back({ 10, "D10 AP: AP roll uses a d10 next turn" });
+			}
+			if (tgtPlayer->extraAPDiceNum > 0 && tgtPlayer->extraAPDiceSides > 0) {
+				std::string tt = "Hasten: +" + ofToString(tgtPlayer->extraAPDiceNum) + "d" + ofToString(tgtPlayer->extraAPDiceSides) + " AP next turn";
+				for (int k = 0; k < tgtPlayer->extraAPDiceNum; ++k) {
+					hudDice.push_back({ tgtPlayer->extraAPDiceSides, tt });
+				}
+			}
+			if (tgtPlayer->nextTurnBonusDiceFromMinions && tgtPlayer->storedDarkShieldDice > 0) {
+				int dSides = (tgtPlayer->undeadAPDieSides > 0) ? tgtPlayer->undeadAPDieSides : 6;
+				std::string tt = "Dark Shield: " + ofToString(tgtPlayer->storedDarkShieldDice) + "d" + ofToString(dSides) + " AP next turn";
+				for (int k = 0; k < tgtPlayer->storedDarkShieldDice; ++k) {
+					hudDice.push_back({ dSides, tt });
+				}
+			}
+
 			struct StatusEntry {
 				std::string text;
 				ofColor color;
 				std::string tooltip;
 			};
 			std::vector<StatusEntry> entries;
-			if (totalLuck > 0) entries.push_back({ "+" + ofToString(totalLuck) + " Luck", ofColor::darkGreen, "Luck: Adds to dice rolls" });
 			if (tgtPlayer->nextTurnExtraDraw) entries.push_back({ "Extra Draw", ofColor::magenta, "Extra Draw: Will draw extra card(s) next turn" });
 			if (tgtPlayer->replicateQueued) entries.push_back({ "Replicate", ofColor::cyan, "Replicate: Next card played will be copied to hand" });
 			if (tgtPlayer->nextTurnAPBonus > 0) entries.push_back({ "+" + ofToString(tgtPlayer->nextTurnAPBonus) + " AP Next Turn", ofColor::green, "Grants extra Action Points next turn" });
-			if (tgtPlayer->extraAPDiceNum > 0) entries.push_back({ "+" + ofToString(tgtPlayer->extraAPDiceNum) + "d" + ofToString(tgtPlayer->extraAPDiceSides) + " AP Next Turn", ofColor::cyan, "Hasten: Extra AP dice next turn" });
 			if (tgtPlayer->strengthenElementsTurnsRemaining > 0) entries.push_back({ "Elem Buff (" + ofToString(tgtPlayer->strengthenElementsTurnsRemaining) + ")", ofColor::orange, "Strengthen Elements: Copies Fire/Electric cards to hand" });
 			if (tgtPlayer->necroSkeletonBuffTurns > 0) entries.push_back({ "Necro Buff (" + ofToString(tgtPlayer->necroSkeletonBuffTurns) + ")", ofColor(160, 80, 255), "Skeletons share Luck and deal +" + ofToString(tgtPlayer->necroSkeletonExtraDmg) + " damage" });
-			if (tgtPlayer->nextTurnD10AP) entries.push_back({ "D10 AP", ofColor::white, "AP roll uses a d10 next turn" });
 			if (tgtPlayer->freeKickTurns > 0) entries.push_back({ "Kick: Free", ofColor::white, "Kicks cost 0 AP this turn and next turn." });
 			if (tgtPlayer->nextBasicAttackDiscount > 0) entries.push_back({ "Sprint (-" + ofToString(tgtPlayer->nextBasicAttackDiscount) + " AP)", ofColor::cyan, "Next Punch, Kick, Slash, or Stab costs 1 less AP" });
 			if (tgtPlayer->hasRegeneration) entries.push_back({ "Regeneration", ofColor(220, 20, 60), "Regeneration: Heals 1 HP at the start of turn" });
@@ -25992,18 +26098,103 @@ void ofApp::drawGame() {
 			if (tgtPlayer->isParalyzed) entries.push_back({ "Paralyzed", ofColor::yellow, "Paralyzed: Coin flip at start of turn (2 Heads cures)" });
 			if (tgtPlayer->sleepTurnsRemaining > 0) entries.push_back({ "Sleeping (" + ofToString(tgtPlayer->sleepTurnsRemaining) + ")", ofColor::cyan, "Sleeping: Skips turn. Wakes up upon taking damage or when timer expires" });
 
+			bool hasIconRow = (totalLuck > 0 || !hudDice.empty());
+			if (!hasIconRow && entries.empty()) return;
+
+			float curY = ceilingY - (8.0f * scale);
+
+			// 1. Visual Icon Row: 50% Larger Clover Luck Badge + Spinning HUD AP Dice
+			if (hasIconRow) {
+				float cloverSz = std::max(51.0f, 57.0f * scale);
+				float diceSz = std::max(34.0f, 38.0f * scale);
+				float iconGap = 8.0f * scale;
+				float rowMaxH = std::max((totalLuck > 0 ? cloverSz : 0.0f), (!hudDice.empty() ? diceSz : 0.0f));
+
+				float rowW = 0.0f;
+				if (totalLuck > 0) rowW += cloverSz;
+				if (!hudDice.empty()) {
+					if (totalLuck > 0) rowW += iconGap;
+					rowW += (float)hudDice.size() * diceSz + (float)(hudDice.size() - 1) * iconGap;
+				}
+
+				float cursorX = alignRight ? (anchorX - rowW) : anchorX;
+
+				if (totalLuck > 0) {
+					float cloverTopY = curY - rowMaxH * 0.5f - cloverSz * 0.5f;
+					ofRectangle cloverRect(std::round(cursorX), std::round(cloverTopY), std::round(cloverSz), std::round(cloverSz));
+					if (s_hudCloverImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofSetColor(255, 255, 255, 255);
+						s_hudCloverImg.draw(cloverRect);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+
+					std::string luckStr = ofToString(totalLuck);
+					float badgeTextScale = quantizePixelTextScale(std::clamp(1.00f * scale, 0.55f, 1.75f));
+					ofRectangle tb = uiFont.getStringBoundingBox(luckStr, 0, 0);
+					float padX = 7.0f * scale;
+					float padY = 5.0f * scale;
+					float boxW = std::max(24.0f * scale, tb.width * badgeTextScale + padX * 2.0f);
+					float boxH = std::max(22.0f * scale, tb.height * badgeTextScale + padY * 2.0f);
+					ofRectangle badgeRect(
+						std::round(cloverRect.getCenter().x - boxW * 0.5f),
+						std::round(cloverRect.getCenter().y - boxH * 0.5f),
+						std::round(boxW),
+						std::round(boxH));
+
+					if (!(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofFill();
+						ofSetColor(0, 0, 0, 185);
+						ofDrawRectRounded(badgeRect, 6.0f * scale);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+					drawPixelTextCentered(uiFont, luckStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeTextScale, ofColor::white, 0, ofColor::black);
+
+					if (cloverRect.inside(ofGetMouseX(), ofGetMouseY())) {
+						isShowingTooltip = true;
+						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
+						tooltipText = "Luck: +" + ofToString(totalLuck) + " to dice rolls";
+					}
+
+					cursorX += cloverSz + iconGap;
+				}
+
+				if (!hudDice.empty()) {
+					float diceTopY = curY - rowMaxH * 0.5f - diceSz * 0.5f;
+					float diceCenterY = curY - rowMaxH * 0.5f;
+					std::vector<int> hudSides;
+					hudSides.reserve(hudDice.size());
+					for (size_t di = 0; di < hudDice.size(); ++di) {
+						hudSides.push_back(hudDice[di].sides);
+						ofRectangle dRect(cursorX + (float)di * (diceSz + iconGap), diceTopY, diceSz, diceSz);
+						if (dRect.inside(ofGetMouseX(), ofGetMouseY())) {
+							isShowingTooltip = true;
+							tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
+							tooltipText = hudDice[di].tooltip;
+						}
+					}
+					drawMiniDiceRow2D(hudSides, cursorX, diceCenterY, diceSz, iconGap);
+				}
+
+				curY -= (rowMaxH + 10.0f * scale);
+			}
+
 			if (entries.empty()) return;
 
 			float lineH = titleFont.getStringBoundingBox("Ag", 0, 0).height;
 			float minTopY = 20.0f * scale;
-			float availH = std::max(40.0f * scale, ceilingY - (8.0f * scale) - minTopY);
+			float availH = std::max(40.0f * scale, curY - minTopY);
 			float neededH = (float)entries.size() * ((lineH * smallFontScale) + (6.0f * scale));
 			float useScale = smallFontScale;
 			if (neededH > availH) {
 				useScale = std::max(0.45f, smallFontScale * (availH / neededH));
 			}
 
-			float curY = ceilingY - (8.0f * scale);
 			float maxW = std::max(180.0f * scale, (alignRight ? p1BarLayout.barRightX - p1BarLayout.barLeftX : p0BarLayout.barRightX - p0BarLayout.barLeftX));
 
 			for (const auto & e : entries) {
@@ -26824,7 +27015,7 @@ void ofApp::mouseMoved(int x, int y) {
 					|| (cardInteractionState == CARD_INTERACTION_STATE_TARGETING)
 					|| (cardInteractionState == CARD_INTERACTION_STATE_PLACING);
 				bool isMovingMode = (playerAction == PIECE_SELECTED)
-					|| (s_settingsOneTileMove && isMyTurn() && isCurrentPlayerLocal() && !isTargetingMode && hoveredCardIndex == -1 && currentAP >= 1 && !isPlayerAnimating);
+					|| (isMyTurn() && isCurrentPlayerLocal() && !isTargetingMode && hoveredCardIndex == -1 && currentAP >= 1 && !isPlayerAnimating);
 
 				if (!isTargetingMode && board[gx][gy].hasPlayer && newHoverType == HOVER_NONE) {
 					// FOG OF WAR CHECK: Do not allow hovering units through the fog
@@ -26911,10 +27102,10 @@ void ofApp::mouseMoved(int x, int y) {
 		// FIX: Removed the isDiceSpinning lock here!
 		// You can now freely hover over decks, tooltips, and the UI while dice spin!
 
-		bool isOneTileMoving = s_settingsOneTileMove && isMyTurn() && isCurrentPlayerLocal()
+		bool isAutoMoving = isMyTurn() && isCurrentPlayerLocal()
 			&& cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1 && hoveredCardIndex == -1 && currentAP >= 1 && !isPlayerAnimating;
-		if (playerAction == PIECE_SELECTED || isOneTileMoving) {
-			if (s_settingsOneTileMove && !players.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+		if (playerAction == PIECE_SELECTED || isAutoMoving) {
+			if (!players.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
 				selectedPieceGridX = players[currentPlayerIndex].x;
 				selectedPieceGridY = players[currentPlayerIndex].y;
 			}
@@ -26981,8 +27172,10 @@ void ofApp::mouseMoved(int x, int y) {
 				} else {
 					// SECURITY FIX: Do not clear board highlights if the player is actively aiming a spell or placing a unit!
 					if (cardInteractionState != CARD_INTERACTION_STATE_TARGETING && cardInteractionState != CARD_INTERACTION_STATE_PLACING) {
-						if (playerAction == PIECE_SELECTED || s_settingsOneTileMove) {
+						bool autoMoveAllowed = isMyTurn() && isCurrentPlayerLocal() && cardInteractionState == CARD_INTERACTION_STATE_IDLE && draggedCardIndex == -1 && selectedCardIndex == -1 && currentAP >= 1 && !isPlayerAnimating;
+						if (playerAction == PIECE_SELECTED || autoMoveAllowed) {
 							// Keep movement highlights intact when unhovering a card
+							calculateHighlights();
 							calculateTargetHighlights(-1);
 						} else {
 							clearHighlights();
@@ -30722,19 +30915,8 @@ void ofApp::mousePressed(int x, int y, int button) {
 				}
 			}
 
-			// Clicked Self? Select for Movement (only needed in Path movement mode).
-			if (!s_settingsOneTileMove && board[gridX][gridY].hasPlayer && gridX == controlledPlayer->x && gridY == controlledPlayer->y && playerAction != PIECE_SELECTED) {
-				selectedPieceGridX = controlledPlayer->x;
-				selectedPieceGridY = controlledPlayer->y;
-				playerAction = PIECE_SELECTED;
-				selectedCardIndex = -1;
-				calculateTargetHighlights();
-				calculateHighlights();
-				return;
-			}
-
-			// Clicked Move Destination?
-			if (playerAction == PIECE_SELECTED || s_settingsOneTileMove) {
+			// Clicked Move Destination? (Works directly on hover in both Path and 1-Tile modes)
+			if (playerAction == PIECE_SELECTED || (cardInteractionState == CARD_INTERACTION_STATE_IDLE && selectedCardIndex == -1 && draggedCardIndex == -1)) {
 				if (board[gridX][gridY].isHighlighted && hoverPath.size() <= 1) {
 					hoverPath = findShortestPath({ (float)controlledPlayer->x, (float)controlledPlayer->y }, { (float)gridX, (float)gridY });
 				}
