@@ -150,6 +150,7 @@ static float s_pileViewRowStep = 0.0f;
 static float s_pileViewMaxScroll = 0.0f;
 static int s_pileViewPlayerID = -1;
 static ofRectangle s_pileSourceRect;
+static float s_pileCorridorLeaveTime = -1.0f;
 
 // 115x160 Card Backing Frame & Book UI Tracking
 static ofImage s_cardBackgroundImg;
@@ -20108,6 +20109,23 @@ void ofApp::prepareGameVisualState() {
 			isShowingPileView = true;
 			currentPileView = hoveredPileType;
 			currentPileViewPlayerIndex = hoveredPilePlayerIndex;
+			s_pileCorridorLeaveTime = -1.0f;
+		}
+	}
+
+	if (isShowingPileView && s_pileCorridorLeaveTime > 0.0f && (ofGetElapsedTimef() - s_pileCorridorLeaveTime) > 0.15f) {
+		int mx = ofGetMouseX();
+		int my = ofGetMouseY();
+		if (!pileViewRect.inside(mx, my) && !s_pileSourceRect.inside(mx, my)) {
+			isHoveringPile = false;
+			isShowingPileView = false;
+			currentPileView = VIEW_NONE;
+			currentPileViewPlayerIndex = -1;
+			hoveredPilePlayerIndex = -1;
+			hoveredPileType = VIEW_NONE;
+			s_pileViewPlayerID = -1;
+			s_pileSourceRect.set(0, 0, 0, 0);
+			s_pileCorridorLeaveTime = -1.0f;
 		}
 	}
 
@@ -22479,9 +22497,9 @@ void ofApp::drawGame() {
 
 			glm::mat4 modelMat(1.0f);
 			if (player.inGhostForm) {
-				float floatY = sin(ofGetElapsedTimef() * 2.0f) * 0.24f;
+				float floatY = (0.5f + 0.5f * std::sin(ofGetElapsedTimef() * 2.0f)) * 0.48f;
 				if (player.x >= 0 && player.x < BOARD_WIDTH && player.y >= 0 && player.y < BOARD_HEIGHT) {
-					if (board[player.x][player.y].hasWall) floatY += 1.8f;
+					if (board[player.x][player.y].hasWall) floatY += TILE_SIZE * 0.5f;
 				}
 				modelMat = glm::translate(modelMat, glm::vec3(pos.x, floatY + riseOffsetY, pos.z));
 			} else {
@@ -22840,49 +22858,61 @@ void ofApp::drawGame() {
 			safeDisableBlendMode();
 			ofPopMatrix();
 
-			// --- REGENERATION (Tiny Pixel Heart) ---
-			if (player.hasRegeneration) {
-				ofPushMatrix();
-
-				float bob = sin(ofGetElapsedTimef() * 1.5f) * 0.15f;
-				ofTranslate(pos.x, currentOverheadY + 0.4f + bob, pos.z);
-
-				glm::vec3 camPos = activeCam.getPosition();
-				float angle = atan2(camPos.x - pos.x, camPos.z - pos.z) * RAD_TO_DEG;
-				ofRotateYDeg(angle);
-
-				float pulse = 1.0f + 0.1f * sin(ofGetElapsedTimef() * 3.0f);
-				float scale = 0.06f * pulse; // Slightly larger scale since grid is smaller
-				ofScale(scale, -scale, scale);
-
-				// Compact 5x5 Heart
-				static const int grid[5][5] = {
-					{ 0, 1, 0, 1, 0 }, // Lobes
-					{ 1, 2, 1, 1, 1 }, // Upper body + Shine (2)
-					{ 1, 1, 1, 1, 1 }, // Middle body
-					{ 0, 1, 1, 1, 0 }, // Lower body
-					{ 0, 0, 1, 0, 0 } // Tip
+			// --- REGENERATION (8x2 Looping Sprite Sheet VFX) ---
+			static bool s_regenSheetAttempted = false;
+			static ofImage s_regenSheetImg;
+			if (!s_regenSheetAttempted) {
+				s_regenSheetAttempted = true;
+				const char * regenPaths[] = {
+					"Board/VFX/Regeneration/sprite-sheet.png",
+					"Board/VFX/Regeneration/sprite-sheet.PNG",
+					"data/Board/VFX/Regeneration/sprite-sheet.png",
+					"bin/data/Board/VFX/Regeneration/sprite-sheet.png"
 				};
-
-				float pxSize = 1.0f;
-				float startX = -(5 * pxSize) / 2.0f;
-				float startY = -(5 * pxSize) / 2.0f;
-
-				for (int r = 0; r < 5; r++) {
-					for (int c = 0; c < 5; c++) {
-						int val = grid[r][c];
-						if (val != 0) {
-							if (val == 2)
-								ofSetColor(255, 200, 200, 255); // Highlight
-							else
-								ofSetColor(220, 20, 60, 240); // Red
-							ofDrawRectangle(startX + c * pxSize, startY + r * pxSize, pxSize * 1.05f, pxSize * 1.05f);
-						}
+				for (const char * rp : regenPaths) {
+					if (ofFile(rp).exists() && s_regenSheetImg.load(rp)) {
+						s_regenSheetImg.getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
+						s_regenSheetImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+						break;
 					}
 				}
+			}
+
+			if (player.hasRegeneration && player.health > 0 && s_regenSheetImg.isAllocated()) {
+				const int cols = 8;
+				const int rows = 2;
+				const int totalFrames = cols * rows;
+				float frameW = s_regenSheetImg.getWidth() / (float)cols;
+				float frameH = s_regenSheetImg.getHeight() / (float)rows;
+				float aspect = (frameH > 0.0f) ? (frameW / frameH) : 0.75f;
+
+				int frameIdx = ((int)(ofGetElapsedTimef() * 7.5f) + (player.playerID * 3)) % totalFrames;
+				if (frameIdx < 0) frameIdx += totalFrames;
+				int col = frameIdx % cols;
+				int row = frameIdx / cols;
+
+				float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+				float h = 7.5f * scaleMult;
+				float w = h * aspect;
+
+				glm::vec3 camPos = activeCam.getPosition();
+				glm::vec3 toCam = glm::vec3(camPos.x - pos.x, 0.0f, camPos.z - pos.z);
+				float toCamLen = glm::length(toCam);
+				if (toCamLen > 0.001f) toCam /= toCamLen;
+
+				ofPushStyle();
+				ofDisableLighting();
+				ofEnableBlendMode(OF_BLENDMODE_ALPHA);
+				ofSetColor(255, 255, 255, 255);
+
+				ofPushMatrix();
+				ofTranslate(pos.x + toCam.x * 0.85f, pos.y + (h * 0.45f), pos.z + toCam.z * 0.85f);
+				float angle = atan2(camPos.x - pos.x, camPos.z - pos.z) * RAD_TO_DEG;
+				ofRotateYDeg(angle);
+				s_regenSheetImg.drawSubsection(-w * 0.5f, -h * 0.5f, w, h, col * frameW, row * frameH, frameW, frameH);
 				ofPopMatrix();
 
-				currentOverheadY += 1.2f;
+				safePopStyle();
 			}
 
 			// 4. DRAW FIRE (14-Frame Sprite Animation)
@@ -24983,10 +25013,10 @@ void ofApp::drawGame() {
 		// Tooltip tracking for hovering over armour segments
 		std::string hoveredArmorTooltip = "";
 
-		// 2. Draw Armour Bar cleanly ABOVE both heart & top health row, aligned flush with the start of the heart
+		// 2. Draw Armour Rows directly on top of the topmost health segments, keeping each defence type together
 		if (totalArmor > 0) {
-			float armourY = ceilingY - (armourNativeH * barPixelScale) - (3.0f * barPixelScale);
-			float armourStartEdge = isOpponent ? (heartX + heartW) : heartX;
+			float armourY = topHealthY - (armourNativeH * barPixelScale) - (2.0f * barPixelScale);
+			float armourStartEdge = segOriginX;
 
 			struct ArmorPip {
 				const ofImage * startImg;
@@ -24996,12 +25026,24 @@ void ofApp::drawGame() {
 				std::string blocksDesc;
 			};
 
-			std::vector<ArmorPip> armorSequence;
-			armorSequence.reserve(totalArmor);
+			int maxHealthRowWidthPx = 11 + (std::min(15, totalMaxHp) - 1) * 9;
+			int maxArmourRowPips = (totalMaxHp >= 15) ? 20 : std::max(8, 1 + (maxHealthRowWidthPx - 10) / 7);
+
+			std::vector<std::vector<ArmorPip>> armorRows;
 
 			auto appendArmorType = [&](int count, const ofImage & startImg, const ofImage & tileImg, const std::string & name, const std::string & desc) {
+				if (count <= 0) return;
+
+				// Keep the whole defence type together on the current row if it fits; otherwise start a new row above
+				if (armorRows.empty() || ((int)armorRows.back().size() + count > maxArmourRowPips)) {
+					armorRows.emplace_back();
+				}
+
 				for (int k = 0; k < count; ++k) {
-					armorSequence.push_back({ &startImg, &tileImg, name, count, desc });
+					if ((int)armorRows.back().size() >= maxArmourRowPips) {
+						armorRows.emplace_back();
+					}
+					armorRows.back().push_back({ &startImg, &tileImg, name, count, desc });
 				}
 			};
 
@@ -25011,16 +25053,14 @@ void ofApp::drawGame() {
 			appendArmorType(player.fortification, s_armourFortStartImg, s_armourFortTileImg, "Fortification", "Absorbs Physical & Piercing damage");
 			appendArmorType(player.ward, s_armourWardStartImg, s_armourWardTileImg, "Ward", "Absorbs all damage types");
 
-			int totalPips = (int)armorSequence.size();
-			int numArmorRows = (totalPips + 14) / 15;
+			int numArmorRows = (int)armorRows.size();
 			float armourRowStep = (armourNativeH * barPixelScale) + (2.0f * barPixelScale);
 
 			for (int row = 0; row < numArmorRows; ++row) {
-				int rowCount = std::min(15, totalPips - row * 15);
+				const auto & rowPips = armorRows[row];
 				float rowY = armourY - (row * armourRowStep);
 
-				for (int col = 0; col < rowCount; ++col) {
-					int aIdx = row * 15 + col;
+				for (int col = 0; col < (int)rowPips.size(); ++col) {
 					bool isStartPiece = (col == 0);
 
 					float pieceW = (isStartPiece ? armourStartNativeW : armourTileNativeW) * barPixelScale;
@@ -25040,27 +25080,30 @@ void ofApp::drawGame() {
 
 					ofRectangle pipRect(drawX, rowY, pieceW, pieceH);
 					if (pipRect.inside(mx, my)) {
-						hoveredArmorTooltip = ofToString(armorSequence[aIdx].totalAmount) + " " + armorSequence[aIdx].typeName + "\n" + armorSequence[aIdx].blocksDesc;
+						hoveredArmorTooltip = ofToString(rowPips[col].totalAmount) + " " + rowPips[col].typeName + "\n" + rowPips[col].blocksDesc;
 					}
 
-					const ofImage * imgToDraw = isStartPiece ? armorSequence[aIdx].startImg : armorSequence[aIdx].tileImg;
+					const ofImage * imgToDraw = isStartPiece ? rowPips[col].startImg : rowPips[col].tileImg;
 					if (imgToDraw) {
 						drawHealthSprite(*imgToDraw, drawX, rowY, pieceW, pieceH, isOpponent);
 					}
 				}
 			}
 
-			ceilingY = armourY - ((numArmorRows - 1) * armourRowStep);
+			if (numArmorRows > 0) {
+				float topArmourY = armourY - ((numArmorRows - 1) * armourRowStep);
+				ceilingY = std::min(ceilingY, topArmourY);
+			}
 		}
 
 		// 3. Draw Heart Icon ON TOP of the health segments
 		drawHealthSprite(s_healthTotalImg, heartX, heartY, heartW, heartH, isOpponent);
 
-		// 4. Draw Centered Health Text on top of the Heart
+		// 4. Draw Centered Health Text on top of the Heart (same scale as AP text)
 		std::string hpStr = ofToString(player.health) + "/" + ofToString(player.maxHealth);
 		ofRectangle hpBounds = uiFont.getStringBoundingBox(hpStr, 0, 0);
-		float maxTextW = heartW * 0.82f;
-		float textScale = (hpBounds.width > 0.0f) ? std::min(1.10f, maxTextW / hpBounds.width) : 0.95f;
+		float maxTextW = heartW * 0.80f;
+		float textScale = (hpBounds.width > 0.0f) ? std::min(1.35f * scale, maxTextW / hpBounds.width) : scale;
 		drawPixelTextCentered(uiFont, hpStr, heartX + (heartW * 0.5f), heartY + (heartH * 0.44f), textScale, ofColor::white, 2, ofColor::black);
 
 		// 5. FORMS (Tortoise & Ghost) dynamically stacked ABOVE health & armour, aligned within [minSegX, maxSegX]
@@ -25245,6 +25288,37 @@ void ofApp::drawGame() {
 		glBindTexture(GL_TEXTURE_2D, 0);
 		ofDisableDepthTest();
 		safePopStyle();
+	};
+
+	auto drawMiniCardFan = [&](float centerX, float centerY, float fanHeight, int totalDraws) {
+		if (!cardBackImage.isAllocated() || totalDraws <= 0) return;
+		int displayCards = std::min(4, totalDraws);
+		float cardH = fanHeight * 0.86f;
+		float cardW = cardH * (kCardPixelWidth / kCardPixelHeight);
+		float stepX = cardW * 0.42f;
+		float maxAngle = (displayCards >= 4) ? 20.0f : 16.0f;
+
+		for (int ci = 0; ci < displayCards; ++ci) {
+			float norm = (displayCards > 1) ? (((float)ci / (float)(displayCards - 1)) - 0.5f) * 2.0f : 0.0f;
+			float cx = centerX + norm * ((float)(displayCards - 1) * 0.5f * stepX);
+			float cy = centerY + (norm * norm) * (cardH * 0.10f);
+			float angleDeg = norm * maxAngle;
+
+			ofPushMatrix();
+			ofTranslate(cx, cy);
+			ofRotateDeg(angleDeg);
+			if (!(g_isFboPass && !g_renderText)) {
+				TEXT_PASS_BEGIN()
+				ofPushStyle();
+				ofSetColor(0, 0, 0, 140);
+				ofDrawRectRounded(-cardW * 0.5f + 1.5f, -cardH * 0.5f + 1.5f, cardW, cardH, 2.0f);
+				ofPopStyle();
+				TEXT_PASS_END()
+			}
+			ofSetColor(255, 255, 255, 255);
+			drawCardBackSafe(cardBackImage, -cardW * 0.5f, -cardH * 0.5f, cardW, cardH);
+			ofPopMatrix();
+		}
 	};
 
 	// --- 2. FLOATING IN-WORLD UNIT HP & SHIELD PIPS (2D SCREEN OVERLAY) ---
@@ -25444,49 +25518,78 @@ void ofApp::drawGame() {
 
 				int passLuck = computePassiveLuck((int)uIdx);
 				int totalLuck = u.luck + passLuck;
-				if (totalLuck > 0) {
-					float hoverCloverSz = 42.0f * uiScaleLocal;
-					ofRectangle cloverRect(
-						std::round(sp.x - hoverCloverSz * 0.5f),
-						std::round(infoY - hoverCloverSz * 0.25f),
-						std::round(hoverCloverSz),
-						std::round(hoverCloverSz));
-
-					if (s_hudCloverImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudCloverImg.draw(cloverRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-
-					std::string luckStr = ofToString(totalLuck);
-					float badgeTextScale = quantizePixelTextScale(std::clamp(textScale * 0.90f, 0.50f, 1.50f));
-					ofRectangle tb = uiFont.getStringBoundingBox(luckStr, 0, 0);
-					float padX = 6.0f * uiScaleLocal;
-					float padY = 4.0f * uiScaleLocal;
-					float boxW = std::max(20.0f * uiScaleLocal, tb.width * badgeTextScale + padX * 2.0f);
-					float boxH = std::max(18.0f * uiScaleLocal, tb.height * badgeTextScale + padY * 2.0f);
-					ofRectangle badgeRect(
-						std::round(cloverRect.getCenter().x - boxW * 0.5f),
-						std::round(cloverRect.getCenter().y - boxH * 0.5f),
-						std::round(boxW),
-						std::round(boxH));
-
-					if (!(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofFill();
-						ofSetColor(0, 0, 0, 185);
-						ofDrawRectRounded(badgeRect, 6.0f * uiScaleLocal);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					drawPixelTextCentered(uiFont, luckStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeTextScale, ofColor::white, 0, ofColor::black);
-
-					infoY = cloverRect.getBottom() + (12.0f * uiScaleLocal);
+				int hoverExtraDraws = 0;
+				if (u.nextTurnExtraDraw) {
+					int baseD = u.isDemon ? 3 : 2;
+					int extraC = (u.nextTurnExtraDrawSetOnCycle >> 16) & 0xFFFF;
+					if (extraC <= 0) extraC = 1;
+					hoverExtraDraws = baseD + extraC;
 				}
+
+				if (totalLuck > 0 || hoverExtraDraws > 0) {
+					float hoverCloverSz = 42.0f * uiScaleLocal;
+					float hoverFanH = 40.0f * uiScaleLocal;
+					float hoverFanCardH = hoverFanH * 0.86f;
+					float hoverFanCardW = hoverFanCardH * (kCardPixelWidth / kCardPixelHeight);
+					int hoverFanCount = std::min(4, hoverExtraDraws);
+					float hoverFanW = (hoverExtraDraws > 0) ? (hoverFanCardW + (float)std::max(0, hoverFanCount - 1) * (hoverFanCardW * 0.42f) + 8.0f * uiScaleLocal) : 0.0f;
+					float iconGap = (totalLuck > 0 && hoverExtraDraws > 0) ? (10.0f * uiScaleLocal) : 0.0f;
+					float rowW = (totalLuck > 0 ? hoverCloverSz : 0.0f) + iconGap + hoverFanW;
+					float rowH = std::max(totalLuck > 0 ? hoverCloverSz : 0.0f, hoverExtraDraws > 0 ? hoverFanH : 0.0f);
+					float rowTopY = infoY - rowH * 0.22f;
+					float rowCenterY = rowTopY + rowH * 0.5f;
+					float curX = sp.x - rowW * 0.5f;
+
+					if (totalLuck > 0) {
+						ofRectangle cloverRect(
+							std::round(curX),
+							std::round(rowCenterY - hoverCloverSz * 0.5f),
+							std::round(hoverCloverSz),
+							std::round(hoverCloverSz));
+
+						if (s_hudCloverImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofPushStyle();
+							ofSetColor(255, 255, 255, 255);
+							s_hudCloverImg.draw(cloverRect);
+							ofPopStyle();
+							TEXT_PASS_END()
+						}
+
+						std::string luckStr = ofToString(totalLuck);
+						float badgeTextScale = quantizePixelTextScale(std::clamp(textScale * 0.90f, 0.50f, 1.50f));
+						ofRectangle tb = uiFont.getStringBoundingBox(luckStr, 0, 0);
+						float padX = 6.0f * uiScaleLocal;
+						float padY = 4.0f * uiScaleLocal;
+						float boxW = std::max(20.0f * uiScaleLocal, tb.width * badgeTextScale + padX * 2.0f);
+						float boxH = std::max(18.0f * uiScaleLocal, tb.height * badgeTextScale + padY * 2.0f);
+						ofRectangle badgeRect(
+							std::round(cloverRect.getCenter().x - boxW * 0.5f),
+							std::round(cloverRect.getCenter().y - boxH * 0.5f),
+							std::round(boxW),
+							std::round(boxH));
+
+						if (!(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofPushStyle();
+							ofFill();
+							ofSetColor(0, 0, 0, 185);
+							ofDrawRectRounded(badgeRect, 6.0f * uiScaleLocal);
+							ofPopStyle();
+							TEXT_PASS_END()
+						}
+						drawPixelTextCentered(uiFont, luckStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeTextScale, ofColor::white, 0, ofColor::black);
+
+						curX += hoverCloverSz + iconGap;
+					}
+
+					if (hoverExtraDraws > 0) {
+						drawMiniCardFan(curX + hoverFanW * 0.5f, rowCenterY, hoverFanH, hoverExtraDraws);
+					}
+
+					infoY = rowTopY + rowH + (12.0f * uiScaleLocal);
+				}
+
 				if (u.freeKickTurns > 0) {
 					lines.push_back("Kick: Free");
 				}
@@ -25511,14 +25614,8 @@ void ofApp::drawGame() {
 				if (u.summonedOnTurnCycle == globalTurnCounter) {
 					lines.push_back("Summoning Sickness");
 				}
-				if (u.nextTurnExtraDraw) {
-					lines.push_back("Extra Draw Ready");
-				}
 				if (u.replicateQueued) {
 					lines.push_back("Replicate Active");
-				}
-				if (u.hasRegeneration) {
-					lines.push_back("Regeneration");
 				}
 
 				// Weaknesses
@@ -26078,43 +26175,63 @@ void ofApp::drawGame() {
 				}
 			}
 
+			int extraDrawTotal = 0;
+			if (tgtPlayer->nextTurnExtraDraw) {
+				int baseDraw = tgtPlayer->isDemon ? 3 : 2;
+				int stackedExtra = (tgtPlayer->nextTurnExtraDrawSetOnCycle >> 16) & 0xFFFF;
+				if (stackedExtra <= 0) stackedExtra = 1;
+				extraDrawTotal = baseDraw + stackedExtra;
+			}
+
 			struct StatusEntry {
 				std::string text;
 				ofColor color;
 				std::string tooltip;
 			};
 			std::vector<StatusEntry> entries;
-			if (tgtPlayer->nextTurnExtraDraw) entries.push_back({ "Extra Draw", ofColor::magenta, "Extra Draw: Will draw extra card(s) next turn" });
 			if (tgtPlayer->replicateQueued) entries.push_back({ "Replicate", ofColor::cyan, "Replicate: Next card played will be copied to hand" });
 			if (tgtPlayer->nextTurnAPBonus > 0) entries.push_back({ "+" + ofToString(tgtPlayer->nextTurnAPBonus) + " AP Next Turn", ofColor::green, "Grants extra Action Points next turn" });
 			if (tgtPlayer->strengthenElementsTurnsRemaining > 0) entries.push_back({ "Elem Buff (" + ofToString(tgtPlayer->strengthenElementsTurnsRemaining) + ")", ofColor::orange, "Strengthen Elements: Copies Fire/Electric cards to hand" });
 			if (tgtPlayer->necroSkeletonBuffTurns > 0) entries.push_back({ "Necro Buff (" + ofToString(tgtPlayer->necroSkeletonBuffTurns) + ")", ofColor(160, 80, 255), "Skeletons share Luck and deal +" + ofToString(tgtPlayer->necroSkeletonExtraDmg) + " damage" });
 			if (tgtPlayer->freeKickTurns > 0) entries.push_back({ "Kick: Free", ofColor::white, "Kicks cost 0 AP this turn and next turn." });
 			if (tgtPlayer->nextBasicAttackDiscount > 0) entries.push_back({ "Sprint (-" + ofToString(tgtPlayer->nextBasicAttackDiscount) + " AP)", ofColor::cyan, "Next Punch, Kick, Slash, or Stab costs 1 less AP" });
-			if (tgtPlayer->hasRegeneration) entries.push_back({ "Regeneration", ofColor(220, 20, 60), "Regeneration: Heals 1 HP at the start of turn" });
 			if (tgtPlayer->onFire) entries.push_back({ "Burning", ofColor::orange, "Burning: Deals fire damage at the start of turn" });
 			if (tgtPlayer->isPoisoned) entries.push_back({ "Poisoned", ofColor::green, "Poisoned: Takes 1d6 Poison damage at start of turn (damage reduces by 1 each turn)" });
 			if (tgtPlayer->nextAttackAddPoison) entries.push_back({ "Poison Ready", ofColor::lightGreen, "Poison Ready: Next Physical/Piercing attack applies Poison" });
 			if (tgtPlayer->isParalyzed) entries.push_back({ "Paralyzed", ofColor::yellow, "Paralyzed: Coin flip at start of turn (2 Heads cures)" });
 			if (tgtPlayer->sleepTurnsRemaining > 0) entries.push_back({ "Sleeping (" + ofToString(tgtPlayer->sleepTurnsRemaining) + ")", ofColor::cyan, "Sleeping: Skips turn. Wakes up upon taking damage or when timer expires" });
 
-			bool hasIconRow = (totalLuck > 0 || !hudDice.empty());
+			bool hasIconRow = (totalLuck > 0 || extraDrawTotal > 0 || !hudDice.empty());
 			if (!hasIconRow && entries.empty()) return;
 
 			float curY = ceilingY - (8.0f * scale);
 
-			// 1. Visual Icon Row: 50% Larger Clover Luck Badge + Spinning HUD AP Dice
+			// 1. Visual Icon Row: Clover Luck Badge + Extra Draw Card Fan + Spinning HUD AP Dice
 			if (hasIconRow) {
 				float cloverSz = std::max(51.0f, 57.0f * scale);
+				float fanH = std::max(44.0f, 48.0f * scale);
+				float fanCardH = fanH * 0.86f;
+				float fanCardW = fanCardH * (kCardPixelWidth / kCardPixelHeight);
+				int fanDisplayCount = std::min(4, extraDrawTotal);
+				float fanW = (extraDrawTotal > 0) ? (fanCardW + (float)std::max(0, fanDisplayCount - 1) * (fanCardW * 0.42f) + 10.0f * scale) : 0.0f;
 				float diceSz = std::max(34.0f, 38.0f * scale);
 				float iconGap = 8.0f * scale;
-				float rowMaxH = std::max((totalLuck > 0 ? cloverSz : 0.0f), (!hudDice.empty() ? diceSz : 0.0f));
+
+				float rowMaxH = 0.0f;
+				if (totalLuck > 0) rowMaxH = std::max(rowMaxH, cloverSz);
+				if (extraDrawTotal > 0) rowMaxH = std::max(rowMaxH, fanH);
+				if (!hudDice.empty()) rowMaxH = std::max(rowMaxH, diceSz);
 
 				float rowW = 0.0f;
-				if (totalLuck > 0) rowW += cloverSz;
+				auto appendRowItemW = [&](float w) {
+					if (w <= 0.0f) return;
+					if (rowW > 0.0f) rowW += iconGap;
+					rowW += w;
+				};
+				if (totalLuck > 0) appendRowItemW(cloverSz);
+				if (extraDrawTotal > 0) appendRowItemW(fanW);
 				if (!hudDice.empty()) {
-					if (totalLuck > 0) rowW += iconGap;
-					rowW += (float)hudDice.size() * diceSz + (float)(hudDice.size() - 1) * iconGap;
+					appendRowItemW((float)hudDice.size() * diceSz + (float)(hudDice.size() - 1) * iconGap);
 				}
 
 				float cursorX = alignRight ? (anchorX - rowW) : anchorX;
@@ -26162,6 +26279,21 @@ void ofApp::drawGame() {
 					}
 
 					cursorX += cloverSz + iconGap;
+				}
+
+				if (extraDrawTotal > 0) {
+					float fanTopY = curY - rowMaxH * 0.5f - fanH * 0.5f;
+					float fanCenterY = curY - rowMaxH * 0.5f;
+					ofRectangle fanRect(cursorX, fanTopY, fanW, fanH);
+					drawMiniCardFan(fanRect.getCenter().x, fanCenterY, fanH, extraDrawTotal);
+
+					if (fanRect.inside(ofGetMouseX(), ofGetMouseY())) {
+						isShowingTooltip = true;
+						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
+						tooltipText = "Draws " + ofToString(extraDrawTotal) + " cards next turn";
+					}
+
+					cursorX += fanW + iconGap;
 				}
 
 				if (!hudDice.empty()) {
@@ -27299,8 +27431,10 @@ void ofApp::mouseMoved(int x, int y) {
 		}
 
 		if (isShowingPileView && pileViewRect.inside(x, y)) {
+			s_pileCorridorLeaveTime = -1.0f;
 			currentCursor = CURSOR_DEFAULT;
 		} else if (newHoveredPileIndex != -1) {
+			s_pileCorridorLeaveTime = -1.0f;
 			bool sameTarget = (newHoveredPileIndex == hoveredPilePlayerIndex && newHoveredPileType == hoveredPileType);
 			if (!sameTarget || (!isHoveringPile && !isShowingPileView)) {
 				isHoveringPile = true;
@@ -27328,12 +27462,14 @@ void ofApp::mouseMoved(int x, int y) {
 				if (gapRight > gapLeft) {
 					float topY = std::min(s_pileSourceRect.y, pileViewRect.y);
 					float botY = std::max(s_pileSourceRect.getBottom(), pileViewRect.getBottom());
-					ofRectangle bridge(gapLeft - 2.0f, topY, (gapRight - gapLeft) + 4.0f, botY - topY);
+					ofRectangle bridge(gapLeft, topY, (gapRight - gapLeft), botY - topY);
 					inCorridor = bridge.inside(x, y);
 				}
 			}
 			if (isShowingPileView && (pileViewRect.inside(x, y) || inCorridor)) {
-				// Keep pile view open while crossing the corridor or inside the panel
+				if (inCorridor && s_pileCorridorLeaveTime < 0.0f) {
+					s_pileCorridorLeaveTime = ofGetElapsedTimef();
+				}
 			} else {
 				isHoveringPile = false;
 				isShowingPileView = false;
@@ -27343,6 +27479,7 @@ void ofApp::mouseMoved(int x, int y) {
 				hoveredPileType = VIEW_NONE;
 				s_pileViewPlayerID = -1;
 				s_pileSourceRect.set(0, 0, 0, 0);
+				s_pileCorridorLeaveTime = -1.0f;
 			}
 		}
 
@@ -27733,8 +27870,10 @@ void ofApp::mouseMoved(int x, int y) {
 		}
 
 		if (isShowingPileView && pileViewRect.inside(x, y)) {
+			s_pileCorridorLeaveTime = -1.0f;
 			currentCursor = CURSOR_DEFAULT;
 		} else if (newHoveredPileIndex != -1) {
+			s_pileCorridorLeaveTime = -1.0f;
 			bool sameTarget = (newHoveredPileIndex == hoveredPilePlayerIndex && newHoveredPileType == hoveredPileType);
 			if (!sameTarget || (!isHoveringPile && !isShowingPileView)) {
 				isHoveringPile = true;
@@ -27762,12 +27901,14 @@ void ofApp::mouseMoved(int x, int y) {
 				if (gapRight > gapLeft) {
 					float topY = std::min(s_pileSourceRect.y, pileViewRect.y);
 					float botY = std::max(s_pileSourceRect.getBottom(), pileViewRect.getBottom());
-					ofRectangle bridge(gapLeft - 2.0f, topY, (gapRight - gapLeft) + 4.0f, botY - topY);
+					ofRectangle bridge(gapLeft, topY, (gapRight - gapLeft), botY - topY);
 					inCorridor = bridge.inside(x, y);
 				}
 			}
 			if (isShowingPileView && (pileViewRect.inside(x, y) || inCorridor)) {
-				// Keep pile view open while crossing the corridor or inside the panel
+				if (inCorridor && s_pileCorridorLeaveTime < 0.0f) {
+					s_pileCorridorLeaveTime = ofGetElapsedTimef();
+				}
 			} else {
 				isHoveringPile = false;
 				isShowingPileView = false;
@@ -27777,6 +27918,7 @@ void ofApp::mouseMoved(int x, int y) {
 				hoveredPileType = VIEW_NONE;
 				s_pileViewPlayerID = -1;
 				s_pileSourceRect.set(0, 0, 0, 0);
+				s_pileCorridorLeaveTime = -1.0f;
 			}
 		}
 		break;
@@ -51210,6 +51352,7 @@ void ofApp::cleanupGame() {
 	isShowingPileView = false;
 	s_pileViewPlayerID = -1;
 	s_pileSourceRect.set(0, 0, 0, 0);
+	s_pileCorridorLeaveTime = -1.0f;
 	draftOptions.clear();
 	draftOptionUI.clear();
 	selectedDraftIndices.clear();
