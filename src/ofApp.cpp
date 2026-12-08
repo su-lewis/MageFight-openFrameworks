@@ -327,6 +327,7 @@ struct SpellCircleSheet {
 	float fps = 30.0f;
 	float frameW = 512.0f;
 	float frameH = 512.0f;
+	std::vector<ofRectangle> frameRects;
 };
 
 struct SpellCirclePair {
@@ -343,6 +344,8 @@ static int s_spellTargetLastCardIdx = -1;
 static int s_spellTargetLastState = -1;
 static bool s_spellTargetHasTransitionedToIdle = false;
 static float s_runeVisibilityAlpha = 0.0f; // Smooth fade in to 1.0, stay, fade out
+static float s_circleHoverScale[BOARD_WIDTH][BOARD_HEIGHT] = { { 1.0f } };
+static float s_circleIdleClock[BOARD_WIDTH][BOARD_HEIGHT] = { { 0.0f } };
 
 static bool s_splashTiles[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
 static float s_splashAlpha = 0.0f;
@@ -401,10 +404,10 @@ static void loadSpellUiAssets() {
 		};
 
 		const CircleDef defs[4] = {
-			{ 0, "BlueAppear.png", 36, 40.0f, "BlueIdle.png", 28, 28.0f },
-			{ 1, "RedAppear.png", 30, 36.0f, "RedIdle.png", 43, 30.0f },
-			{ 2, "GoldAppear.png", 36, 40.0f, "GoldIdle.png", 64, 32.0f },
-			{ 3, "OrangeAppear.png", 54, 42.0f, "OrangeIdle.png", 47, 30.0f } // 44064 / 816 = exactly 54 frames
+			{ 0, "BlueAppear.png", 36, 36.0f, "BlueIdle.png", 28, 12.0f },
+			{ 1, "RedAppear.png", 30, 34.0f, "RedIdle.png", 43, 14.0f },
+			{ 2, "GoldAppear.png", 36, 36.0f, "GoldIdle.png", 64, 16.0f },
+			{ 3, "OrangeAppear.png", 54, 40.0f, "OrangeIdle.png", 47, 14.0f }
 		};
 
 		for (const auto & cd : defs) {
@@ -415,6 +418,7 @@ static void loadSpellUiAssets() {
 						outSheet.img.setImageType(OF_IMAGE_COLOR_ALPHA);
 						outSheet.img.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
 						outSheet.img.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+						outSheet.frameRects.clear();
 
 						int imgW = (int)outSheet.img.getWidth();
 						int imgH = (int)outSheet.img.getHeight();
@@ -425,36 +429,83 @@ static void loadSpellUiAssets() {
 							int calculatedFrames = imgW / imgH;
 							outSheet.numFrames = std::max(1, (frames > 0 && frames <= calculatedFrames) ? frames : calculatedFrames);
 						} else if (imgH > 0) {
-							// Non-square strip (e.g. RedAppear.png 15624x512): find exact integer divisor with cleanest seams
+							// Non-square strip (e.g. RedAppear.png 15624x512): test all frame counts 12..80
 							const ofPixels & pix = outSheet.img.getPixels();
 							int bestN = std::max(1, frames);
+							double bestAvgSeam = 1e18;
 							double bestScore = 1e18;
-							for (int n = 16; n <= 72; ++n) {
-								if (imgW % n != 0) continue;
-								int fw = imgW / n;
-								if (fw < imgH / 2 || fw > imgH * 2) continue;
+
+							for (int n = 12; n <= 80; ++n) {
+								double fw = (double)imgW / (double)n;
+								if (fw < imgH * 0.45 || fw > imgH * 2.0) continue;
 
 								double seamAlpha = 0.0;
 								int samples = 0;
 								for (int f = 1; f < n; ++f) {
-									int xL = f * fw - 1;
-									int xR = f * fw;
+									int cutX = std::clamp((int)std::round((double)f * fw), 1, imgW - 1);
 									for (int y = 0; y < imgH; y += 2) {
-										seamAlpha += pix.getColor(xL, y).a;
-										seamAlpha += pix.getColor(xR, y).a;
+										seamAlpha += pix.getColor(cutX - 1, y).a;
+										seamAlpha += pix.getColor(cutX, y).a;
 										samples += 2;
 									}
 								}
 								double avgSeam = seamAlpha / (double)std::max(1, samples);
-								double aspectPenalty = std::abs((double)fw - (double)imgH) * 0.25;
-								double score = avgSeam + aspectPenalty;
+								double aspectPenalty = std::abs(fw - (double)imgH) * 0.15;
+								double intPenalty = (imgW % n == 0) ? 0.0 : 1.5;
+								double score = avgSeam + aspectPenalty + intPenalty;
 								if (score < bestScore) {
 									bestScore = score;
+									bestAvgSeam = avgSeam;
 									bestN = n;
 								}
 							}
-							outSheet.numFrames = bestN;
-							outSheet.frameW = (float)imgW / (float)bestN;
+
+							// Fallback: if no uniform stride aligned cleanly (e.g. trimmed variable-width frames),
+							// split by transparent vertical gaps into contiguous sprite rectangles
+							if (bestAvgSeam > 12.0) {
+								std::vector<std::pair<int, int>> rawSegs;
+								bool inSeg = false;
+								int segStart = 0;
+								for (int x = 0; x < imgW; ++x) {
+									bool opaque = false;
+									for (int y = 0; y < imgH; y += 2) {
+										if (pix.getColor(x, y).a > 10) {
+											opaque = true;
+											break;
+										}
+									}
+									if (opaque && !inSeg) {
+										inSeg = true;
+										segStart = x;
+									} else if (!opaque && inSeg) {
+										inSeg = false;
+										rawSegs.push_back({ segStart, x - 1 });
+									}
+								}
+								if (inSeg) rawSegs.push_back({ segStart, imgW - 1 });
+
+								std::vector<std::pair<int, int>> merged;
+								for (const auto & s : rawSegs) {
+									if (!merged.empty() && (s.first - merged.back().second) <= 16) {
+										merged.back().second = s.second;
+									} else {
+										merged.push_back(s);
+									}
+								}
+								if ((int)merged.size() >= 10) {
+									for (const auto & s : merged) {
+										int w = std::max(1, s.second - s.first + 1);
+										outSheet.frameRects.push_back(ofRectangle((float)s.first, 0.0f, (float)w, (float)imgH));
+									}
+									outSheet.numFrames = (int)outSheet.frameRects.size();
+									outSheet.frameW = (float)imgH;
+								}
+							}
+
+							if (outSheet.frameRects.empty()) {
+								outSheet.numFrames = bestN;
+								outSheet.frameW = (float)imgW / (float)bestN;
+							}
 						} else {
 							outSheet.frameW = outSheet.frameH;
 							outSheet.numFrames = std::max(1, frames);
@@ -13611,13 +13662,6 @@ void ofApp::update() {
 	static bool wasCursorHidden = false;
 	bool forceHideCursor = false;
 
-	if (currentState == STATE_GAMEPLAY && isCurrentPlayerLocal() && (cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING)) {
-		ofVec2f bpos = mouseToBoard(ofGetMouseX(), ofGetMouseY());
-		if (floor(bpos.x) >= 0 && floor(bpos.x) < BOARD_WIDTH && floor(bpos.y) >= 0 && floor(bpos.y) < BOARD_HEIGHT) {
-			forceHideCursor = true;
-		}
-	}
-
 	GLFWwindow * window = (GLFWwindow *)ofGetWindowPtr()->getWindowContext();
 	if (window) {
 		if (forceHideCursor) {
@@ -14735,7 +14779,6 @@ void ofApp::draw() {
 				riCancelBtn.set(0, 0, 0, 0);
 
 				int validSelectedCount = 0;
-				bool canAccept = true;
 				if (currentPlayerIndex >= 0 && !players.empty()) {
 					for (int sel : renewedSelectedHandIndices) {
 						if (sel < 0 || sel >= (int)players[currentPlayerIndex].hand.size()) continue;
@@ -14745,6 +14788,7 @@ void ofApp::draw() {
 						}
 					}
 				}
+				bool canAccept = (validSelectedCount > 0);
 
 				ofPushMatrix();
 				ofTranslate(btnX + btnW / 2.0f, btnY + btnH / 2.0f);
@@ -16575,7 +16619,7 @@ void ofApp::drawSettingsMenu() {
 		{ "Esc", "Pause Menu" },
 		{ "F", "Draw Cards" },
 		{ "Wheel", "Zoom / Scroll" },
-		{ "Mid Mouse", "Pan 3D Camera" },
+		{ "WASD / Mid", "Pan 3D Camera" },
 		{ "Right Click", "Cancel selection" }
 	};
 
@@ -19870,6 +19914,37 @@ void ofApp::prepareGameVisualState() {
 	float deltaTime = ofGetLastFrameTime();
 	deltaTime = std::min(deltaTime, 0.1f); // Clamp to 0.1s max to prevent huge jumps, never reset to near-zero
 
+	// --- WASD CAMERA PANNING ---
+	if ((currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL)
+		&& !isChatOpen && !isCardSpawnerOpen && !isCardEncyclopediaOpen && !s_inMapEditor) {
+		float moveRight = 0.0f;
+		float moveForward = 0.0f;
+		if (ofGetKeyPressed('d') || ofGetKeyPressed('D')) moveRight += 1.0f;
+		if (ofGetKeyPressed('a') || ofGetKeyPressed('A')) moveRight -= 1.0f;
+		if (ofGetKeyPressed('w') || ofGetKeyPressed('W')) moveForward += 1.0f;
+		if (ofGetKeyPressed('s') || ofGetKeyPressed('S')) moveForward -= 1.0f;
+
+		if (moveRight != 0.0f || moveForward != 0.0f) {
+			glm::vec2 moveInput = glm::normalize(glm::vec2(moveRight, moveForward));
+			glm::vec3 lookDir = cam.getLookAtDir();
+			glm::vec3 fwdXZ(lookDir.x, 0.0f, lookDir.z);
+			if (glm::length(fwdXZ) < 0.001f) {
+				float radAngle = glm::radians(getCameraAngleForPlayer(myLocalPlayerID));
+				fwdXZ = glm::vec3(-std::sin(radAngle), 0.0f, -std::cos(radAngle));
+			}
+			glm::vec3 fwd = glm::normalize(fwdXZ);
+			glm::vec3 rht = glm::normalize(glm::cross(fwd, glm::vec3(0.0f, 1.0f, 0.0f)));
+
+			float panSpeed = TILE_SIZE * 5.0f * std::clamp(settingsCameraSensitivity, 0.4f, 2.5f);
+			cameraTargetPan += (rht * moveInput.x + fwd * moveInput.y) * (panSpeed * deltaTime);
+
+			float maxPanX = BOARD_WIDTH * TILE_SIZE * 0.75f;
+			float maxPanZ = BOARD_HEIGHT * TILE_SIZE * 0.75f;
+			cameraTargetPan.x = std::clamp(cameraTargetPan.x, g_boardCenterWorld.x - maxPanX, g_boardCenterWorld.x + maxPanX);
+			cameraTargetPan.z = std::clamp(cameraTargetPan.z, g_boardCenterWorld.z - maxPanZ, g_boardCenterWorld.z + maxPanZ);
+		}
+	}
+
 	// Smooth exponential interpolation for high-refresh-rate displays
 	float frame_independent_smoothing = 1.0f - std::exp(-15.0f * deltaTime);
 	cameraCurrentZoom = ofLerp(cameraCurrentZoom, cameraTargetZoom, frame_independent_smoothing);
@@ -21225,12 +21300,22 @@ void ofApp::updateGameLogic() {
 
 							// Ensure Renewed Inspiration uses its specific command type
 							if (cType == CARD_RENEWED_INSPIRATION) {
+								std::vector<int> timeoutSel = renewedSelectedHandIndices;
+								if (timeoutSel.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+									const auto & h = players[currentPlayerIndex].hand;
+									for (int hi = 0; hi < (int)h.size(); ++hi) {
+										if (hi != cIdx && !h[hi].playedThisTurn) {
+											timeoutSel.push_back(hi);
+											break;
+										}
+									}
+								}
 								cmd.commandType = CMD_RENEWED_INSPIRATION;
 								cmd.params[0] = currentPlayerIndex;
-								cmd.params[1] = (int)renewedSelectedHandIndices.size();
+								cmd.params[1] = (int)timeoutSel.size();
 								cmd.params[2] = cIdx;
 								uint32_t maskLow = 0, maskHigh = 0;
-								for (int idx : renewedSelectedHandIndices) {
+								for (int idx : timeoutSel) {
 									if (idx >= 0 && idx < 32)
 										maskLow |= (1U << idx);
 									else if (idx >= 32 && idx < 64)
@@ -24135,21 +24220,31 @@ void ofApp::drawGame() {
 			float nowSpellTime = ofGetElapsedTimef();
 			float dtSpell = std::clamp((float)ofGetLastFrameTime(), 0.001f, 0.1f);
 
-			// Track whether a card is currently being previewed or targeted
-			bool hasActiveCardTargeting = (activeCardForSpellUI != -1);
+			bool isPostPlayTargeting = (cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING);
+			bool hasActiveCardTargeting = (activeCardForSpellUI != -1) || isPostPlayTargeting;
 			float targetRuneAlpha = hasActiveCardTargeting ? 1.0f : 0.0f;
 			float runeRate = (targetRuneAlpha > s_runeVisibilityAlpha) ? 4.0f : 5.0f; // 0.25s fade-in, 0.20s fade-out
 			s_runeVisibilityAlpha = ofLerp(s_runeVisibilityAlpha, targetRuneAlpha, std::clamp(runeRate * dtSpell, 0.0f, 1.0f));
 
-			// If dragging a card and releasing into targeting, DO NOT reset Appear back to frame 0
-			bool isSameCardContinuing = (activeCardForSpellUI == s_spellTargetLastCardIdx && activeCardForSpellUI != -1);
-			if (activeCardForSpellUI != s_spellTargetLastCardIdx || ((int)cardInteractionState != s_spellTargetLastState && !isSameCardContinuing)) {
+			static int s_spellTargetLastCardType = -1;
+			bool isSameCardContinuing = (activeCardForSpellUI == s_spellTargetLastCardIdx && activeCardForSpellUI != -1)
+				|| (isPostPlayTargeting && (int)interactingCardType == s_spellTargetLastCardType && s_spellTargetLastCardType != CARD_NONE);
+			if (!isSameCardContinuing && (activeCardForSpellUI != s_spellTargetLastCardIdx || (int)cardInteractionState != s_spellTargetLastState || (int)interactingCardType != s_spellTargetLastCardType)) {
 				s_spellTargetLastCardIdx = activeCardForSpellUI;
 				s_spellTargetLastState = (int)cardInteractionState;
+				s_spellTargetLastCardType = (int)interactingCardType;
 				s_spellTargetStateStartTime = nowSpellTime;
 				s_spellTargetHasTransitionedToIdle = false;
+				for (int cx = 0; cx < BOARD_WIDTH; ++cx) {
+					for (int cy = 0; cy < BOARD_HEIGHT; ++cy) {
+						s_circleHoverScale[cx][cy] = 1.0f;
+						s_circleIdleClock[cx][cy] = 0.0f;
+					}
+				}
 			} else {
+				s_spellTargetLastCardIdx = activeCardForSpellUI;
 				s_spellTargetLastState = (int)cardInteractionState;
+				s_spellTargetLastCardType = (int)interactingCardType;
 			}
 			float animElapsed = std::max(0.0f, nowSpellTime - s_spellTargetStateStartTime);
 
@@ -24458,9 +24553,9 @@ void ofApp::drawGame() {
 				}
 			}
 
-			// 2. Playable Right Now Tiles -> Animated Spell Circle (Starts Appear -> Smoothly Loops Idle)
+			// 2. Playable Right Now Tiles -> Appear plays once, then Idle rests static until hovered (enlarges & animates on hover)
 			if (circleSet.loaded) {
-				const float circleSize = TILE_SIZE * 0.90f; // 10% smaller to fit squarely on the tile
+				const float circleSize = TILE_SIZE * 0.90f;
 				float appearDur = (circleSet.appear.fps > 0.0f && circleSet.appear.numFrames > 0)
 					? ((float)circleSet.appear.numFrames / circleSet.appear.fps)
 					: 1.0f;
@@ -24472,19 +24567,12 @@ void ofApp::drawGame() {
 				bool isAppearPhase = (animElapsed < appearDur) && !s_spellTargetHasTransitionedToIdle;
 				const SpellCircleSheet & activeSheet = isAppearPhase ? circleSet.appear : circleSet.idle;
 
-				int frame = 0;
-				if (isAppearPhase) {
-					frame = std::clamp((int)(animElapsed * activeSheet.fps), 0, activeSheet.numFrames - 1);
-				} else {
-					float idleElapsed = s_spellTargetHasTransitionedToIdle ? (nowSpellTime - (s_spellTargetStateStartTime + appearDur)) : (animElapsed - appearDur);
-					if (idleElapsed < 0.0f) idleElapsed = animElapsed;
-					frame = ((int)(idleElapsed * activeSheet.fps)) % std::max(1, activeSheet.numFrames);
-				}
+				int appearFrame = isAppearPhase
+					? std::clamp((int)(animElapsed * activeSheet.fps), 0, activeSheet.numFrames - 1)
+					: 0;
 
-				// Strict square frame extraction: frame width matches frame height (512 or 816)
 				float srcFrameW = activeSheet.frameW;
 				float srcFrameH = activeSheet.frameH;
-				float srcX = (float)frame * srcFrameW;
 
 				for (int x = 0; x < BOARD_WIDTH; ++x) {
 					for (int y = 0; y < BOARD_HEIGHT; ++y) {
@@ -24493,18 +24581,49 @@ void ofApp::drawGame() {
 							glm::vec3 wp = gridToWorld(x, y);
 							float h = board[x][y].hasWall ? (TILE_SIZE * 0.5f + 0.065f) : 0.042f;
 
-							bool isHoveredTarget = (x == mTileX && y == mTileY);
-							float scaleBump = isHoveredTarget ? 1.04f : 1.0f;
+							bool isHoveredTarget = isCurrentPlayerLocal()
+								? (x == mTileX && y == mTileY)
+								: (static_cast<int>(opponentHoverType) == 4 && x == opponentHoverGridX && y == opponentHoverGridY);
+
+							float targetHoverScale = isHoveredTarget ? 1.15f : 1.0f;
+							s_circleHoverScale[x][y] = ofLerp(s_circleHoverScale[x][y], targetHoverScale, std::clamp(12.0f * dtSpell, 0.0f, 1.0f));
+
+							if (!isAppearPhase && isHoveredTarget) {
+								s_circleIdleClock[x][y] += dtSpell;
+							}
+
+							int tileFrame = isAppearPhase
+								? appearFrame
+								: (((int)(s_circleIdleClock[x][y] * circleSet.idle.fps)) % std::max(1, circleSet.idle.numFrames));
+
+							float srcX = (float)tileFrame * srcFrameW;
+							float srcY = 0.0f;
+							float curW = srcFrameW;
+							float curH = srcFrameH;
+							if (!activeSheet.frameRects.empty() && tileFrame >= 0 && tileFrame < (int)activeSheet.frameRects.size()) {
+								const ofRectangle & fr = activeSheet.frameRects[tileFrame];
+								srcX = fr.x;
+								srcY = fr.y;
+								curW = fr.width;
+								curH = fr.height;
+							}
+
+							float maxDim = std::max(1.0f, std::max(curW, curH));
+							float drawW = circleSize * (curW / maxDim);
+							float drawH = circleSize * (curH / maxDim);
 
 							ofPushMatrix();
 							ofTranslate(wp.x, h, wp.z);
 							ofRotateXDeg(90.0f);
-							ofScale(scaleBump, scaleBump, 1.0f);
+							ofScale(s_circleHoverScale[x][y], s_circleHoverScale[x][y], 1.0f);
 
-							ofSetColor(255, 255, 255, isHoveredTarget ? 255 : 225);
-							activeSheet.img.drawSubsection(-circleSize * 0.5f, -circleSize * 0.5f, circleSize, circleSize,
-								srcX, 0.0f, srcFrameW, srcFrameH);
+							ofSetColor(255, 255, 255, isHoveredTarget ? 255 : 210);
+							activeSheet.img.drawSubsection(-drawW * 0.5f, -drawH * 0.5f, drawW, drawH,
+								srcX, srcY, curW, curH);
 							ofPopMatrix();
+						} else {
+							s_circleHoverScale[x][y] = 1.0f;
+							s_circleIdleClock[x][y] = 0.0f;
 						}
 					}
 				}
@@ -25387,22 +25506,21 @@ void ofApp::drawGame() {
 			ofDisableDepthTest();
 		}
 
-		// --- 3D TARGETING ARROW AND PLACEMENT RING ---
-		// Rendered inside the World FBO so it gets affected by Pixel/C64 shaders!
-		if (!players.empty() && currentPlayerIndex >= 0) {
+
+		// --- 3D TARGETING LINE (UNIT TO CURSOR, NO END CIRCLE, VANISHES OFF-BOARD) ---
+		if (!players.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
 			Player & p = players[currentPlayerIndex];
 			bool hasValidTarget = false;
-			glm::vec3 worldTarget;
+			glm::vec3 worldTarget(0.0f);
 
 			bool isOverBoard = false;
-			glm::vec3 mouseWorldIntersect;
+			glm::vec3 mouseWorldIntersect(0.0f);
 
 			if (isCurrentPlayerLocal()) {
 				ofCamera & activeCamLocal = getActiveCamera();
 				glm::vec3 planePoint(0, 0, 0);
 				glm::vec3 planeNormal(0, 1, 0);
 
-				// Map mouse coordinates to the current viewport (fixes FBO rendering offsets!)
 				ofRectangle vp = ofGetCurrentViewport();
 				float mx = ofMap(ofGetMouseX(), 0, ofGetWidth(), vp.x, vp.x + vp.width);
 				float my = ofMap(ofGetMouseY(), 0, ofGetHeight(), vp.y, vp.y + vp.height);
@@ -25414,25 +25532,23 @@ void ofApp::drawGame() {
 					mouseWorldIntersect = rayOrigin + rayDirection * distance;
 					float gridX = (mouseWorldIntersect.x / TILE_SIZE) + (BOARD_WIDTH / 2.0f);
 					float gridY = (mouseWorldIntersect.z / TILE_SIZE) + (BOARD_HEIGHT / 2.0f);
-					if (floor(gridX) >= 0 && floor(gridX) < BOARD_WIDTH && floor(gridY) >= 0 && floor(gridY) < BOARD_HEIGHT) {
+					int gx = (int)floor(gridX);
+					int gy = (int)floor(gridY);
+					if (gx >= 0 && gx < BOARD_WIDTH && gy >= 0 && gy < BOARD_HEIGHT && !g_voidTiles[gx][gy]) {
 						isOverBoard = true;
 					}
 				}
-			}
 
-			if (isCurrentPlayerLocal()) {
-				// Arrow strictly follows the 3D mouse intersection!
-				if ((cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING) && draggedCardIndex == -1 && isOverBoard) {
+				if ((cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING)
+					&& draggedCardIndex == -1 && isOverBoard) {
 					worldTarget = mouseWorldIntersect;
 					hasValidTarget = true;
 				}
 			} else {
-				// Opponent's arrow securely snaps to the center of the grid tile!
 				if (static_cast<int>(opponentHoverType) == 4 && opponentHoverCardIndex != -1) {
 					int aimX = opponentHoverGridX;
 					int aimY = opponentHoverGridY;
-					if (aimX >= 0 && aimX < BOARD_WIDTH && aimY >= 0 && aimY < BOARD_HEIGHT) {
-						// SECURITY CHECK: Verify opponent's hovered card actually requires targeting!
+					if (aimX >= 0 && aimX < BOARD_WIDTH && aimY >= 0 && aimY < BOARD_HEIGHT && !g_voidTiles[aimX][aimY]) {
 						bool needsTarget = true;
 						int oppPlayerIdx = -1;
 						int oppID = (myLocalPlayerID == 0) ? 1 : 0;
@@ -25448,7 +25564,7 @@ void ofApp::drawGame() {
 								needsTarget = false;
 							}
 						}
-						if (needsTarget) {
+						if (needsTarget && (!g_modifierFogOfWar || g_visibleTiles[aimX][aimY])) {
 							worldTarget = gridToWorld(aimX, aimY);
 							hasValidTarget = true;
 						}
@@ -25456,17 +25572,14 @@ void ofApp::drawGame() {
 				}
 			}
 
-			ofPushStyle();
-			ofDisableLighting();
-			ofEnableDepthTest();
-			glDepthMask(GL_FALSE);
-			safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-
 			if (hasValidTarget) {
-				// START FROM CURRENT UNIT INSTEAD OF CARD
-				glm::vec3 startPos = gridToWorld(p.x, p.y);
+				ofPushStyle();
+				ofDisableLighting();
+				ofEnableDepthTest();
+				glDepthMask(GL_FALSE);
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 
-				// If placing a minion, shoot the arrow from the summon source tile
+				glm::vec3 startPos = gridToWorld(p.x, p.y);
 				if (cardInteractionState == CARD_INTERACTION_STATE_PLACING) {
 					if (interactingCardType == CARD_CALL_FOR_KOBOLDS && koboldPlacementSourceX >= 0) {
 						startPos = gridToWorld(koboldPlacementSourceX, koboldPlacementSourceY);
@@ -25478,59 +25591,32 @@ void ofApp::drawGame() {
 						startPos = gridToWorld(players[magicHandRelocateTargetIndex].x, players[magicHandRelocateTargetIndex].y);
 					}
 				}
-
-				// Emit from the center of the unit's tile at the bottom
 				startPos.y += 0.05f;
 
-				int arrowOwner = 0;
-				if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-					arrowOwner = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
-				}
+				int arrowOwner = p.isMinion ? p.ownerID : p.playerID;
 				ofColor arrowCol = getPlayerThemeColor(arrowOwner);
 				arrowCol.a = 230;
-
-				// Use Gold for placement actions
 				if (cardInteractionState == CARD_INTERACTION_STATE_PLACING) {
 					arrowCol = ofColor(255, 215, 0, 230);
 				}
+
 				float dist = glm::distance(startPos, worldTarget);
 				if (dist > 0.1f) {
 					glm::vec3 mid = (startPos + worldTarget) * 0.5f;
-
-					// Control point elevated significantly based on distance!
-					// Scales aggressively so far shots arch high over walls.
 					float archHeight = std::max(dist * 0.45f, (float)TILE_SIZE * 1.5f);
 					glm::vec3 cp = mid + glm::vec3(0, archHeight, 0);
 
-					// --- 1. SEGMENTED BLOCKS (Hearthstone Style) ---
 					float timeOffset = ofGetElapsedTimef() * 0.15f;
-
-					// Calculate number of blocks based on distance so they are densely packed
 					int numBlocks = std::max(2, (int)(dist / (TILE_SIZE * 0.45f)));
-
-					// LONGER, NARROWER BLOCKS
 					float blockLength = TILE_SIZE * 0.26f;
 					float blockWidth = TILE_SIZE * 0.12f;
 
-					ofDisableLighting(); // Clean flat 2D colors
-
-					float ringRadius = TILE_SIZE * 0.45f; // Used to offset blocks and head
-					float headLength = TILE_SIZE * 0.5f;
-
+					float headLength = TILE_SIZE * 0.45f;
 					glm::vec3 tangentEnd = glm::normalize(worldTarget - cp);
-					float lenXZ = glm::length(glm::vec2(tangentEnd.x, tangentEnd.z));
-					float pushBackDist = ringRadius + TILE_SIZE * 0.15f;
-					if (lenXZ > 0.05f) {
-						pushBackDist = (ringRadius + TILE_SIZE * 0.15f) / lenXZ;
-					}
-					pushBackDist = std::min(pushBackDist, dist * 0.45f);
+					float pushBackDist = TILE_SIZE * 0.08f;
+					float keepOutTarget = pushBackDist + headLength * 0.85f;
+					float keepOutStart = TILE_SIZE * 0.30f;
 
-					// Mathematical constraint to guarantee blocks never pass the back of the chevron
-					float keepOutTarget = pushBackDist + headLength * 0.8f;
-					float keepOutStart = TILE_SIZE * 0.35f;
-
-					// If targeting extremely close (e.g. adjacent tile), scale down the keep-out zones
-					// so that at least 1 or 2 blocks can squeeze in between the start and the chevron.
 					if (dist < keepOutStart + keepOutTarget + TILE_SIZE * 0.2f) {
 						float scaleKeepOut = dist / (keepOutStart + keepOutTarget + TILE_SIZE * 0.3f);
 						keepOutTarget *= scaleKeepOut;
@@ -25545,13 +25631,9 @@ void ofApp::drawGame() {
 						float u = 1.0f - t;
 						glm::vec3 blockPos = (u * u) * startPos + (2.0f * u * t) * cp + (t * t) * worldTarget;
 
-						float distToTarget = glm::distance(blockPos, worldTarget);
-						float distToStart = glm::distance(blockPos, startPos);
+						if (glm::distance(blockPos, worldTarget) < keepOutTarget) continue;
+						if (glm::distance(blockPos, startPos) < keepOutStart) continue;
 
-						if (distToTarget < keepOutTarget) continue;
-						if (distToStart < keepOutStart) continue;
-
-						// FOG OF WAR: If drawing an opponent's arrow, only draw blocks on tiles in your Line of Sight!
 						if (g_modifierFogOfWar && !isCurrentPlayerLocal()) {
 							glm::vec2 bGrid = worldToGrid(blockPos);
 							int bgx = (int)bGrid.x, bgy = (int)bGrid.y;
@@ -25560,18 +25642,14 @@ void ofApp::drawGame() {
 							}
 						}
 
-						// Tangent for aiming
 						glm::vec3 tangent = glm::normalize(2.0f * u * (cp - startPos) + 2.0f * t * (worldTarget - cp));
-
-						// To prevent twisting/flipping over itself at steep angles,
-						// use the global Up vector (Y-axis) to calculate Right.
 						glm::vec3 right = glm::normalize(glm::cross(tangent, glm::vec3(0, 1, 0)));
-						if (glm::length(right) < 0.001f) right = glm::vec3(1, 0, 0); // Failsafe
+						if (glm::length(right) < 0.001f) right = glm::vec3(1, 0, 0);
 						glm::vec3 up = glm::cross(right, tangent);
 
 						glm::mat4 rot(
 							right.x, right.y, right.z, 0,
-							tangent.x, tangent.y, tangent.z, 0, // Y is forward for the 2D rect
+							tangent.x, tangent.y, tangent.z, 0,
 							up.x, up.y, up.z, 0,
 							0, 0, 0, 1);
 
@@ -25579,18 +25657,15 @@ void ofApp::drawGame() {
 						ofTranslate(blockPos.x, blockPos.y, blockPos.z);
 						ofMultMatrix(rot);
 
-						// Black Outline Edge (Thinner)
-						ofSetColor(0, 0, 0, arrowCol.a + 50);
+						ofSetColor(0, 0, 0, std::min(255, arrowCol.a + 50));
 						ofDrawRectRounded(-blockWidth / 2 - 0.2f, -blockLength / 2 - 0.2f, blockWidth + 0.4f, blockLength + 0.4f, 1.0f);
 
-						// Solid Red Block
 						ofSetColor(arrowCol);
 						ofDrawRectRounded(-blockWidth / 2, -blockLength / 2, blockWidth, blockLength, 1.0f);
-
 						ofPopMatrix();
 					}
 
-					// Check target tile visibility in Fog of War before drawing arrowhead or ring
+					// Arrowhead pointing right to the cursor (no end circle)
 					bool targetTileInSight = true;
 					if (g_modifierFogOfWar && !isCurrentPlayerLocal()) {
 						glm::vec2 tGrid = worldToGrid(worldTarget);
@@ -25602,14 +25677,10 @@ void ofApp::drawGame() {
 					}
 
 					if (targetTileInSight) {
-						// --- 2. 3D ARROW HEAD (Tilted to match the curve trajectory) ---
 						ofPushMatrix();
-
-						// Position the tip just outside the target ring with a clear gap
 						glm::vec3 headPos = worldTarget - tangentEnd * pushBackDist;
 						ofTranslate(headPos.x, headPos.y, headPos.z);
 
-						// Build rotation matrix matching the 3D curve exactly
 						glm::vec3 rightHead = glm::normalize(glm::cross(tangentEnd, glm::vec3(0, 1, 0)));
 						if (glm::length(rightHead) < 0.001f) rightHead = glm::vec3(1, 0, 0);
 						glm::vec3 upHead = glm::normalize(glm::cross(rightHead, tangentEnd));
@@ -25622,14 +25693,12 @@ void ofApp::drawGame() {
 							0, 0, 0, 1);
 						ofMultMatrix(rotHead);
 
-						float aw = TILE_SIZE * 0.35f; // Width
-						float al = TILE_SIZE * 0.5f; // Length
-						float ai = TILE_SIZE * 0.2f; // Indent
+						float aw = TILE_SIZE * 0.32f;
+						float al = headLength;
+						float ai = TILE_SIZE * 0.18f;
 
 						ofMesh headFill;
 						headFill.setMode(OF_PRIMITIVE_TRIANGLES);
-
-						// Ensure pTip is at the exact origin so the translation places the tip exactly at the gap
 						glm::vec3 pTip(0, 0, 0);
 						glm::vec3 pLeft(-aw, 0, -al);
 						glm::vec3 pRight(aw, 0, -al);
@@ -25642,54 +25711,21 @@ void ofApp::drawGame() {
 						headFill.addVertex(pIndent);
 						headFill.addVertex(pRight);
 
-						// Draw black outline geometry
 						ofPushMatrix();
 						ofScale(1.15f, 1.0f, 1.15f);
 						ofTranslate(0, -0.05f, 0);
-						ofSetColor(0, 0, 0, arrowCol.a + 50);
+						ofSetColor(0, 0, 0, std::min(255, arrowCol.a + 50));
 						headFill.draw();
 						ofPopMatrix();
 
-						// Draw colored arrowhead on top
 						ofSetColor(arrowCol);
 						headFill.draw();
-						ofPopMatrix();
-
-						// --- 3. LARGE STATIC TARGET RING ---
-						ofPushMatrix();
-						ofTranslate(worldTarget.x, worldTarget.y + 0.05f, worldTarget.z);
-						ofRotateXDeg(90);
-
-						auto drawThickRing = [](float radius, float thickness) {
-							ofMesh ring;
-							ring.setMode(OF_PRIMITIVE_TRIANGLE_STRIP);
-							int res = 64;
-							for (int i = 0; i <= res; ++i) {
-								float angle = TWO_PI * i / res;
-								float cx = cos(angle);
-								float cy = sin(angle);
-								ring.addVertex(glm::vec3(cx * (radius - thickness / 2.0f), cy * (radius - thickness / 2.0f), 0));
-								ring.addVertex(glm::vec3(cx * (radius + thickness / 2.0f), cy * (radius + thickness / 2.0f), 0));
-							}
-							ring.draw();
-						};
-
-						ofFill();
-						// Black border rings
-						ofSetColor(0, 0, 0, arrowCol.a);
-						drawThickRing(ringRadius, TILE_SIZE * 0.15f);
-						drawThickRing(TILE_SIZE * 0.1f, TILE_SIZE * 0.05f);
-
-						// Colored inner rings
-						ofSetColor(arrowCol);
-						drawThickRing(ringRadius, TILE_SIZE * 0.08f);
-						drawThickRing(TILE_SIZE * 0.1f, TILE_SIZE * 0.03f);
-
 						ofPopMatrix();
 					}
 				}
+
+				safePopStyle();
 			}
-			safePopStyle();
 		}
 
 		glDepthMask(GL_TRUE);
@@ -35279,6 +35315,20 @@ void ofApp::handleCardDragToPlay(int cardIndex) {
 
 	// 1. Choose One / Modal Cards
 	if (card.isChooseOne || card.opensMenuOnPlay) {
+		if (card.type == CARD_RENEWED_INSPIRATION) {
+			bool hasOtherCard = false;
+			for (int hi = 0; hi < (int)caster.hand.size(); ++hi) {
+				if (hi != cardIndex && !caster.hand[hi].playedThisTurn) {
+					hasOtherCard = true;
+					break;
+				}
+			}
+			if (!hasOtherCard) {
+				queueFloatingTextVisual(gridToWorld(caster.x, caster.y), "No other cards to discard", ofColor::red);
+				draggedCardIndex = -1;
+				return;
+			}
+		}
 		interactingCardIndex = cardIndex;
 		interactingCardType = card.type;
 		interactionTargetIndex = -1;
@@ -44612,6 +44662,7 @@ void ofApp::processCardStateInput(int mouseX, int mouseY, int button) {
 						validSelections.push_back(idx);
 					}
 				}
+				if (validSelections.empty()) return;
 				InputCommandPacket cmd = {};
 				cmd.type = PKT_INPUT_COMMAND;
 				cmd.playerID = myLocalPlayerID;
@@ -52961,6 +53012,15 @@ void ofApp::cleanupGame() {
 	s_moldingWalls.clear();
 	s_risingMinions.clear();
 	s_knight2DStates.clear();
+	s_spellHitCorners.clear();
+	s_splashAlpha = 0.0f;
+	memset(s_splashTiles, 0, sizeof(s_splashTiles));
+	for (int cx = 0; cx < BOARD_WIDTH; ++cx) {
+		for (int cy = 0; cy < BOARD_HEIGHT; ++cy) {
+			s_circleHoverScale[cx][cy] = 1.0f;
+			s_circleIdleClock[cx][cy] = 0.0f;
+		}
+	}
 	s_spellHitCorners.clear();
 	s_splashAlpha = 0.0f;
 	memset(s_splashTiles, 0, sizeof(s_splashTiles));
@@ -61723,6 +61783,14 @@ void ofApp::thinkRuleBasedAI() {
 						discardIndices.push_back(i);
 					}
 				}
+				if (discardIndices.empty()) {
+					for (int i = 0; i < (int)me.hand.size(); ++i) {
+						if (i != interactingCardIndex && !me.hand[i].playedThisTurn) {
+							discardIndices.push_back(i);
+							break;
+						}
+					}
+				}
 			}
 
 			InputCommandPacket cmd = {};
@@ -64419,6 +64487,14 @@ bool ofApp::hasValidTargetForGlow(int playerIndex, int cardIndex) {
 	if (candidate.type == CARD_CONSTITUTION_BOON) {
 		int baseHP = g_modifierCustomMaxHP ? g_customStartingMaxHP : 15;
 		return (p.maxHealth + candidate.maxHealthGain) >= (baseHP + 1);
+	}
+
+	// Renewed Inspiration requires at least one other unplayed card in hand to discard
+	if (candidate.type == CARD_RENEWED_INSPIRATION) {
+		for (int hi = 0; hi < (int)p.hand.size(); ++hi) {
+			if (hi != cardIndex && !p.hand[hi].playedThisTurn) return true;
+		}
+		return false;
 	}
 
 	// Self / Instant cards are always playable
