@@ -774,7 +774,7 @@ static ofRectangle settingsUIScaleRightBtn;
 
 static const std::vector<int> s_fpsPresets = { 30, 60, 90, 120, 144, 180, 240, 0 }; // 0 = Unlimited
 static int s_currentFpsIndex = 1; // Default to 60 FPS
-// --- 3D WALL DEBRIS CHUNK SYSTEM ---
+// --- 3D WALL DEBRIS, DUST PUFFS & SUMMON/MOLD ANIMATION SYSTEMS ---
 struct StoneChunk {
 	glm::vec3 pos;
 	glm::vec3 vel;
@@ -801,6 +801,156 @@ static void spawnWallDebris(glm::vec3 worldPos, bool isMagic = false) {
 		sc.isMagic = isMagic;
 		g_stoneChunks.push_back(sc);
 	}
+}
+
+struct DustPuff {
+	glm::vec3 pos;
+	glm::vec3 vel;
+	float startSize;
+	float endSize;
+	float life;
+	float maxLife;
+	ofColor color;
+};
+static std::vector<DustPuff> g_dustPuffs;
+
+static void spawnDustPuff(glm::vec3 worldPos, int count = 14, float spreadScale = 1.0f, bool isMagic = false) {
+	for (int i = 0; i < count; ++i) {
+		float angle = ofRandom(0.0f, TWO_PI);
+		float speed = ofRandom(1.8f, 5.2f) * spreadScale;
+		DustPuff dp;
+		dp.pos = worldPos + glm::vec3(std::cos(angle) * ofRandom(0.1f, 0.55f) * spreadScale, ofRandom(0.15f, 0.60f), std::sin(angle) * ofRandom(0.1f, 0.55f) * spreadScale);
+		dp.vel = glm::vec3(std::cos(angle) * speed, ofRandom(1.1f, 3.4f), std::sin(angle) * speed);
+		dp.startSize = ofRandom(0.32f, 0.56f) * spreadScale;
+		dp.endSize = dp.startSize * ofRandom(1.9f, 2.7f);
+		dp.maxLife = ofRandom(0.45f, 0.80f);
+		dp.life = dp.maxLife;
+		if (isMagic) {
+			dp.color = (i % 2 == 0) ? ofColor(185, 130, 225, 195) : ofColor(165, 155, 175, 185);
+		} else {
+			int shade = (int)ofRandom(155, 205);
+			dp.color = ofColor(shade, (int)(shade * 0.94f), (int)(shade * 0.85f), 205);
+		}
+		g_dustPuffs.push_back(dp);
+	}
+}
+
+struct RisingWallAnim {
+	int x = 0;
+	int y = 0;
+	bool isMagic = false;
+	float startTime = 0.0f;
+	float duration = 0.55f;
+};
+static std::vector<RisingWallAnim> s_risingWalls;
+
+struct MoldingWallAnim {
+	int x = 0;
+	int y = 0;
+	bool isMagic = false;
+	float startTime = 0.0f;
+	float duration = 0.90f;
+	float lastChipTime = 0.0f;
+};
+static std::vector<MoldingWallAnim> s_moldingWalls;
+
+struct RisingMinionAnim {
+	int playerID = -1;
+	float startTime = 0.0f;
+	float duration = 0.60f;
+	bool isMolding = false;
+	bool isMagicMold = false;
+};
+static std::map<int, RisingMinionAnim> s_risingMinions;
+
+static bool isWallAnimatingAt(int x, int y) {
+	for (const auto & rw : s_risingWalls) {
+		if (rw.x == x && rw.y == y) return true;
+	}
+	return false;
+}
+
+static void drawAnimatedWallBox(const ofTexture & topTex, const ofTexture & sideTex, glm::vec3 centerPos, float wX, float hY, float wZ, float fullWallHeight, bool flipTopUV) {
+	if (hY <= 0.005f || wX <= 0.005f || wZ <= 0.005f) return;
+
+	float hx = wX * 0.5f;
+	float hz = wZ * 0.5f;
+	float vBottom = std::clamp(hY / std::max(0.01f, fullWallHeight), 0.0f, 1.0f);
+
+	ofMesh topMesh;
+	topMesh.setMode(OF_PRIMITIVE_TRIANGLES);
+	glm::vec3 p1(centerPos.x - hx, hY, centerPos.z - hz);
+	glm::vec3 p2(centerPos.x + hx, hY, centerPos.z - hz);
+	glm::vec3 p3(centerPos.x + hx, hY, centerPos.z + hz);
+	glm::vec3 p4(centerPos.x - hx, hY, centerPos.z + hz);
+	glm::vec2 t00(0, 0), t10(1, 0), t11(1, 1), t01(0, 1);
+	if (flipTopUV) {
+		t00 = { 1, 1 };
+		t10 = { 0, 1 };
+		t11 = { 0, 0 };
+		t01 = { 1, 0 };
+	}
+	topMesh.addVertex(p1);
+	topMesh.addTexCoord(t00);
+	topMesh.addNormal({ 0, 1, 0 });
+	topMesh.addVertex(p2);
+	topMesh.addTexCoord(t10);
+	topMesh.addNormal({ 0, 1, 0 });
+	topMesh.addVertex(p3);
+	topMesh.addTexCoord(t11);
+	topMesh.addNormal({ 0, 1, 0 });
+	topMesh.addVertex(p4);
+	topMesh.addTexCoord(t01);
+	topMesh.addNormal({ 0, 1, 0 });
+	topMesh.addIndex(0);
+	topMesh.addIndex(1);
+	topMesh.addIndex(2);
+	topMesh.addIndex(0);
+	topMesh.addIndex(2);
+	topMesh.addIndex(3);
+
+	ofMesh sideMesh;
+	sideMesh.setMode(OF_PRIMITIVE_TRIANGLES);
+	auto addSide = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d, glm::vec3 n) {
+		int idx = sideMesh.getNumVertices();
+		sideMesh.addVertex(a);
+		sideMesh.addTexCoord({ 0, 0 });
+		sideMesh.addNormal(n);
+		sideMesh.addVertex(b);
+		sideMesh.addTexCoord({ 1, 0 });
+		sideMesh.addNormal(n);
+		sideMesh.addVertex(c);
+		sideMesh.addTexCoord({ 1, vBottom });
+		sideMesh.addNormal(n);
+		sideMesh.addVertex(d);
+		sideMesh.addTexCoord({ 0, vBottom });
+		sideMesh.addNormal(n);
+		sideMesh.addIndex(idx);
+		sideMesh.addIndex(idx + 1);
+		sideMesh.addIndex(idx + 2);
+		sideMesh.addIndex(idx);
+		sideMesh.addIndex(idx + 2);
+		sideMesh.addIndex(idx + 3);
+	};
+
+	glm::vec3 p5(centerPos.x - hx, 0.0f, centerPos.z - hz);
+	glm::vec3 p6(centerPos.x + hx, 0.0f, centerPos.z - hz);
+	glm::vec3 p7(centerPos.x + hx, 0.0f, centerPos.z + hz);
+	glm::vec3 p8(centerPos.x - hx, 0.0f, centerPos.z + hz);
+
+	addSide(p2, p1, p5, p6, { 0, 0, -1 });
+	addSide(p4, p3, p7, p8, { 0, 0, 1 });
+	addSide(p3, p2, p6, p7, { 1, 0, 0 });
+	addSide(p1, p4, p8, p5, { -1, 0, 0 });
+
+	ofSetColor(255, 255, 255, 255);
+	topTex.bind();
+	topMesh.draw();
+	topTex.unbind();
+
+	sideTex.bind();
+	sideMesh.draw();
+	sideTex.unbind();
 }
 // -------------------------------
 
@@ -12432,6 +12582,72 @@ void ofApp::update() {
 				++it;
 			}
 		}
+
+		// Update Dust Puffs
+		for (auto it = g_dustPuffs.begin(); it != g_dustPuffs.end();) {
+			it->pos += it->vel * dt;
+			float drag = std::pow(0.05f, dt);
+			it->vel.x *= drag;
+			it->vel.z *= drag;
+			it->vel.y = std::max(0.25f, it->vel.y * std::pow(0.25f, dt));
+			it->life -= dt;
+			if (it->life <= 0.0f) {
+				it = g_dustPuffs.erase(it);
+			} else {
+				++it;
+			}
+		}
+
+		// Update Rising Walls & rebake static level mesh once done
+		float nowAnim = ofGetElapsedTimef();
+		bool rebakeWalls = false;
+		for (auto it = s_risingWalls.begin(); it != s_risingWalls.end();) {
+			if ((nowAnim - it->startTime) >= it->duration) {
+				it = s_risingWalls.erase(it);
+				rebakeWalls = true;
+			} else {
+				++it;
+			}
+		}
+		if (rebakeWalls) {
+			buildLevelMesh();
+		}
+
+		// Update Molding Walls (Transform Wall sculpting chips & dust)
+		for (auto it = s_moldingWalls.begin(); it != s_moldingWalls.end();) {
+			float elapsed = nowAnim - it->startTime;
+			if (elapsed < it->duration * 0.72f && (nowAnim - it->lastChipTime) >= 0.11f) {
+				it->lastChipTime = nowAnim;
+				glm::vec3 wp = gridToWorld(it->x, it->y) + glm::vec3(0.0f, 0.8f, 0.0f);
+				for (int c = 0; c < 3; ++c) {
+					StoneChunk sc;
+					sc.pos = wp + glm::vec3(ofRandom(-0.9f, 0.9f), ofRandom(-0.3f, 0.8f), ofRandom(-0.9f, 0.9f));
+					sc.vel = glm::vec3(ofRandom(-2.5f, 2.5f), ofRandom(2.0f, 4.8f), ofRandom(-2.5f, 2.5f));
+					sc.rot = glm::vec3(ofRandom(0, 360), ofRandom(0, 360), ofRandom(0, 360));
+					sc.rotSpeed = glm::vec3(ofRandom(-200, 200), ofRandom(-200, 200), ofRandom(-200, 200));
+					sc.size = ofRandom(0.16f, 0.34f);
+					sc.maxLife = ofRandom(0.45f, 0.75f);
+					sc.life = sc.maxLife;
+					sc.isMagic = it->isMagic;
+					g_stoneChunks.push_back(sc);
+				}
+				spawnDustPuff(gridToWorld(it->x, it->y) + glm::vec3(0.0f, 0.2f, 0.0f), 3, 0.65f, it->isMagic);
+			}
+			if (elapsed >= it->duration) {
+				it = s_moldingWalls.erase(it);
+			} else {
+				++it;
+			}
+		}
+
+		// Cleanup completed Rising/Molding Minion entries
+		for (auto it = s_risingMinions.begin(); it != s_risingMinions.end();) {
+			if ((nowAnim - it->second.startTime) >= it->second.duration) {
+				it = s_risingMinions.erase(it);
+			} else {
+				++it;
+			}
+		}
 	}
 
 	// Update audio volumes and smooth pause acoustic dampening
@@ -18159,6 +18375,11 @@ void ofApp::setupGame() {
 	}
 
 	// Clear visuals/animations
+	g_stoneChunks.clear();
+	g_dustPuffs.clear();
+	s_risingWalls.clear();
+	s_moldingWalls.clear();
+	s_risingMinions.clear();
 	activeDiceRolls.clear();
 	activeFloatingTexts.clear();
 	particles.clear();
@@ -20567,6 +20788,22 @@ void ofApp::updateGameLogic() {
 						cft.color = ofColor::red;
 						activeFloatingTexts.push_back(cft);
 
+						if (!headless && !isFastForwarding) {
+							glm::vec3 curW = gridToWorld(currentPos[i].x, currentPos[i].y);
+							glm::vec3 impactW = curW;
+							bool hitMagicWall = false;
+							if (attemptedEnter[i]) {
+								glm::vec3 tgtW = gridToWorld(attemptedTarget[i].x, attemptedTarget[i].y);
+								impactW = glm::mix(curW, tgtW, 0.5f);
+								if (attemptedTarget[i].x >= 0 && attemptedTarget[i].x < BOARD_WIDTH
+									&& attemptedTarget[i].y >= 0 && attemptedTarget[i].y < BOARD_HEIGHT) {
+									hitMagicWall = board[attemptedTarget[i].x][attemptedTarget[i].y].isMagicWall;
+								}
+							}
+							spawnDustPuff(impactW + glm::vec3(0.0f, 0.25f, 0.0f), 14 + 4 * damageDiceCount[i], 1.15f, hitMagicWall);
+							triggerCameraShake(0.11f, 0.25f);
+						}
+
 						// DIRECTLY APPLY CRASH DAMAGE
 						int pidx = earthquakeUnits[i].playerIndex;
 						if (pidx >= 0 && pidx < (int)players.size()) {
@@ -20916,7 +21153,7 @@ void ofApp::buildLevelMesh() {
 	for (int x = 0; x < BOARD_WIDTH; x++) {
 		for (int y = 0; y < BOARD_HEIGHT; y++) {
 			if (g_voidTiles[x][y]) continue;
-			if (board[x][y].hasWall) {
+			if (board[x][y].hasWall && !isWallAnimatingAt(x, y)) {
 				glm::vec3 pos = gridToWorld(x, y);
 
 				// Always add sides into the dark mesh
@@ -21736,7 +21973,107 @@ void ofApp::drawGame() {
 			wallDarkTexture.unbind();
 		}
 
+		// Render Rising Walls (Create Wall / Summon Magic Wall)
+		float wallAnimNow = ofGetElapsedTimef();
+		for (const auto & rw : s_risingWalls) {
+			if (!board[rw.x][rw.y].hasWall) continue;
+			float t = std::clamp((wallAnimNow - rw.startTime) / std::max(0.01f, rw.duration), 0.0f, 1.0f);
+			float ease = 1.0f - std::pow(1.0f - t, 3.0f);
+			float fullH = TILE_SIZE * 0.5f;
+			float curH = fullH * ease;
+
+			bool northAdj = false;
+			int ny = shouldFlipCamera() ? rw.y + 1 : rw.y - 1;
+			if (ny >= 0 && ny < BOARD_HEIGHT && !g_voidTiles[rw.x][ny]) northAdj = board[rw.x][ny].hasWall;
+
+			drawAnimatedWallBox(northAdj ? wallDarkTexture : wallTexture, wallDarkTexture,
+				gridToWorld(rw.x, rw.y), TILE_SIZE, curH, TILE_SIZE, fullH, shouldFlipCamera());
+		}
+
+		// Render Molding Walls (Transform Wall Phase 1: shrinking/sculpting raw stone block)
+		for (const auto & mw : s_moldingWalls) {
+			float t = std::clamp((wallAnimNow - mw.startTime) / std::max(0.01f, mw.duration), 0.0f, 1.0f);
+			if (t >= 0.85f) continue;
+
+			float fullH = TILE_SIZE * 0.5f;
+			float widthFrac = 1.0f;
+			float heightFrac = 1.0f;
+			if (t < 0.45f) {
+				float p = t / 0.45f;
+				float pEase = p * p * (3.0f - 2.0f * p);
+				widthFrac = ofLerp(1.0f, 0.72f, pEase);
+				heightFrac = ofLerp(1.0f, 1.18f, pEase);
+			} else {
+				float p = (t - 0.45f) / 0.40f;
+				float pEase = p * p;
+				widthFrac = ofLerp(0.72f, 0.15f, pEase);
+				heightFrac = ofLerp(1.18f, 0.15f, pEase);
+			}
+
+			float jitterAmp = (1.0f - t) * 0.06f;
+			glm::vec3 jitter(std::sin(wallAnimNow * 55.0f + mw.x) * jitterAmp, 0.0f, std::cos(wallAnimNow * 48.0f + mw.y) * jitterAmp);
+			bool northAdj = false;
+			int ny = shouldFlipCamera() ? mw.y + 1 : mw.y - 1;
+			if (ny >= 0 && ny < BOARD_HEIGHT && !g_voidTiles[mw.x][ny]) northAdj = board[mw.x][ny].hasWall;
+
+			drawAnimatedWallBox(northAdj ? wallDarkTexture : wallTexture, wallDarkTexture,
+				gridToWorld(mw.x, mw.y) + jitter, TILE_SIZE * widthFrac, fullH * heightFrac, TILE_SIZE * widthFrac, fullH, shouldFlipCamera());
+		}
+
 		boardMaterial.end();
+
+		// Draw additive Magic Wall Sheen on rising/molding Magic Walls
+		if (!s_risingWalls.empty() || !s_moldingWalls.empty()) {
+			ofPushStyle();
+			ofDisableLighting();
+			ofEnableBlendMode(OF_BLENDMODE_ADD);
+			glDepthMask(GL_FALSE);
+
+			auto drawAnimMagicSheen = [&](glm::vec3 wp, float wX, float hY, float wZ, int gx, int gy, float fadeMult) {
+				if (hY <= 0.01f || fadeMult <= 0.01f) return;
+				float sheenAlpha = (90.0f + 60.0f * std::sin(wallAnimNow * 2.0f + gx * 0.7f + gy * 0.5f)) * fadeMult;
+				ofSetColor(148, 0, 211, (int)std::clamp(sheenAlpha, 0.0f, 255.0f));
+				float eps = 0.02f;
+				float ov = eps * 4.0f;
+
+				ofPushMatrix();
+				ofTranslate(wp.x, hY + eps, wp.z);
+				ofRotateXDeg(90);
+				ofDrawRectangle(-(wX + ov) * 0.5f, -(wZ + ov) * 0.5f, wX + ov, wZ + ov);
+				ofPopMatrix();
+
+				for (int si = 0; si < 4; ++si) {
+					float faceW = (si % 2 == 0) ? wX : wZ;
+					float faceDist = (si % 2 == 0) ? (wZ * 0.5f) : (wX * 0.5f);
+					ofPushMatrix();
+					ofTranslate(wp.x, hY * 0.5f, wp.z);
+					ofRotateYDeg(si * 90.0f);
+					ofTranslate(0.0f, 0.0f, faceDist + eps);
+					ofDrawRectangle(-(faceW + ov) * 0.5f, -(hY + ov) * 0.5f, faceW + ov, hY + ov);
+					ofPopMatrix();
+				}
+			};
+
+			for (const auto & rw : s_risingWalls) {
+				if (!rw.isMagic || !board[rw.x][rw.y].hasWall) continue;
+				float t = std::clamp((wallAnimNow - rw.startTime) / std::max(0.01f, rw.duration), 0.0f, 1.0f);
+				float ease = 1.0f - std::pow(1.0f - t, 3.0f);
+				drawAnimMagicSheen(gridToWorld(rw.x, rw.y), TILE_SIZE, (TILE_SIZE * 0.5f) * ease, TILE_SIZE, rw.x, rw.y, ease);
+			}
+			for (const auto & mw : s_moldingWalls) {
+				if (!mw.isMagic) continue;
+				float t = std::clamp((wallAnimNow - mw.startTime) / std::max(0.01f, mw.duration), 0.0f, 1.0f);
+				if (t >= 0.85f) continue;
+				float widthFrac = (t < 0.45f) ? ofLerp(1.0f, 0.72f, t / 0.45f) : ofLerp(0.72f, 0.15f, (t - 0.45f) / 0.40f);
+				float heightFrac = (t < 0.45f) ? ofLerp(1.0f, 1.18f, t / 0.45f) : ofLerp(1.18f, 0.15f, (t - 0.45f) / 0.40f);
+				drawAnimMagicSheen(gridToWorld(mw.x, mw.y), TILE_SIZE * widthFrac, (TILE_SIZE * 0.5f) * heightFrac, TILE_SIZE * widthFrac, mw.x, mw.y, 1.3f * (1.0f - t));
+			}
+
+			glDepthMask(GL_TRUE);
+			safeDisableBlendMode();
+			ofEnableLighting();
+			safePopStyle();
+		}
 
 		// --- PURE DYNAMIC SPELL LIGHT (NO BANDING, NO MESH RINGS) ---
 		now = ofGetElapsedTimef();
@@ -21969,7 +22306,13 @@ void ofApp::drawGame() {
 				glDepthMask(GL_FALSE);
 				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 				// Reduce shadow darkness slightly so units appear less heavy
-				ofSetColor(255, 180);
+				int shadowAlpha = 180;
+				auto itRiseShadow = s_risingMinions.find(player.playerID);
+				if (itRiseShadow != s_risingMinions.end()) {
+					float rt = std::clamp((ofGetElapsedTimef() - itRiseShadow->second.startTime) / std::max(0.01f, itRiseShadow->second.duration), 0.0f, 1.0f);
+					shadowAlpha = (int)(180.0f * rt);
+				}
+				ofSetColor(255, shadowAlpha);
 				shadowTexture.bind();
 				sq.draw();
 				shadowTexture.unbind();
@@ -22087,19 +22430,61 @@ void ofApp::drawGame() {
 				? glm::vec3((meshMin.x + meshMax.x) * 0.5f, meshMin.y, (meshMin.z + meshMax.z) * 0.5f)
 				: glm::vec3(0.0f);
 
+			bool skipRisingMinionDraw = false;
+			bool useFloorClipPlane = false;
+			float riseOffsetY = 0.0f;
+			float moldScaleXZ = 1.0f;
+			float moldScaleY = 1.0f;
+			float moldRotOffset = 0.0f;
+
+			auto itRise = s_risingMinions.find(player.playerID);
+			if (itRise != s_risingMinions.end()) {
+				const auto & anim = itRise->second;
+				float t = std::clamp((ofGetElapsedTimef() - anim.startTime) / std::max(0.01f, anim.duration), 0.0f, 1.0f);
+				if (anim.isMolding) {
+					if (t < 0.30f) {
+						skipRisingMinionDraw = true;
+					} else {
+						float mt = std::clamp((t - 0.30f) / 0.70f, 0.0f, 1.0f);
+						float mEase = 1.0f - std::pow(1.0f - mt, 3.0f);
+						float pop = (mt < 0.75f) ? ofLerp(0.45f, 1.06f, mt / 0.75f) : ofLerp(1.06f, 1.0f, (mt - 0.75f) / 0.25f);
+						moldScaleXZ = pop;
+						moldScaleY = ofLerp(0.65f, 1.0f, mEase);
+						moldRotOffset = (1.0f - mEase) * 35.0f;
+					}
+				} else {
+					float ease = 1.0f - std::pow(1.0f - t, 3.0f);
+					float unitWorldHeight = hasVerts ? std::max(1.5f, meshExt.y * modelVisualScale) : 5.5f;
+					riseOffsetY = -unitWorldHeight * (1.0f - ease);
+					useFloorClipPlane = (!shaderWasBound && ease < 0.999f);
+				}
+			}
+
+			if (skipRisingMinionDraw) {
+				ofSetColor(255, 255, 255, 255);
+				glEnable(GL_COLOR_MATERIAL);
+				continue;
+			}
+
 			glm::mat4 modelMat(1.0f);
 			if (player.inGhostForm) {
 				float floatY = sin(ofGetElapsedTimef() * 2.0f) * 0.24f;
 				if (player.x >= 0 && player.x < BOARD_WIDTH && player.y >= 0 && player.y < BOARD_HEIGHT) {
 					if (board[player.x][player.y].hasWall) floatY += 1.8f;
 				}
-				modelMat = glm::translate(modelMat, glm::vec3(pos.x, floatY, pos.z));
+				modelMat = glm::translate(modelMat, glm::vec3(pos.x, floatY + riseOffsetY, pos.z));
 			} else {
-				modelMat = glm::translate(modelMat, glm::vec3(pos.x, 0.0f, pos.z));
+				modelMat = glm::translate(modelMat, glm::vec3(pos.x, riseOffsetY, pos.z));
 			}
-			modelMat = modelMat * glm::rotate(glm::mat4(1.0f), glm::radians(player.facingAngle), glm::vec3(0, 1, 0));
-			modelMat = modelMat * glm::scale(glm::mat4(1.0f), glm::vec3(modelVisualScale, modelVisualScale, modelVisualScale));
+			modelMat = modelMat * glm::rotate(glm::mat4(1.0f), glm::radians(player.facingAngle + moldRotOffset), glm::vec3(0, 1, 0));
+			modelMat = modelMat * glm::scale(glm::mat4(1.0f), glm::vec3(modelVisualScale * moldScaleXZ, modelVisualScale * moldScaleY, modelVisualScale * moldScaleXZ));
 			modelMat = modelMat * glm::translate(glm::mat4(1.0f), -meshAnchor);
+
+			if (useFloorClipPlane) {
+				GLdouble clipEq[4] = { 0.0, 1.0, 0.0, 0.0 };
+				glClipPlane(GL_CLIP_PLANE0, clipEq);
+				glEnable(GL_CLIP_PLANE0);
+			}
 
 			ofPushMatrix();
 			ofMultMatrix(modelMat);
@@ -22234,6 +22619,9 @@ void ofApp::drawGame() {
 			glDisable(GL_NORMALIZE); // Clean up lag fix
 			glDisable(GL_CULL_FACE);
 			ofPopMatrix();
+			if (useFloorClipPlane) {
+				glDisable(GL_CLIP_PLANE0);
+			}
 			safePopStyle();
 
 			// Safe cleanup: Reset OF's global color state instead of hard-disabling GL materials.
@@ -23278,7 +23666,7 @@ void ofApp::drawGame() {
 				}
 
 				// 1. Draw Walls
-				if (board[x][y].hasWall) {
+				if (board[x][y].hasWall && !isWallAnimatingAt(x, y)) {
 					ofPushMatrix();
 					ofTranslate(0, surfaceY - (TILE_SIZE * 0.4f), 0);
 
@@ -23583,6 +23971,31 @@ void ofApp::drawGame() {
 				}
 				wallTexture.unbind();
 				glDepthMask(GL_FALSE);
+				safePopStyle();
+			}
+
+			// --- DRAW 3D DUST IMPACT PUFFS ---
+			if (!g_dustPuffs.empty()) {
+				ofPushStyle();
+				ofEnableDepthTest();
+				glDepthMask(GL_FALSE);
+				ofDisableLighting();
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+				ofSetSphereResolution(8);
+				for (const auto & dp : g_dustPuffs) {
+					if (g_modifierFogOfWar && fogLocalTeam != 255) {
+						glm::vec2 gTile = worldToGrid(dp.pos);
+						int gx = (int)gTile.x;
+						int gy = (int)gTile.y;
+						if (gx < 0 || gx >= BOARD_WIDTH || gy < 0 || gy >= BOARD_HEIGHT || !g_visibleTiles[gx][gy]) continue;
+					}
+					float t = 1.0f - std::clamp(dp.life / std::max(0.001f, dp.maxLife), 0.0f, 1.0f);
+					float ease = 1.0f - std::pow(1.0f - t, 2.5f);
+					float curRadius = ofLerp(dp.startSize, dp.endSize, ease);
+					float alphaFade = (t < 0.15f) ? (t / 0.15f) : (1.0f - ((t - 0.15f) / 0.85f));
+					ofSetColor(dp.color.r, dp.color.g, dp.color.b, (int)(dp.color.a * std::clamp(alphaFade, 0.0f, 1.0f)));
+					ofDrawSphere(dp.pos, curRadius);
+				}
 				safePopStyle();
 			}
 
@@ -37735,6 +38148,10 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			int ownerID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
 			Player * spawnedKobold = spawnMinionDeterministically(1, targetX, targetY, ownerID, 1, 0, players[currentPlayerIndex].playerID);
 			if (spawnedKobold) {
+				if (!headless && !isFastForwarding) {
+					s_risingMinions[spawnedKobold->playerID] = { spawnedKobold->playerID, ofGetElapsedTimef(), 0.55f, false, false };
+					spawnDustPuff(gridToWorld(targetX, targetY) + glm::vec3(0.0f, 0.15f, 0.0f), 8, 0.75f, false);
+				}
 				int newIdx = findPlayerIndexByID(spawnedKobold->playerID);
 				checkKeyPickupAndDraftAfterSummon(targetX, targetY, spawnedKobold->ownerID, newIdx);
 			}
@@ -37808,6 +38225,10 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			int wolfHP = minionTemplates.count(2) ? minionTemplates[2].flatHP : 4;
 			Player * spawnedWolf = spawnMinionDeterministically(2, targetX, targetY, ownerID, wolfHP, 0, players[currentPlayerIndex].playerID);
 			if (spawnedWolf) {
+				if (!headless && !isFastForwarding) {
+					s_risingMinions[spawnedWolf->playerID] = { spawnedWolf->playerID, ofGetElapsedTimef(), 0.60f, false, false };
+					spawnDustPuff(gridToWorld(targetX, targetY) + glm::vec3(0.0f, 0.15f, 0.0f), 10, 0.85f, false);
+				}
 				int newIdx = findPlayerIndexByID(spawnedWolf->playerID);
 				checkKeyPickupAndDraftAfterSummon(targetX, targetY, spawnedWolf->ownerID, newIdx);
 			}
@@ -40097,8 +40518,17 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				if (tile.setHasWall == -1) {
 					bool wasMagic = board[x][y].isMagicWall;
 					board[x][y].hasWall = false;
-					spawnWallDebris(gridToWorld(x, y) + glm::vec3(0, 1.0f, 0), wasMagic);
-					triggerCameraShake(0.12f, 0.28f);
+					if (!headless && !isFastForwarding && currentCardOutcome.cardType == CARD_TRANSFORM_WALL) {
+						s_moldingWalls.push_back({ x, y, wasMagic, ofGetElapsedTimef(), 0.90f, ofGetElapsedTimef() });
+						spawnDustPuff(gridToWorld(x, y) + glm::vec3(0.0f, 0.25f, 0.0f), 10, 0.90f, wasMagic);
+						triggerCameraShake(0.05f, 0.35f);
+					} else {
+						spawnWallDebris(gridToWorld(x, y) + glm::vec3(0, 1.0f, 0), wasMagic);
+						if (!headless && !isFastForwarding) {
+							spawnDustPuff(gridToWorld(x, y) + glm::vec3(0, 0.4f, 0), 10, 0.95f, wasMagic);
+						}
+						triggerCameraShake(0.12f, 0.28f);
+					}
 				} else if (tile.setHasWall == 1) {
 					board[x][y].hasWall = true;
 				}
@@ -40114,12 +40544,21 @@ bool ofApp::processEffectOp(EffectOp & op) {
 		int x = op.data.createWall.x;
 		int y = op.data.createWall.y;
 		if (x >= 0 && x < BOARD_WIDTH && y >= 0 && y < BOARD_HEIGHT) {
+			bool isMagic = op.data.createWall.isMagic ? true : false;
 			board[x][y].hasWall = true;
-			board[x][y].isMagicWall = op.data.createWall.isMagic ? true : false;
+			board[x][y].isMagicWall = isMagic;
 			// Ensure we don't leave a player flagged under a wall
 			if (board[x][y].hasPlayer) {
 				// If a unit was somehow present, mark occupancy false (play validation should prevent this case)
 				board[x][y].hasPlayer = false;
+			}
+			if (!headless && !isFastForwarding && currentCardOutcome.cardType != CARD_GIANT_MAGIC_HAND) {
+				s_risingWalls.erase(std::remove_if(s_risingWalls.begin(), s_risingWalls.end(),
+										[x, y](const RisingWallAnim & rw) { return rw.x == x && rw.y == y; }),
+					s_risingWalls.end());
+				s_risingWalls.push_back({ x, y, isMagic, ofGetElapsedTimef(), 0.55f });
+				spawnDustPuff(gridToWorld(x, y) + glm::vec3(0.0f, 0.15f, 0.0f), 12, 1.0f, isMagic);
+				triggerCameraShake(0.06f, 0.25f);
 			}
 			buildLevelMesh();
 		}
@@ -40711,6 +41150,15 @@ bool ofApp::processEffectOp(EffectOp & op) {
 						spawned->summonOrder = op.data.spawnUnit.variant - 100;
 						if (nextSummonOrder > 0) {
 							nextSummonOrder--; // Roll back counter since an existing ID was re-used
+						}
+					}
+
+					if (!headless && !isFastForwarding) {
+						if ((sk == 10 || sk == 11) && currentCardOutcome.cardType == CARD_TRANSFORM_WALL) {
+							s_risingMinions[spawned->playerID] = { spawned->playerID, ofGetElapsedTimef(), 0.90f, true, (sk == 11) };
+						} else {
+							s_risingMinions[spawned->playerID] = { spawned->playerID, ofGetElapsedTimef(), 0.60f, false, false };
+							spawnDustPuff(gridToWorld(tx, ty) + glm::vec3(0.0f, 0.15f, 0.0f), 10, 0.85f, (sk == 11));
 						}
 					}
 
@@ -50444,6 +50892,11 @@ void ofApp::cleanupGame() {
 	}
 
 	players.clear();
+	g_stoneChunks.clear();
+	g_dustPuffs.clear();
+	s_risingWalls.clear();
+	s_moldingWalls.clear();
+	s_risingMinions.clear();
 	activeDiceRolls.clear();
 	activeCardDisplays.clear();
 	activeStolenCardAnimations.clear();
