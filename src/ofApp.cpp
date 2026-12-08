@@ -2812,7 +2812,20 @@ void main() {
 		if (maxX >= minX && maxY >= minY) {
 			s_knight2DAssets.charPxW = maxX - minX + 1;
 			s_knight2DAssets.charPxH = std::max(16, maxY - minY + 1);
-			s_knight2DAssets.charCenterX = (float)(minX + maxX) * 0.5f;
+			// Center horizontally on the knight's feet so swords/capes don't shift the body off-tile
+			int feetTopY = std::max(minY, maxY - std::max(4, s_knight2DAssets.charPxH / 6));
+			int feetMinX = frameW, feetMaxX = -1;
+			for (int y = feetTopY; y <= maxY; ++y) {
+				for (int x = 0; x < frameW; ++x) {
+					if (pix.getColor(x, y).a > 30) {
+						feetMinX = std::min(feetMinX, x);
+						feetMaxX = std::max(feetMaxX, x);
+					}
+				}
+			}
+			s_knight2DAssets.charCenterX = (feetMaxX >= feetMinX)
+				? ((float)(feetMinX + feetMaxX) * 0.5f)
+				: ((float)(minX + maxX) * 0.5f);
 			s_knight2DAssets.maxY = maxY;
 			s_knight2DAssets.worldPerSrcPx = 7.5f / (float)s_knight2DAssets.charPxH;
 			s_knight2DAssets.bottomPadPx = (float)(frameH - 1 - maxY);
@@ -23296,7 +23309,6 @@ void ofApp::drawGame() {
 						ofPushMatrix();
 						ofTranslate(pos.x, pos.y, pos.z);
 						ofRotateYDeg(yaw);
-						ofRotateXDeg(-15.0f);
 						kQuad.draw();
 						ofPopMatrix();
 
@@ -23714,7 +23726,9 @@ void ofApp::drawGame() {
 
 			// 2. Determine Head Height for Status Effects (Used in this loop)
 			float headHeight = 5.0f; // Default (Wizard)
-			if (player.inTortoiseForm)
+			if (isPlayer2DKnight(player))
+				headHeight = 7.5f;
+			else if (player.inTortoiseForm)
 				headHeight = 4.0f;
 			else if (player.inGhostForm)
 				headHeight = 5.0f;
@@ -23999,7 +24013,7 @@ void ofApp::drawGame() {
 
 				// Dynamically calculate actual 3D visual height based on current model bounding box
 				float dynamicUnitHeight = headHeight;
-				ofxAssimpModelLoader * activeModel = getModelForPlayer(player);
+				ofxAssimpModelLoader * activeModel = isPlayer2DKnight(player) ? nullptr : getModelForPlayer(player);
 				if (activeModel && activeModel->getMeshCount() > 0) {
 					const CachedModelRenderData & modelCache = getOrBuildModelRenderCache(activeModel);
 					glm::vec3 bExt = modelCache.hasVerts
@@ -25506,7 +25520,6 @@ void ofApp::drawGame() {
 			ofDisableDepthTest();
 		}
 
-
 		// --- 3D TARGETING LINE (UNIT TO CURSOR, NO END CIRCLE, VANISHES OFF-BOARD) ---
 		if (!players.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
 			Player & p = players[currentPlayerIndex];
@@ -25521,12 +25534,9 @@ void ofApp::drawGame() {
 				glm::vec3 planePoint(0, 0, 0);
 				glm::vec3 planeNormal(0, 1, 0);
 
-				ofRectangle vp = ofGetCurrentViewport();
-				float mx = ofMap(ofGetMouseX(), 0, ofGetWidth(), vp.x, vp.x + vp.width);
-				float my = ofMap(ofGetMouseY(), 0, ofGetHeight(), vp.y, vp.y + vp.height);
-
-				glm::vec3 rayOrigin = activeCamLocal.screenToWorld(glm::vec3(mx, my, 0));
-				glm::vec3 rayDirection = activeCamLocal.screenToWorld(glm::vec3(mx, my, 1)) - rayOrigin;
+				ofRectangle windowVp(0.0f, 0.0f, (float)ofGetWidth(), (float)ofGetHeight());
+				glm::vec3 rayOrigin = activeCamLocal.screenToWorld(glm::vec3((float)ofGetMouseX(), (float)ofGetMouseY(), 0.0f), windowVp);
+				glm::vec3 rayDirection = activeCamLocal.screenToWorld(glm::vec3((float)ofGetMouseX(), (float)ofGetMouseY(), 1.0f), windowVp) - rayOrigin;
 				float distance;
 				if (glm::intersectRayPlane(rayOrigin, rayDirection, planePoint, planeNormal, distance)) {
 					mouseWorldIntersect = rayOrigin + rayDirection * distance;
@@ -25536,10 +25546,11 @@ void ofApp::drawGame() {
 					int gy = (int)floor(gridY);
 					if (gx >= 0 && gx < BOARD_WIDTH && gy >= 0 && gy < BOARD_HEIGHT && !g_voidTiles[gx][gy]) {
 						isOverBoard = true;
+						mouseWorldIntersect.y = board[gx][gy].hasWall ? (TILE_SIZE * 0.5f + 0.08f) : 0.06f;
 					}
 				}
 
-				if ((cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING)
+				if ((cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING || selectedCardIndex != -1)
 					&& draggedCardIndex == -1 && isOverBoard) {
 					worldTarget = mouseWorldIntersect;
 					hasValidTarget = true;
@@ -25566,6 +25577,7 @@ void ofApp::drawGame() {
 						}
 						if (needsTarget && (!g_modifierFogOfWar || g_visibleTiles[aimX][aimY])) {
 							worldTarget = gridToWorld(aimX, aimY);
+							worldTarget.y = board[aimX][aimY].hasWall ? (TILE_SIZE * 0.5f + 0.08f) : 0.06f;
 							hasValidTarget = true;
 						}
 					}
@@ -25574,9 +25586,13 @@ void ofApp::drawGame() {
 
 			if (hasValidTarget) {
 				ofPushStyle();
+				ofFill();
 				ofDisableLighting();
 				ofEnableDepthTest();
 				glDepthMask(GL_FALSE);
+				glDisable(GL_CULL_FACE);
+				glBindTexture(GL_TEXTURE_2D, 0);
+				glDisable(GL_TEXTURE_2D);
 				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 
 				glm::vec3 startPos = gridToWorld(p.x, p.y);
@@ -25591,13 +25607,13 @@ void ofApp::drawGame() {
 						startPos = gridToWorld(players[magicHandRelocateTargetIndex].x, players[magicHandRelocateTargetIndex].y);
 					}
 				}
-				startPos.y += 0.05f;
+				startPos.y += 0.08f;
 
 				int arrowOwner = p.isMinion ? p.ownerID : p.playerID;
 				ofColor arrowCol = getPlayerThemeColor(arrowOwner);
-				arrowCol.a = 230;
+				arrowCol.a = 235;
 				if (cardInteractionState == CARD_INTERACTION_STATE_PLACING) {
-					arrowCol = ofColor(255, 215, 0, 230);
+					arrowCol = ofColor(255, 215, 0, 235);
 				}
 
 				float dist = glm::distance(startPos, worldTarget);
@@ -25624,6 +25640,7 @@ void ofApp::drawGame() {
 						pushBackDist *= scaleKeepOut;
 					}
 
+					float safeRadius = std::min(blockWidth * 0.25f, 0.25f);
 					for (int i = 0; i < numBlocks; ++i) {
 						float t = fmod((float)i / numBlocks + timeOffset, 1.0f);
 						if (t < 0) t += 1.0f;
@@ -25658,10 +25675,10 @@ void ofApp::drawGame() {
 						ofMultMatrix(rot);
 
 						ofSetColor(0, 0, 0, std::min(255, arrowCol.a + 50));
-						ofDrawRectRounded(-blockWidth / 2 - 0.2f, -blockLength / 2 - 0.2f, blockWidth + 0.4f, blockLength + 0.4f, 1.0f);
+						ofDrawRectRounded(-blockWidth / 2 - 0.12f, -blockLength / 2 - 0.12f, blockWidth + 0.24f, blockLength + 0.24f, safeRadius);
 
 						ofSetColor(arrowCol);
-						ofDrawRectRounded(-blockWidth / 2, -blockLength / 2, blockWidth, blockLength, 1.0f);
+						ofDrawRectRounded(-blockWidth / 2, -blockLength / 2, blockWidth, blockLength, safeRadius);
 						ofPopMatrix();
 					}
 
@@ -25724,6 +25741,7 @@ void ofApp::drawGame() {
 					}
 				}
 
+				glEnable(GL_TEXTURE_2D);
 				safePopStyle();
 			}
 		}
@@ -26710,7 +26728,9 @@ void ofApp::drawGame() {
 			}
 
 			float headY = 4.8f;
-			if (u.isDemon || u.isGolem || u.isWallUnit)
+			if (isPlayer2DKnight(u))
+				headY = 7.6f;
+			else if (u.isDemon || u.isGolem || u.isWallUnit)
 				headY = 7.5f;
 			else if (u.isWolf || u.isSkeleton || u.isAssistant)
 				headY = 5.2f;
