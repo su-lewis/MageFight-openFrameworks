@@ -228,6 +228,16 @@ static ofImage s_hudBuffImg;
 static bool s_hudBuffLoaded = false;
 static ofImage s_hudWeaknessImg;
 static bool s_hudWeaknessLoaded = false;
+static ofImage s_hudFlurryImg;
+static bool s_hudFlurryLoaded = false;
+static ofImage s_hudSummonSickImg;
+static bool s_hudSummonSickLoaded = false;
+static ofImage s_hudNecroImg;
+static bool s_hudNecroLoaded = false;
+static ofImage s_hudFireIconImg;
+static bool s_hudFireIconLoaded = false;
+static ofImage s_hudElectricIconImg;
+static bool s_hudElectricIconLoaded = false;
 static bool s_healthSpritesLoaded = false;
 
 static void loadHudIconHelper(ofImage & img, bool & loadedFlag, const std::vector<std::string> & paths) {
@@ -236,6 +246,7 @@ static void loadHudIconHelper(ofImage & img, bool & loadedFlag, const std::vecto
 		std::string fp = ofToDataPath(p, true);
 		if (ofFile(p).exists() || ofFile(fp).exists()) {
 			if (img.load(p) || img.load(fp)) {
+				img.setImageType(OF_IMAGE_COLOR_ALPHA);
 				img.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
 				img.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 				loadedFlag = true;
@@ -243,14 +254,79 @@ static void loadHudIconHelper(ofImage & img, bool & loadedFlag, const std::vecto
 			}
 		}
 	}
+	if (!paths.empty()) {
+		ofLogWarning("HUD") << "Could not load HUD icon: " << paths[0];
+	}
 }
 
 static void loadHudIcons() {
 	loadHudIconHelper(s_hudCloverImg, s_hudCloverLoaded, { "UI/HUD/Clover.png", "UI/HUD/clover.png", "UI/HUD/Clover.PNG", "data/UI/HUD/Clover.png", "bin/data/UI/HUD/Clover.png", "Units/Assistant/Clover.png" });
 	loadHudIconHelper(s_hudReplicateImg, s_hudReplicateLoaded, { "UI/HUD/Replicate.png", "UI/HUD/replicate.png", "UI/HUD/Replicate.PNG", "UI/HUD/replicate.PNG", "data/UI/HUD/Replicate.png", "data/UI/HUD/replicate.png", "bin/data/UI/HUD/Replicate.png", "bin/data/UI/HUD/replicate.png" });
-	loadHudIconHelper(s_hudAttackUpImg, s_hudAttackUpLoaded, { "UI/HUD/attackup.png", "UI/HUD/AttackUp.png", "UI/HUD/attackup.PNG", "UI/HUD/AttackUp.PNG", "data/UI/HUD/attackup.png", "data/UI/HUD/AttackUp.png", "bin/data/UI/HUD/attackup.png", "bin/data/UI/HUD/AttackUp.png" });
+	loadHudIconHelper(s_hudAttackUpImg, s_hudAttackUpLoaded, { "UI/HUD/attackup.png", "UI/HUD/AttackUp.png", "UI/HUD/Attackup.png", "UI/HUD/attackup.PNG", "UI/HUD/AttackUp.PNG", "data/UI/HUD/attackup.png", "data/UI/HUD/AttackUp.png", "bin/data/UI/HUD/attackup.png", "bin/data/UI/HUD/AttackUp.png" });
 	loadHudIconHelper(s_hudBuffImg, s_hudBuffLoaded, { "UI/HUD/Buff.png", "UI/HUD/buff.png", "UI/HUD/Buff.PNG", "UI/HUD/buff.PNG", "data/UI/HUD/Buff.png", "data/UI/HUD/buff.png", "bin/data/UI/HUD/Buff.png", "bin/data/UI/HUD/buff.png" });
 	loadHudIconHelper(s_hudWeaknessImg, s_hudWeaknessLoaded, { "UI/HUD/weakness.png", "UI/HUD/Weakness.png", "UI/HUD/weakness.PNG", "UI/HUD/Weakness.PNG", "data/UI/HUD/weakness.png", "data/UI/HUD/Weakness.png", "bin/data/UI/HUD/weakness.png", "bin/data/UI/HUD/Weakness.png" });
+	loadHudIconHelper(s_hudFlurryImg, s_hudFlurryLoaded, { "UI/HUD/flurrycrit.png", "UI/HUD/FlurryCrit.png", "UI/HUD/Flurrycrit.png", "UI/HUD/flurryCrit.png", "UI/HUD/flurrycrit.PNG", "UI/HUD/FlurryCrit.PNG", "data/UI/HUD/flurrycrit.png", "data/UI/HUD/FlurryCrit.png", "bin/data/UI/HUD/flurrycrit.png", "bin/data/UI/HUD/FlurryCrit.png" });
+	loadHudIconHelper(s_hudSummonSickImg, s_hudSummonSickLoaded, { "UI/HUD/SummoningSickness.png", "UI/HUD/summoningsickness.png", "UI/HUD/SummoningSickness.PNG", "data/UI/HUD/SummoningSickness.png", "data/UI/HUD/summoningsickness.png", "bin/data/UI/HUD/SummoningSickness.png", "bin/data/UI/HUD/summoningsickness.png" });
+	loadHudIconHelper(s_hudNecroImg, s_hudNecroLoaded, { "UI/HUD/Necromancer.png", "UI/HUD/necromancer.png", "UI/HUD/Necromancer.PNG", "UI/HUD/necromancer.PNG", "data/UI/HUD/Necromancer.png", "data/UI/HUD/necromancer.png", "bin/data/UI/HUD/Necromancer.png", "bin/data/UI/HUD/necromancer.png" });
+
+	auto cropTopLeftCardIcon = [](ofImage & img) {
+		if (!img.isAllocated() || img.getWidth() < 400 || img.getHeight() < 400) return;
+		img.setImageType(OF_IMAGE_COLOR_ALPHA);
+		const ofPixels & pix = img.getPixels();
+		int w = (int)pix.getWidth();
+		int h = (int)pix.getHeight();
+
+		// Scan only the top-left corner where the card damage-type banner sits
+		int searchMaxX = std::min(w, (int)std::ceil(w * 0.30f));
+		int searchMaxY = std::min(h, (int)std::ceil(h * 0.30f));
+
+		int minX = searchMaxX, minY = searchMaxY, maxX = -1, maxY = -1;
+		for (int y = 0; y < searchMaxY; ++y) {
+			for (int x = 0; x < searchMaxX; ++x) {
+				if (pix.getColor(x, y).a > 20) {
+					minX = std::min(minX, x);
+					minY = std::min(minY, y);
+					maxX = std::max(maxX, x);
+					maxY = std::max(maxY, y);
+				}
+			}
+		}
+
+		bool validTight = (maxX >= minX && maxY >= minY)
+			&& ((maxX - minX + 1) < (int)(searchMaxX * 0.90f))
+			&& ((maxY - minY + 1) < (int)(searchMaxY * 0.90f));
+
+		int cx = 0, cy = 0, cw = 0, ch = 0;
+		if (validTight) {
+			int pad = 2;
+			cx = std::max(0, minX - pad);
+			cy = std::max(0, minY - pad);
+			cw = std::min(w - cx, (maxX - minX + 1) + pad * 2);
+			ch = std::min(h - cy, (maxY - minY + 1) + pad * 2);
+		} else {
+			// Fallback directly to card damageTypeRect (44, 150, 140, 140 on 1056x1448)
+			float sx = (float)w / 1056.0f;
+			float sy = (float)h / 1448.0f;
+			cx = std::clamp((int)std::round(44.0f * sx), 0, w - 1);
+			cy = std::clamp((int)std::round(150.0f * sy), 0, h - 1);
+			cw = std::clamp((int)std::round(140.0f * sx), 1, w - cx);
+			ch = std::clamp((int)std::round(140.0f * sy), 1, h - cy);
+		}
+
+		img.crop(cx, cy, cw, ch);
+		img.update();
+		img.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+		img.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+	};
+
+	if (!s_hudFireIconLoaded) {
+		loadHudIconHelper(s_hudFireIconImg, s_hudFireIconLoaded, { "UI/Cards/Icons/Fire.png", "UI/Cards/Icons/fire.png", "UI/Cards/Icons/Fire.PNG", "UI/Cards/Icons/fire.PNG", "data/UI/Cards/Icons/Fire.png", "bin/data/UI/Cards/Icons/Fire.png" });
+		if (s_hudFireIconLoaded) cropTopLeftCardIcon(s_hudFireIconImg);
+	}
+	if (!s_hudElectricIconLoaded) {
+		loadHudIconHelper(s_hudElectricIconImg, s_hudElectricIconLoaded, { "UI/Cards/Icons/Electric.png", "UI/Cards/Icons/electric.png", "UI/Cards/Icons/Electric.PNG", "UI/Cards/Icons/electric.PNG", "data/UI/Cards/Icons/Electric.png", "bin/data/UI/Cards/Icons/Electric.png" });
+		if (s_hudElectricIconLoaded) cropTopLeftCardIcon(s_hudElectricIconImg);
+	}
 }
 
 static std::vector<ofRectangle> s_hudBuffFrames;
@@ -325,7 +401,7 @@ static ofImage s_cursorPreviewLight[4];
 static ofImage s_cursorPreviewDark[4];
 static bool s_cursorPreviewsLoaded = false;
 
-static bool s_useClassicKeys = false; // Default false -> uses new Gold.png, Silver.png, Bronze.png
+static bool s_useClassicKeys = true; // Default true -> Classic keys by default
 static ofImage s_newKeyGoldImg;
 static ofImage s_newKeySilverImg;
 static ofImage s_newKeyBronzeImg;
@@ -26551,44 +26627,7 @@ void ofApp::drawGame() {
 		return out;
 	};
 
-	static bool s_hudCloverAttempted = false;
-	static ofImage s_hudCloverImg;
-	if (!s_hudCloverAttempted) {
-		s_hudCloverAttempted = true;
-		const char * cloverPaths[] = {
-			"UI/HUD/Clover.png",
-			"UI/HUD/Clover.PNG",
-			"data/UI/HUD/Clover.png",
-			"bin/data/UI/HUD/Clover.png",
-			"Units/Assistant/Clover.png"
-		};
-		for (const char * cp : cloverPaths) {
-			if (ofFile(cp).exists() && s_hudCloverImg.load(cp)) {
-				s_hudCloverImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
-				s_hudCloverImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
-				break;
-			}
-		}
-	}
-
-	static bool s_hudReplicateAttempted = false;
-	static ofImage s_hudReplicateImg;
-	if (!s_hudReplicateAttempted) {
-		s_hudReplicateAttempted = true;
-		const char * repPaths[] = {
-			"UI/HUD/Replicate.png",
-			"UI/HUD/Replicate.PNG",
-			"data/UI/HUD/Replicate.png",
-			"bin/data/UI/HUD/Replicate.png"
-		};
-		for (const char * rp : repPaths) {
-			if (ofFile(rp).exists() && s_hudReplicateImg.load(rp)) {
-				s_hudReplicateImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
-				s_hudReplicateImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
-				break;
-			}
-		}
-	}
+	loadHudIcons();
 
 	// --- 1. MOVEMENT PATH AP COST BADGE (CIRCULAR WITH -X NUMBER) ---
 	bool showAutoMoveBadge = isMyTurn() && isCurrentPlayerLocal()
@@ -26925,11 +26964,6 @@ void ofApp::drawGame() {
 				}
 				loadHudIcons();
 
-				// Buffs & AP Traits
-				if (u.strengthenElementsTurnsRemaining > 0) {
-					lines.push_back("Elem Buff (" + ofToString(u.strengthenElementsTurnsRemaining) + ")");
-				}
-
 				int passLuck = computePassiveLuck((int)uIdx);
 				int totalLuck = u.luck + passLuck;
 				int hoverExtraDraws = 0;
@@ -26941,9 +26975,21 @@ void ofApp::drawGame() {
 				}
 				bool hoverHasRep = u.replicateQueued;
 				bool hoverHasAttackUp = (u.freeKickTurns > 0 || u.nextBasicAttackDiscount > 0);
+				int hoverAttackUpTurns = (u.freeKickTurns > 0) ? u.freeKickTurns : (u.nextBasicAttackDiscount > 0 ? 1 : 0);
 				bool hoverHasApBuff = (u.nextTurnAPBonus > 0);
+				bool hoverHasFlurry = (u.flurryOfFistsStacks > 0);
+				int hoverNecroTurns = u.necroSkeletonBuffTurns;
+				if (hoverNecroTurns <= 0 && u.isSkeleton) {
+					int oIdx = findPlayerIndexByID(u.ownerID);
+					if (oIdx >= 0 && players[oIdx].health > 0) {
+						hoverNecroTurns = players[oIdx].necroSkeletonBuffTurns;
+					}
+				}
+				bool hoverHasNecro = (hoverNecroTurns > 0);
+				bool hoverHasElem = (u.strengthenElementsTurnsRemaining > 0);
+				bool hoverHasSummonSick = (u.summonedOnTurnCycle == globalTurnCounter);
 
-				if (totalLuck > 0 || hoverExtraDraws > 0 || hoverHasRep || hoverHasAttackUp || hoverHasApBuff) {
+				if (totalLuck > 0 || hoverExtraDraws > 0 || hoverHasRep || hoverHasAttackUp || hoverHasApBuff || hoverHasFlurry || hoverHasNecro || hoverHasElem || hoverHasSummonSick) {
 					float hoverCloverSz = 42.0f * uiScaleLocal;
 					float hoverFanH = 40.0f * uiScaleLocal;
 					float hoverFanCardH = hoverFanH * 0.86f;
@@ -26955,11 +27001,24 @@ void ofApp::drawGame() {
 						? (hoverRepH * (s_hudReplicateImg.getWidth() / s_hudReplicateImg.getHeight()))
 						: (hoverHasRep ? hoverRepH : 0.0f);
 					float hoverAtkSz = 40.0f * uiScaleLocal;
+
 					int hoverBuffFrameIdx = ((int)(ofGetElapsedTimef() * 2.5f)) % 3;
 					const ofRectangle & hoverBuffSrc = getHudBuffFrameRect(hoverBuffFrameIdx);
 					float hoverBuffH = 38.0f * uiScaleLocal;
 					float hoverBuffAspect = (hoverBuffSrc.height > 0.0f) ? (hoverBuffSrc.width / hoverBuffSrc.height) : (34.0f / 26.0f);
 					float hoverBuffW = hoverHasApBuff ? (hoverBuffH * hoverBuffAspect) : 0.0f;
+
+					float hoverFlurrySz = 40.0f * uiScaleLocal;
+					std::string hoverFlurryNumStr = hoverHasFlurry ? ofToString(u.flurryOfFistsStacks) : "";
+					float hoverNumScale = quantizePixelTextScale(std::clamp(textScale * 0.90f, 0.55f, 1.35f));
+					float hoverFlurryNumW = hoverHasFlurry ? (uiFont.getStringBoundingBox(hoverFlurryNumStr, 0, 0).width * hoverNumScale + 6.0f * uiScaleLocal) : 0.0f;
+					float hoverFlurryW = hoverHasFlurry ? (hoverFlurrySz + hoverFlurryNumW) : 0.0f;
+
+					float hoverNecroSz = 40.0f * uiScaleLocal;
+					float hoverElemIconSz = 32.0f * uiScaleLocal;
+					float hoverElemW = hoverHasElem ? (hoverElemIconSz * 1.75f) : 0.0f;
+					float hoverSickSz = 40.0f * uiScaleLocal;
+
 					float iconGap = 10.0f * uiScaleLocal;
 
 					float rowW = 0.0f;
@@ -26973,6 +27032,10 @@ void ofApp::drawGame() {
 					if (hoverHasRep) addHoverItemW(hoverRepW);
 					if (hoverHasAttackUp) addHoverItemW(hoverAtkSz);
 					if (hoverHasApBuff) addHoverItemW(hoverBuffW);
+					if (hoverHasFlurry) addHoverItemW(hoverFlurryW);
+					if (hoverHasNecro) addHoverItemW(hoverNecroSz);
+					if (hoverHasElem) addHoverItemW(hoverElemW);
+					if (hoverHasSummonSick) addHoverItemW(hoverSickSz);
 
 					float rowH = 0.0f;
 					if (totalLuck > 0) rowH = std::max(rowH, hoverCloverSz);
@@ -26980,6 +27043,10 @@ void ofApp::drawGame() {
 					if (hoverHasRep) rowH = std::max(rowH, hoverRepH);
 					if (hoverHasAttackUp) rowH = std::max(rowH, hoverAtkSz);
 					if (hoverHasApBuff) rowH = std::max(rowH, hoverBuffH);
+					if (hoverHasFlurry) rowH = std::max(rowH, hoverFlurrySz);
+					if (hoverHasNecro) rowH = std::max(rowH, hoverNecroSz);
+					if (hoverHasElem) rowH = std::max(rowH, hoverElemIconSz);
+					if (hoverHasSummonSick) rowH = std::max(rowH, hoverSickSz);
 
 					float rowTopY = infoY - rowH * 0.22f;
 					float rowCenterY = rowTopY + rowH * 0.5f;
@@ -27064,6 +27131,7 @@ void ofApp::drawGame() {
 							ofPopStyle();
 							TEXT_PASS_END()
 						}
+						drawPixelTextCentered(uiFont, ofToString(hoverAttackUpTurns), atkRect.getRight() - 7.0f * uiScaleLocal, atkRect.getBottom() - 7.0f * uiScaleLocal, hoverNumScale, ofColor::white, 2, ofColor::black);
 						curX += hoverAtkSz + iconGap;
 					}
 
@@ -27085,6 +27153,76 @@ void ofApp::drawGame() {
 						std::string apStr = "+" + ofToString(u.nextTurnAPBonus);
 						float apTs = quantizePixelTextScale(std::clamp(textScale * 0.85f, 0.50f, 1.35f));
 						drawPixelTextCentered(uiFont, apStr, buffRect.getCenter().x, buffRect.getCenter().y, apTs, ofColor::white, 2, ofColor::black);
+						curX += hoverBuffW + iconGap;
+					}
+
+					if (hoverHasFlurry) {
+						ofRectangle flRect(
+							std::round(curX),
+							std::round(rowCenterY - hoverFlurrySz * 0.5f),
+							std::round(hoverFlurrySz),
+							std::round(hoverFlurrySz));
+						if (s_hudFlurryImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofPushStyle();
+							ofSetColor(255, 255, 255, 255);
+							s_hudFlurryImg.draw(flRect);
+							ofPopStyle();
+							TEXT_PASS_END()
+						}
+						drawPixelTextCentered(uiFont, hoverFlurryNumStr, flRect.getRight() + hoverFlurryNumW * 0.5f, rowCenterY, hoverNumScale, ofColor::white, 2, ofColor::black);
+						curX += hoverFlurryW + iconGap;
+					}
+
+					if (hoverHasNecro) {
+						ofRectangle necRect(
+							std::round(curX),
+							std::round(rowCenterY - hoverNecroSz * 0.5f),
+							std::round(hoverNecroSz),
+							std::round(hoverNecroSz));
+						if (s_hudNecroImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofPushStyle();
+							ofSetColor(255, 255, 255, 255);
+							s_hudNecroImg.draw(necRect);
+							ofPopStyle();
+							TEXT_PASS_END()
+						}
+						drawPixelTextCentered(uiFont, ofToString(hoverNecroTurns), necRect.getRight() - 7.0f * uiScaleLocal, necRect.getBottom() - 7.0f * uiScaleLocal, hoverNumScale, ofColor::white, 2, ofColor::black);
+						curX += hoverNecroSz + iconGap;
+					}
+
+					if (hoverHasElem) {
+						ofRectangle fireRect(std::round(curX), std::round(rowCenterY - hoverElemIconSz * 0.5f), std::round(hoverElemIconSz), std::round(hoverElemIconSz));
+						ofRectangle elecRect(std::round(curX + hoverElemIconSz * 0.72f), std::round(rowCenterY - hoverElemIconSz * 0.5f), std::round(hoverElemIconSz), std::round(hoverElemIconSz));
+						if (!(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofPushStyle();
+							ofSetColor(255, 255, 255, 255);
+							if (s_hudFireIconImg.isAllocated()) s_hudFireIconImg.draw(fireRect);
+							if (s_hudElectricIconImg.isAllocated()) s_hudElectricIconImg.draw(elecRect);
+							ofPopStyle();
+							TEXT_PASS_END()
+						}
+						drawPixelTextCentered(uiFont, ofToString(u.strengthenElementsTurnsRemaining), elecRect.getRight() - 5.0f * uiScaleLocal, elecRect.getBottom() - 5.0f * uiScaleLocal, hoverNumScale, ofColor::white, 2, ofColor::black);
+						curX += hoverElemW + iconGap;
+					}
+
+					if (hoverHasSummonSick) {
+						ofRectangle sickRect(
+							std::round(curX),
+							std::round(rowCenterY - hoverSickSz * 0.5f),
+							std::round(hoverSickSz),
+							std::round(hoverSickSz));
+						if (s_hudSummonSickImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofPushStyle();
+							ofSetColor(255, 255, 255, 255);
+							s_hudSummonSickImg.draw(sickRect);
+							ofPopStyle();
+							TEXT_PASS_END()
+						}
+						curX += hoverSickSz + iconGap;
 					}
 
 					infoY = rowTopY + rowH + (12.0f * uiScaleLocal);
@@ -27106,9 +27244,6 @@ void ofApp::drawGame() {
 				}
 				if (u.isPoisoned) {
 					lines.push_back("Poisoned");
-				}
-				if (u.summonedOnTurnCycle == globalTurnCounter) {
-					lines.push_back("Summoning Sickness");
 				}
 
 				// Weaknesses (rendered as [weakness.png] 2x Type)
@@ -27824,7 +27959,21 @@ void ofApp::drawGame() {
 
 			bool hasRep = tgtPlayer->replicateQueued;
 			bool hasAttackUp = (tgtPlayer->freeKickTurns > 0 || tgtPlayer->nextBasicAttackDiscount > 0);
+			int hudAttackUpTurns = (tgtPlayer->freeKickTurns > 0) ? tgtPlayer->freeKickTurns : (tgtPlayer->nextBasicAttackDiscount > 0 ? 1 : 0);
 			bool hasApBuff = (tgtPlayer->nextTurnAPBonus > 0);
+			bool hasFlurry = (tgtPlayer->flurryOfFistsStacks > 0);
+			int hudNecroTurns = tgtPlayer->necroSkeletonBuffTurns;
+			int hudNecroExtraDmg = tgtPlayer->necroSkeletonExtraDmg;
+			if (hudNecroTurns <= 0 && tgtPlayer->isSkeleton) {
+				int oIdx = findPlayerIndexByID(tgtPlayer->ownerID);
+				if (oIdx >= 0 && players[oIdx].health > 0) {
+					hudNecroTurns = players[oIdx].necroSkeletonBuffTurns;
+					hudNecroExtraDmg = players[oIdx].necroSkeletonExtraDmg;
+				}
+			}
+			bool hasNecro = (hudNecroTurns > 0);
+			bool hasElem = (tgtPlayer->strengthenElementsTurnsRemaining > 0);
+			bool hasSummonSick = (tgtPlayer->summonedOnTurnCycle == globalTurnCounter);
 
 			int hudViewer = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 			int hudOwner = tgtPlayer->isMinion ? tgtPlayer->ownerID : tgtPlayer->playerID;
@@ -27863,15 +28012,13 @@ void ofApp::drawGame() {
 				std::string tooltip;
 			};
 			std::vector<StatusEntry> entries;
-			if (tgtPlayer->strengthenElementsTurnsRemaining > 0) entries.push_back({ "Elem Buff (" + ofToString(tgtPlayer->strengthenElementsTurnsRemaining) + ")", ofColor::orange, "Strengthen Elements: Copies Fire/Electric cards to hand" });
-			if (tgtPlayer->necroSkeletonBuffTurns > 0) entries.push_back({ "Necro Buff (" + ofToString(tgtPlayer->necroSkeletonBuffTurns) + ")", ofColor(160, 80, 255), "Skeletons share Luck and deal +" + ofToString(tgtPlayer->necroSkeletonExtraDmg) + " damage" });
 			if (tgtPlayer->onFire) entries.push_back({ "Burning", ofColor::orange, "Burning: Deals fire damage at the start of turn" });
 			if (tgtPlayer->isPoisoned) entries.push_back({ "Poisoned", ofColor::green, "Poisoned: Takes 1d6 Poison damage at start of turn (damage reduces by 1 each turn)" });
 			if (tgtPlayer->nextAttackAddPoison) entries.push_back({ "Poison Ready", ofColor::lightGreen, "Poison Ready: Next Physical/Piercing attack applies Poison" });
 			if (tgtPlayer->isParalyzed) entries.push_back({ "Paralyzed", ofColor::yellow, "Paralyzed: Coin flip at start of turn (2 Heads cures)" });
 			if (tgtPlayer->sleepTurnsRemaining > 0) entries.push_back({ "Sleeping (" + ofToString(tgtPlayer->sleepTurnsRemaining) + ")", ofColor::cyan, "Sleeping: Skips turn. Wakes up upon taking damage or when timer expires" });
 
-			bool hasIconRow = (totalLuck > 0 || extraDrawTotal > 0 || hasRep || !hudDice.empty() || hasAttackUp || hasApBuff || hasWeakness);
+			bool hasIconRow = (totalLuck > 0 || extraDrawTotal > 0 || hasRep || !hudDice.empty() || hasAttackUp || hasApBuff || hasFlurry || hasNecro || hasElem || hasSummonSick || hasWeakness);
 			if (!hasIconRow && entries.empty()) return;
 
 			float curY = ceilingY - (8.0f * scale);
@@ -27897,6 +28044,16 @@ void ofApp::drawGame() {
 				float buffAspect = (hudBuffSrc.height > 0.0f) ? (hudBuffSrc.width / hudBuffSrc.height) : (34.0f / 26.0f);
 				float buffW = hasApBuff ? (buffH * buffAspect) : 0.0f;
 
+				float hudNumScale = quantizePixelTextScale(std::clamp(0.95f * scale, 0.55f, 1.40f));
+				float flurrySz = std::max(44.0f, 48.0f * scale);
+				std::string flurryNumStr = hasFlurry ? ofToString(tgtPlayer->flurryOfFistsStacks) : "";
+				float flurryNumW = hasFlurry ? (uiFont.getStringBoundingBox(flurryNumStr, 0, 0).width * hudNumScale + 6.0f * scale) : 0.0f;
+				float flurryW = hasFlurry ? (flurrySz + flurryNumW) : 0.0f;
+
+				float necroSz = std::max(44.0f, 48.0f * scale);
+				float elemIconSz = std::max(36.0f, 40.0f * scale);
+				float elemW = hasElem ? (elemIconSz * 1.75f) : 0.0f;
+				float sickSz = std::max(44.0f, 48.0f * scale);
 				float weakSz = std::max(44.0f, 48.0f * scale);
 				float diceSz = std::max(34.0f, 38.0f * scale);
 				float iconGap = 8.0f * scale;
@@ -27907,6 +28064,10 @@ void ofApp::drawGame() {
 				if (hasRep) rowMaxH = std::max(rowMaxH, repH);
 				if (hasAttackUp) rowMaxH = std::max(rowMaxH, atkUpSz);
 				if (hasApBuff) rowMaxH = std::max(rowMaxH, buffH);
+				if (hasFlurry) rowMaxH = std::max(rowMaxH, flurrySz);
+				if (hasNecro) rowMaxH = std::max(rowMaxH, necroSz);
+				if (hasElem) rowMaxH = std::max(rowMaxH, elemIconSz);
+				if (hasSummonSick) rowMaxH = std::max(rowMaxH, sickSz);
 				if (hasWeakness) rowMaxH = std::max(rowMaxH, weakSz);
 				if (!hudDice.empty()) rowMaxH = std::max(rowMaxH, diceSz);
 
@@ -27921,6 +28082,10 @@ void ofApp::drawGame() {
 				if (hasRep) appendRowItemW(repW);
 				if (hasAttackUp) appendRowItemW(atkUpSz);
 				if (hasApBuff) appendRowItemW(buffW);
+				if (hasFlurry) appendRowItemW(flurryW);
+				if (hasNecro) appendRowItemW(necroSz);
+				if (hasElem) appendRowItemW(elemW);
+				if (hasSummonSick) appendRowItemW(sickSz);
 				if (hasWeakness) appendRowItemW(weakSz);
 				if (!hudDice.empty()) {
 					appendRowItemW((float)hudDice.size() * diceSz + (float)(hudDice.size() - 1) * iconGap);
@@ -28020,17 +28185,98 @@ void ofApp::drawGame() {
 						ofPopStyle();
 						TEXT_PASS_END()
 					}
+					drawPixelTextCentered(uiFont, ofToString(hudAttackUpTurns), atkRect.getRight() - 7.0f * scale, atkRect.getBottom() - 7.0f * scale, hudNumScale, ofColor::white, 2, ofColor::black);
 					if (atkRect.inside(ofGetMouseX(), ofGetMouseY())) {
 						isShowingTooltip = true;
 						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "";
-						if (tgtPlayer->freeKickTurns > 0) tooltipText += "Kick: Free (0 AP)";
-						if (tgtPlayer->nextBasicAttackDiscount > 0) {
-							if (!tooltipText.empty()) tooltipText += "\n";
-							tooltipText += "Sprint: Next Basic Attack costs -" + ofToString(tgtPlayer->nextBasicAttackDiscount) + " AP";
+						if (tgtPlayer->freeKickTurns > 0) {
+							tooltipText = "Sprint: Kick costs 0 AP (" + ofToString(tgtPlayer->freeKickTurns) + " turn" + (tgtPlayer->freeKickTurns > 1 ? "s" : "") + " left)";
+						} else {
+							tooltipText = "Sprint: Next basic attack costs 1 less AP (1 turn left)";
 						}
 					}
 					cursorX += atkUpSz + iconGap;
+				}
+
+				if (hasFlurry) {
+					float flTopY = curY - rowMaxH * 0.5f - flurrySz * 0.5f;
+					ofRectangle flRect(std::round(cursorX), std::round(flTopY), std::round(flurrySz), std::round(flurrySz));
+					if (s_hudFlurryImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofSetColor(255, 255, 255, 255);
+						s_hudFlurryImg.draw(flRect);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+					drawPixelTextCentered(uiFont, flurryNumStr, flRect.getRight() + flurryNumW * 0.5f, curY - rowMaxH * 0.5f, hudNumScale, ofColor::white, 2, ofColor::black);
+					if (ofRectangle(flRect.x, flRect.y, flurryW, flurrySz).inside(ofGetMouseX(), ofGetMouseY())) {
+						isShowingTooltip = true;
+						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
+						tooltipText = "Flurry of Fists (" + ofToString(tgtPlayer->flurryOfFistsStacks) + " stack" + (tgtPlayer->flurryOfFistsStacks > 1 ? "s" : "") + ")";
+					}
+					cursorX += flurryW + iconGap;
+				}
+
+				if (hasNecro) {
+					float necTopY = curY - rowMaxH * 0.5f - necroSz * 0.5f;
+					ofRectangle necRect(std::round(cursorX), std::round(necTopY), std::round(necroSz), std::round(necroSz));
+					if (s_hudNecroImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofSetColor(255, 255, 255, 255);
+						s_hudNecroImg.draw(necRect);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+					drawPixelTextCentered(uiFont, ofToString(hudNecroTurns), necRect.getRight() - 7.0f * scale, necRect.getBottom() - 7.0f * scale, hudNumScale, ofColor::white, 2, ofColor::black);
+					if (necRect.inside(ofGetMouseX(), ofGetMouseY())) {
+						isShowingTooltip = true;
+						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
+						tooltipText = "Necromancer's Blessing (" + ofToString(hudNecroTurns) + " turns): Skeletons share Luck & +" + ofToString(hudNecroExtraDmg) + " dmg";
+					}
+					cursorX += necroSz + iconGap;
+				}
+
+				if (hasElem) {
+					float elemTopY = curY - rowMaxH * 0.5f - elemIconSz * 0.5f;
+					ofRectangle fireRect(std::round(cursorX), std::round(elemTopY), std::round(elemIconSz), std::round(elemIconSz));
+					ofRectangle elecRect(std::round(cursorX + elemIconSz * 0.72f), std::round(elemTopY), std::round(elemIconSz), std::round(elemIconSz));
+					if (!(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofSetColor(255, 255, 255, 255);
+						if (s_hudFireIconImg.isAllocated()) s_hudFireIconImg.draw(fireRect);
+						if (s_hudElectricIconImg.isAllocated()) s_hudElectricIconImg.draw(elecRect);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+					drawPixelTextCentered(uiFont, ofToString(tgtPlayer->strengthenElementsTurnsRemaining), elecRect.getRight() - 5.0f * scale, elecRect.getBottom() - 5.0f * scale, hudNumScale, ofColor::white, 2, ofColor::black);
+					if (ofRectangle(fireRect.x, fireRect.y, elemW, elemIconSz).inside(ofGetMouseX(), ofGetMouseY())) {
+						isShowingTooltip = true;
+						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
+						tooltipText = "Strengthen Elements (" + ofToString(tgtPlayer->strengthenElementsTurnsRemaining) + " turns): Copies played Fire & Electric cards";
+					}
+					cursorX += elemW + iconGap;
+				}
+
+				if (hasSummonSick) {
+					float sickTopY = curY - rowMaxH * 0.5f - sickSz * 0.5f;
+					ofRectangle sickRect(std::round(cursorX), std::round(sickTopY), std::round(sickSz), std::round(sickSz));
+					if (s_hudSummonSickImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofSetColor(255, 255, 255, 255);
+						s_hudSummonSickImg.draw(sickRect);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+					if (sickRect.inside(ofGetMouseX(), ofGetMouseY())) {
+						isShowingTooltip = true;
+						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
+						tooltipText = "Summoning Sickness: Cannot act until next turn cycle";
+					}
+					cursorX += sickSz + iconGap;
 				}
 
 				if (hasApBuff) {
@@ -48161,17 +48407,19 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 							isValidTarget = true;
 						}
 					} else if (card.type == CARD_AMNESIA) {
-						if (!board[x][y].hasWall && (board[x][y].hasPlayer || distGrid == 0)) {
-							bool hasDeckCards = false;
-							for (const auto & p : players) {
-								if (p.x == x && p.y == y && p.health > 0 && !p.deck.empty()) {
-									hasDeckCards = true;
-									break;
+						if (!g_voidTiles[x][y] && !board[x][y].hasWall) {
+							isPreview = true;
+							if (board[x][y].hasPlayer || distGrid == 0) {
+								bool hasDeckCards = false;
+								for (const auto & p : players) {
+									if (p.x == x && p.y == y && p.health > 0 && !p.deck.empty()) {
+										hasDeckCards = true;
+										break;
+									}
 								}
-							}
-							if (hasDeckCards) {
-								isPreview = true;
-								isValidTarget = true;
+								if (hasDeckCards) {
+									isValidTarget = true;
+								}
 							}
 						}
 					} else {
@@ -53856,7 +54104,7 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 			c.targeting = TARGET_SELF;
 		}
 
-		if (c.type == CARD_DOUBLE_HANDED) {
+		if (c.type == CARD_DOUBLE_HANDED || c.type == CARD_AMNESIA) {
 			c.targeting = TARGET_ADJACENT_OR_SELF_UNIT;
 			c.canTargetSelf = true;
 		}
@@ -54238,9 +54486,12 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 			c.shockChecksLastTurn = true;
 		}
 		c.golemChecksLastTurn = (c.summonKind == 8 && eff.find("this or last turn") != std::string::npos);
-		if (eff.find("friendly skeletons share your luck") != std::string::npos) {
-			c.necroSharesLuck = true;
-			parseIntAfter(eff, "next ", c.necroBuffTurns);
+		if (eff.find("share your luck") != std::string::npos
+			|| (c.type == CARD_NECROMANCER_S_BLESSING && eff.find("skeleton") != std::string::npos && (eff.find("next ") != std::string::npos || eff.find("turns") != std::string::npos))) {
+			c.necroSharesLuck = (eff.find("share your luck") != std::string::npos);
+			if (!parseIntAfter(eff, "next ", c.necroBuffTurns)) {
+				parseIntAfter(eff, "for ", c.necroBuffTurns);
+			}
 			parseIntAfter(eff, "deal +", c.necroSkeletonExtraDmg);
 		}
 		if (eff.find("hand-related card in your deck") != std::string::npos) {
@@ -54297,9 +54548,12 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 
 		if (eff.find("copy the next card you play") != std::string::npos) {
 			c.applyStatus = STATUS_REPLICATE_QUEUED;
-		} else if (eff.find("electric or fire card") != std::string::npos) {
+		} else if (c.type == CARD_STRENGTHEN_ELEMENTS || eff.find("electric or fire card") != std::string::npos || eff.find("fire or electric card") != std::string::npos) {
 			c.applyStatus = STATUS_STRENGTHEN_ELEMENTS;
 			c.statusDuration = 3;
+			if (!parseIntAfter(eff, "next ", c.statusDuration)) {
+				parseIntAfter(eff, "for ", c.statusDuration);
+			}
 			c.strengthenFirstOnly = (eff.find("first time each turn") != std::string::npos);
 			c.strengthenCopyCost = (eff.find("0-cost copy") != std::string::npos) ? 0 : -1;
 		} else if (eff.find("next physical or piercing attack") != std::string::npos) {
@@ -54540,6 +54794,7 @@ void ofApp::loadSettings() {
 	settingsInWorldHPMode = 0;
 	s_settingsOneTileMove = true;
 	s_useDarkCursor = false;
+	s_useClassicKeys = true;
 	settingsMasterVolume = 1.0f;
 	settingsMenuVolume = 0.5f;
 	settingsSfxVolume = 1.0f;
@@ -54566,7 +54821,7 @@ void ofApp::loadSettings() {
 		settingsInWorldHPMode = json.value("inWorldHPMode", settingsInWorldHPMode);
 		s_settingsOneTileMove = json.value("oneTileMove", true);
 		s_useDarkCursor = json.value("darkCursor", false);
-		s_useClassicKeys = json.value("classicKeys", false);
+		s_useClassicKeys = json.value("classicKeys", true);
 		settingsMasterVolume = json.value("masterVolume", settingsMasterVolume);
 		settingsMenuVolume = json.value("menuVolume", settingsMenuVolume);
 		settingsSfxVolume = json.value("sfxVolume", settingsSfxVolume);
