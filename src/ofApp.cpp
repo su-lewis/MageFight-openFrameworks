@@ -35776,7 +35776,6 @@ void ofApp::startNewTurn() {
 		} else {
 			std::vector<int> rawFire;
 			int rollResult = resolveDiceRollDetailed(1, 6, rawFire);
-			currentEffectSequence.blackboard[0] = rollResult;
 			int applied = applyDamageWithMitigations(players[currentPlayerIndex], rollResult, DAMAGE_FIRE, -1);
 			queueVisualDiceRoll(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y) + glm::vec3(0, 1.0f, 0), 1, 6, rawFire, rollResult, PURPOSE_DEBUG, currentPlayerIndex, 1.0f, "Fire Damage Roll");
 
@@ -36118,6 +36117,7 @@ void ofApp::continueNewTurn() {
 		return applyLuckToDiceRoll(rawTotal, numDice, sides, luckBonus);
 	};
 
+	currentEffectSequence.blackboard[0] = 0;
 	bool skipBaseAP = false;
 
 	// 1. Dark Shield special AP roll (either replaces base AP or adds +Xd4)
