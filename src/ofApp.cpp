@@ -35871,6 +35871,7 @@ void ofApp::startNewTurn() {
 	}
 
 	if (skipTurn) {
+		currentAP = 0;
 		if (startingPlayer.nextTurnAPBonus > 0) {
 			EffectOp clrAp = {};
 			clrAp.type = EffectOpType::MODIFY_STAT;
@@ -47891,8 +47892,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 
 		for (size_t i = 0; i < targets.size(); i++) {
 			int tIdx = targets[i];
+			int preStatusSlot = 3 + (int)(i % 5);
 			if (playedCard.applyStatusOnHealthDamage != STATUS_NONE && tIdx >= 0 && tIdx < (int)players.size()) {
-				currentEffectSequence.blackboard[14] = players[tIdx].health;
+				currentEffectSequence.blackboard[preStatusSlot] = players[tIdx].health;
 			}
 			EffectOp dmgOp = {};
 			dmgOp.type = EffectOpType::APPLY_GENERIC_DAMAGE;
@@ -47910,7 +47912,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 				EffectOp res = {};
 				res.type = EffectOpType::APPLY_FIRE_HIT_RESOLVE;
 				res.data.damage.targetIndex = tIdx;
-				res.data.damage.damageFromSlot = 14;
+				res.data.damage.damageFromSlot = preStatusSlot;
 				res.data.damage.fixedDamage = players[tIdx].playerID;
 				res.data.damage.damageType = (DamageType)playedCard.applyStatusOnHealthDamage;
 				queueEffect(res);
@@ -65851,6 +65853,8 @@ bool ofApp::hasValidTargetForGlow(int playerIndex, int cardIndex) {
 		}
 		return false;
 	}
+
+	if (candidate.type == CARD_FORM_OF_GHOST && p.inGhostForm) return false;
 
 	// Self / Instant cards are always playable
 	if ((candidate.targeting == TARGET_SELF || candidate.targeting == TARGET_NONE || candidate.transformForm != FORM_NONE) && candidate.type != CARD_FLAIL) {
