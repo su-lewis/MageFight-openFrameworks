@@ -130,3 +130,5 @@ bin/run.sh
 .DS_Store
 Thumbs.db
 desktop.ini
+bin/data/Config/settings.json
+bin/data/Config/settings.json
