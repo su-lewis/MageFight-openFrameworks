@@ -526,6 +526,9 @@ static std::vector<SpellHitCornerAnim> s_spellHitCorners;
 static void loadChainLightningVfx();
 static void loadCleanseVfx();
 static void loadHolyBlockVfx();
+static void loadDeathVfx();
+static void loadDrainPunchVfx();
+static void loadFlailVfx();
 
 static void loadSpellUiAssets() {
 	if (!s_spellRuneSheetsLoaded) {
@@ -695,6 +698,9 @@ static void loadSpellUiAssets() {
 	loadChainLightningVfx();
 	loadCleanseVfx();
 	loadHolyBlockVfx();
+	loadDeathVfx();
+	loadDrainPunchVfx();
+	loadFlailVfx();
 }
 
 static void loadHealthSprites() {
@@ -1562,12 +1568,80 @@ static void triggerHolyBlockVfx(int playerID) {
 	s_holyBlockVfx[playerID] = ofGetElapsedTimef();
 }
 
+static std::vector<ofImage> s_deathProjFrames; // frame0000..0049.png (50 frames)
+static ofImage s_deathSleepSheet; // 384x96 (8 top + 4 bottom = 12 frames)
+static bool s_deathVfxLoaded = false;
+static std::map<int, float> s_deathSleepVfx; // playerID -> startTime
+
+static void loadDeathVfx() {
+	if (s_deathVfxLoaded) return;
+	s_deathVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 49; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Death/frame%04d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_deathProjFrames.push_back(std::move(img));
+	}
+	loadVfxImageSafe(s_deathSleepSheet, "Board/VFX/Death/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Death VFX: proj=" << s_deathProjFrames.size()
+					   << " sheet=" << (s_deathSleepSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerDeathSleepVfx(int playerID) {
+	loadDeathVfx();
+	s_deathSleepVfx[playerID] = ofGetElapsedTimef();
+}
+
+struct DrainPunchVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static ofImage s_drainPunchSheet; // 1152x96 (12 sprites in a line)
+static bool s_drainPunchVfxLoaded = false;
+static std::vector<DrainPunchVfx> s_drainPunchVfx;
+
+static void loadDrainPunchVfx() {
+	if (s_drainPunchVfxLoaded) return;
+	s_drainPunchVfxLoaded = true;
+	loadVfxImageSafe(s_drainPunchSheet, "Board/VFX/Drain Punch/blood-splash-sheet-96px-12f.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Drain Punch VFX: " << (s_drainPunchSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerDrainPunchVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
+	loadDrainPunchVfx();
+	s_drainPunchVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), 18.0f });
+}
+
+static ofImage s_flailSheet; // 960x144 (8 top + 2 bottom = 10 frames)
+static bool s_flailVfxLoaded = false;
+static std::map<int, float> s_flailVfx; // playerID -> startTime
+
+static void loadFlailVfx() {
+	if (s_flailVfxLoaded) return;
+	s_flailVfxLoaded = true;
+	loadVfxImageSafe(s_flailSheet, "Board/VFX/Flail/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Flail VFX: " << (s_flailSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerFlailVfx(int playerID) {
+	loadFlailVfx();
+	s_flailVfx[playerID] = ofGetElapsedTimef();
+}
+
 static void clearAllBoardVfx() {
 	s_fireVisuals.clear();
 	s_barrierVfx.clear();
 	s_healVfx.clear();
 	s_cleanseVfx.clear();
 	s_holyBlockVfx.clear();
+	s_deathSleepVfx.clear();
+	s_drainPunchVfx.clear();
+	s_flailVfx.clear();
 	s_tracerWillTriggerHealCount.clear();
 	s_pendingVisualTracerTypes.clear();
 	s_pendingVisualTracerIsHeal.clear();
@@ -13885,6 +13959,10 @@ void ofApp::update() {
 									  return (now - sp.startTime) >= ((float)nFrames / sp.fps);
 								  }),
 			s_chainSplashes.end());
+
+		s_drainPunchVfx.erase(std::remove_if(s_drainPunchVfx.begin(), s_drainPunchVfx.end(),
+								  [now](const DrainPunchVfx & dp) { return (now - dp.startTime) >= (12.0f / dp.fps); }),
+			s_drainPunchVfx.end());
 	}
 
 	// Update 3D VFX PNGs
@@ -15747,11 +15825,11 @@ void ofApp::draw() {
 				ofSetColor(0, 0, 0, 200);
 				ofRectangle bbox = uiFont.getStringBoundingBox(tooltipText, 0, 0);
 				float pad = 10.0f;
-				float tX = std::min(tooltipPos.x + 15, ofGetWidth() - bbox.width - pad * 2);
-				float tY = std::max(10.0f, tooltipPos.y - bbox.height - pad * 2);
-				ofDrawRectRounded(tX, tY, bbox.width + pad * 2, bbox.height + pad * 2, 8);
+				float tX = std::clamp(tooltipPos.x + 15.0f, 10.0f, std::max(10.0f, (float)ofGetWidth() - bbox.width - pad * 2.0f));
+				float tY = std::clamp(tooltipPos.y - bbox.height - pad * 2.0f, 10.0f, std::max(10.0f, (float)ofGetHeight() - bbox.height - pad * 2.0f));
+				ofDrawRectRounded(tX, tY, bbox.width + pad * 2.0f, bbox.height + pad * 2.0f, 8);
 				ofSetColor(255);
-				SafeDrawText(uiFont, tooltipText, tX + pad, tY + bbox.height + pad - 2);
+				SafeDrawText(uiFont, tooltipText, std::round(tX + pad - bbox.x), std::round(tY + pad - bbox.y));
 				safePopStyle();
 			}
 
@@ -24528,6 +24606,7 @@ void ofApp::drawGame() {
 			float currentOverheadY = headHeight + 0.5f;
 
 			// 3. DRAW SHADOW
+			ofEnableDepthTest();
 			ofPushMatrix();
 			ofTranslate(pos.x, 0.02f, pos.z);
 			ofRotateXDeg(90);
@@ -24537,6 +24616,7 @@ void ofApp::drawGame() {
 			shadowTexture.draw(-shadowSize / 2, -shadowSize / 2, shadowSize, shadowSize);
 			safeDisableBlendMode();
 			ofPopMatrix();
+			ofDisableDepthTest(); // Draw all unit VFX on top of units, walls, and tiles
 
 			// --- REGENERATION (8x2 Looping Sprite Sheet VFX) ---
 			static bool s_regenSheetAttempted = false;
@@ -24717,7 +24797,7 @@ void ofApp::drawGame() {
 				}
 			}
 
-			// 4d. DRAW CLEANSE VFX (480x176: 8 top + 7 bottom = 15 frames - faces player/camera directly over unit)
+			// 4d. DRAW CLEANSE VFX (480x176: 8 top + 7 bottom = 15 frames - grounded upright)
 			{
 				auto cleanseIt = s_cleanseVfx.find(player.playerID);
 				if (cleanseIt != s_cleanseVfx.end()) {
@@ -24744,8 +24824,7 @@ void ofApp::drawGame() {
 						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 						ofSetColor(255, 255, 255, 255);
 
-						glm::vec3 cleanseCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
-						drawCameraFacingVfxBillboard(activeCam, s_cleanseSheet.getTexture(), cleanseCenter, w, h, u0, v0, u1, v1);
+						drawGroundedVfxBillboard(activeCam, s_cleanseSheet.getTexture(), glm::vec3(pos.x, unitGroundY, pos.z), w, h, u0, v0, u1, v1);
 
 						safePopStyle();
 					}
@@ -24775,6 +24854,76 @@ void ofApp::drawGame() {
 
 						glm::vec3 holyCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
 						drawCameraFacingVfxBillboard(activeCam, hImg.getTexture(), holyCenter, w, h);
+
+						safePopStyle();
+					}
+				}
+			}
+
+			// 4f. DRAW DEATH SLEEP VFX (384x96: 8 top + 4 bottom = 12 frames)
+			{
+				auto dsIt = s_deathSleepVfx.find(player.playerID);
+				if (dsIt != s_deathSleepVfx.end()) {
+					loadDeathVfx();
+					const float dsFps = 14.0f;
+					int f = (int)((nowVfx - dsIt->second) * dsFps);
+					if (f >= 12) {
+						s_deathSleepVfx.erase(dsIt);
+					} else if (f >= 0 && s_deathSleepSheet.isAllocated()) {
+						int col = f % 8;
+						int row = f / 8; // 0 for frames 0..7 (top), 1 for frames 8..11 (bottom left)
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
+
+						float frameAspect = (s_deathSleepSheet.getWidth() / 8.0f) / std::max(1.0f, s_deathSleepSheet.getHeight() / 2.0f);
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 7.0f * scaleMult;
+						float w = h * frameAspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 dsCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, s_deathSleepSheet.getTexture(), dsCenter, w, h, u0, v0, u1, v1);
+
+						safePopStyle();
+					}
+				}
+			}
+
+			// 4g. DRAW FLAIL VFX (960x144: 8 top + 2 bottom = 10 frames - on active unit)
+			{
+				auto flailIt = s_flailVfx.find(player.playerID);
+				if (flailIt != s_flailVfx.end()) {
+					loadFlailVfx();
+					const float flailFps = 16.0f;
+					int f = (int)((nowVfx - flailIt->second) * flailFps);
+					if (f >= 10) {
+						s_flailVfx.erase(flailIt);
+					} else if (f >= 0 && s_flailSheet.isAllocated()) {
+						int col = f % 8;
+						int row = f / 8; // 0 for frames 0..7 (top), 1 for frames 8..9 (bottom left)
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
+
+						float frameAspect = (s_flailSheet.getWidth() / 8.0f) / std::max(1.0f, s_flailSheet.getHeight() / 2.0f);
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 6.5f * scaleMult;
+						float w = h * frameAspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 flailCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, s_flailSheet.getTexture(), flailCenter, w, h, u0, v0, u1, v1);
 
 						safePopStyle();
 					}
@@ -25011,6 +25160,9 @@ void ofApp::drawGame() {
 
 			transPlayerIdx++;
 		}
+
+		// Restore depth test for floor highlights/runes/circles
+		ofEnableDepthTest();
 
 		// Diable Lighting for Highlights
 		ofDisableLighting();
@@ -26160,11 +26312,11 @@ void ofApp::drawGame() {
 			ofDisableDepthTest();
 		}
 
-		// Draw active tracers (ranged spell visuals)
+		// Draw active tracers (ranged spell visuals) on top of units, walls, and tiles
 		{
 			float now = ofGetElapsedTimef();
 			ofDisableLighting();
-			ofEnableDepthTest();
+			ofDisableDepthTest();
 
 			for (const auto & tr : activeTracers) {
 				float life = (now - tr.startTime) / tr.duration;
@@ -26189,6 +26341,7 @@ void ofApp::drawGame() {
 
 				bool isHolyProj = false;
 				bool isChainProj = false;
+				bool isDeathProj = false;
 				for (const auto & meta : s_activeTracerMeta) {
 					if (meta.startTime == tr.startTime && meta.start == tr.start && meta.end == tr.end) {
 						if (meta.cardType == CARD_BURST_OF_LIGHT || meta.cardType == CARD_HEAL || meta.cardType == CARD_LESSER_HEAL) {
@@ -26197,7 +26350,48 @@ void ofApp::drawGame() {
 						} else if (meta.cardType == CARD_CHAIN_LIGHTNING) {
 							isChainProj = true;
 							break;
+						} else if (meta.cardType == CARD_DEATH) {
+							isDeathProj = true;
+							break;
 						}
+					}
+				}
+
+				if (isDeathProj) {
+					loadDeathVfx();
+					if (!s_deathProjFrames.empty()) {
+						glm::vec3 projPos = tr.start + (tr.end - tr.start) * life;
+						projPos.y = 1.6f;
+
+						bool projVisible = true;
+						if (g_modifierFogOfWar && tracerLocalTeam != 255) {
+							glm::vec2 pg = worldToGrid(projPos);
+							int pgx = (int)pg.x;
+							int pgy = (int)pg.y;
+							if (pgx < 0 || pgx >= BOARD_WIDTH || pgy < 0 || pgy >= BOARD_HEIGHT || !g_visibleTiles[pgx][pgy]) {
+								projVisible = false;
+							}
+						}
+
+						if (projVisible) {
+							int nFrames = (int)s_deathProjFrames.size();
+							int fIdx = std::clamp((int)(life * (float)nFrames), 0, nFrames - 1);
+							const ofImage & dImg = s_deathProjFrames[fIdx];
+							if (dImg.isAllocated()) {
+								float aspect = (dImg.getHeight() > 0.0f) ? (dImg.getWidth() / dImg.getHeight()) : 1.0f;
+								float h = 4.2f;
+								float w = h * aspect;
+
+								ofPushStyle();
+								safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+								glDepthMask(GL_FALSE);
+								ofSetColor(255, 255, 255, 255);
+								drawCameraFacingVfxBillboard(activeCam, dImg.getTexture(), projPos, w, h);
+								glDepthMask(GL_TRUE);
+								safePopStyle();
+							}
+						}
+						continue;
 					}
 				}
 
@@ -26476,6 +26670,57 @@ void ofApp::drawGame() {
 				safePopStyle();
 			}
 
+			// Draw Drain Punch blood splash VFX (1152x96: 12 frames in a line - on target)
+			if (!s_drainPunchVfx.empty()) {
+				loadDrainPunchVfx();
+				if (s_drainPunchSheet.isAllocated()) {
+					int dpLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_drainPunchSheet.getWidth() / 12.0f) / std::max(1.0f, (float)s_drainPunchSheet.getHeight());
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & dp : s_drainPunchVfx) {
+						if (g_modifierFogOfWar && dpLocalTeam != 255) {
+							if (dp.tile.x < 0 || dp.tile.x >= BOARD_WIDTH || dp.tile.y < 0 || dp.tile.y >= BOARD_HEIGHT || !g_visibleTiles[dp.tile.x][dp.tile.y]) {
+								continue;
+							}
+						}
+
+						int f = (int)((now - dp.startTime) * dp.fps);
+						if (f < 0 || f >= 12) continue;
+
+						float scaleMult = 1.0f;
+						float tgtHeadH = 5.0f;
+						glm::vec3 drawBase = dp.worldPos;
+						if (dp.targetPlayerID != -1) {
+							int tIdx = findPlayerIndexByID(dp.targetPlayerID);
+							if (tIdx >= 0 && tIdx < (int)players.size()) {
+								const Player & tp = players[tIdx];
+								if (tp.isDemon || tp.isGolem || tp.isWallUnit || tp.isMagicWallUnit) scaleMult = 1.45f;
+								if (tp.isGolem || tp.isDemon || tp.isWallUnit || tp.isMagicWallUnit)
+									tgtHeadH = 8.0f;
+								else if (tp.isKobold || tp.isKoboldKing)
+									tgtHeadH = 4.0f;
+							}
+						}
+
+						float h = 6.5f * scaleMult;
+						float w = h * frameAspect;
+						float u0 = (float)f / 12.0f;
+						float u1 = (float)(f + 1) / 12.0f;
+
+						glm::vec3 dpCenter(drawBase.x, drawBase.y + (tgtHeadH * 0.45f), drawBase.z);
+						drawCameraFacingVfxBillboard(activeCam, s_drainPunchSheet.getTexture(), dpCenter, w, h, u0, 0.0f, u1, 1.0f);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
 			// Team-colored corner brackets on tiles hit by spells (fade in -> hold -> fade out)
 			if (!s_spellHitCorners.empty()) {
 				int cornerLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
@@ -26599,6 +26844,7 @@ void ofApp::drawGame() {
 			ofPushStyle();
 			safeEnableBlendMode(OF_BLENDMODE_ADD); // Gives the images a nice glowing look
 			ofDisableLighting();
+			ofDisableDepthTest();
 			glDepthMask(GL_FALSE);
 
 			glm::vec3 camPos = activeCam.getPosition();
@@ -44067,6 +44313,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target->health = 0;
 			} else {
 				// FAIL: apply Sleep — consume authoritative sleep-duration from blackboard[1]
+				if (!headless && !isFastForwarding) {
+					triggerDeathSleepVfx(target->playerID);
+				}
 				queueFloatingTextVisual(gridToWorld(target->x, target->y), "Sleep...", ofColor::cyan);
 				EffectOp applySleep = {};
 				applySleep.type = EffectOpType::APPLY_SLEEP_DURATION;
@@ -46932,8 +47181,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		|| playedCard.targeting == TARGET_LINEAR_PIERCE);
 
 	bool wantsTracer = !isMeleeOrSelf && (playedCard.targeting == TARGET_LINE_OF_SIGHT_TILE || playedCard.targeting == TARGET_ANY_TILE)
-		&& playedCard.type != CARD_HEAL && playedCard.type != CARD_LESSER_HEAL && playedCard.type != CARD_MAGIC_BLAST
-		&& playedCard.type != CARD_MAGIC_BOLT && playedCard.type != CARD_CHAIN_LIGHTNING && playedCard.type != CARD_SHOOT_ARROW
+		&& playedCard.type != CARD_HEAL && playedCard.type != CARD_LESSER_HEAL && playedCard.type != CARD_BURST_OF_LIGHT
+		&& playedCard.type != CARD_MAGIC_BLAST && playedCard.type != CARD_MAGIC_BOLT && playedCard.type != CARD_CHAIN_LIGHTNING && playedCard.type != CARD_SHOOT_ARROW
+		&& playedCard.type != CARD_DEATH
 		&& playedCard.rangeDiceCount == 0 && !playedCard.isTeleport;
 
 	if (wantsTracer) {
@@ -48018,6 +48268,10 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	}
 	case CARD_DRAIN_PUNCH: {
 		if (resolvedTargetIndex != -1) {
+			if (!headless && !isFastForwarding) {
+				const Player & dpTarget = players[resolvedTargetIndex];
+				triggerDrainPunchVfx(gridToWorld(dpTarget.x, dpTarget.y), glm::ivec2(dpTarget.x, dpTarget.y), dpTarget.playerID);
+			}
 			int totalDamage = playedCard.baseDamage > 0 ? playedCard.baseDamage : 2;
 			auto isHandRelatedAttack = [](CardType type) { return type == CARD_PUNCH || type == CARD_BASH || type == CARD_DRAIN_PUNCH || type == CARD_MASTER_FIST || type == CARD_FLURRY_OF_FISTS || type == CARD_GIANT_MAGIC_HAND || type == CARD_DOUBLE_HANDED || type == CARD_HAND_BLOCK; };
 			for (CardType ct : currentPlayer.cardsPlayedThisTurn)
@@ -48172,6 +48426,18 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	case CARD_DEATH: {
 		if (resolvedTargetIndex == -1) return true;
 		currentCardOutcome.targetPlayerIndex = resolvedTargetIndex;
+
+		if (!headless && !isFastForwarding) {
+			glm::vec2 casterTile((float)currentPlayer.x, (float)currentPlayer.y);
+			glm::vec2 targetTile((float)targetX, (float)targetY);
+			auto clearRay = getClearLosRay(casterTile, targetTile, CARD_DEATH);
+			glm::vec3 worldStart, worldEnd;
+			computeTracerEndpoints(clearRay.start, clearRay.end, worldStart, worldEnd);
+			worldEnd = gridToWorld(targetX, targetY); // Finish right over the target unit
+			s_nextQueuedTracerCardType = CARD_DEATH;
+			queueVisualTracer(worldStart, worldEnd, getTracerColorForDamageType(playedCard.damageType), 1.25f);
+		}
+
 		std::vector<int> rawRoll, rawSleep;
 		int dN = playedCard.deathCheckDiceNum > 0 ? playedCard.deathCheckDiceNum : 1;
 		int dS = playedCard.deathCheckDiceSides > 0 ? playedCard.deathCheckDiceSides : 20;
@@ -48205,6 +48471,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 
 		EffectOp wait = {};
 		wait.type = EffectOpType::WAIT_VISUAL;
+		wait.data.damage.fixedDamage = 3; // Wait for projectile flight + dice roll
 		queueEffect(wait);
 		EffectOp apply = {};
 		apply.type = EffectOpType::APPLY_DEATH;
@@ -48214,6 +48481,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		return true;
 	}
 	case CARD_FLAIL: {
+		if (!headless && !isFastForwarding) {
+			triggerFlailVfx(currentPlayer.playerID);
+		}
 		int dN = playedCard.damageDiceNum > 0 ? playedCard.damageDiceNum : 1;
 		int dS = playedCard.damageDiceSides > 0 ? playedCard.damageDiceSides : 6;
 		std::vector<int> rawFlail;
