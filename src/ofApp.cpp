@@ -36230,6 +36230,7 @@ void ofApp::continueNewTurn() {
 
 		// Use the authoritative result resolved at decision time (blackboard slot 0)
 		int apTotal = currentEffectSequence.blackboard[0];
+		currentEffectSequence.blackboard[0] = 0;
 		apResolvedThisTurn = true;
 
 		int deltaAP = apTotal - currentAP;
@@ -43218,7 +43219,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 		int step = op.data.damage.fixedDamage;
 		if (step == 0) {
 			int rangeTotal = currentEffectSequence.blackboard[0];
-			std::vector<int> rawRange = { currentEffectSequence.blackboard[1] };
+			std::vector<int> rawRange = { currentEffectSequence.blackboard[2] };
 			queueVisualDiceRoll(gridToWorld(currentPlayer.x, currentPlayer.y) + glm::vec3(0, 1.0f, 0), 1, 20, rawRange, rangeTotal, PURPOSE_RANGE, currentPlayerIndex, 1.0f);
 
 			EffectOp wait = {};
@@ -43372,9 +43373,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 	}
 
 	case EffectOpType::APPLY_BONUS_AP: {
-		// Prefer explicit payload value; fallback to legacy blackboard slot (5).
+		// Prefer explicit payload value; fallback only if a blackboard slot was specified.
 		int val = op.data.modifyStat.delta;
-		if (val == 0) val = currentEffectSequence.blackboard[5];
+		if (val == 0 && op.data.modifyStat.deltaFromSlot >= 0) val = currentEffectSequence.blackboard[op.data.modifyStat.deltaFromSlot];
 		currentAP += val;
 		if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
 			updatePlayerAP(players[currentPlayerIndex], currentAP);
@@ -46913,7 +46914,8 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		std::vector<int> rawRange;
 		int rangeRoll = applyLuckToDiceRoll(resolveDiceRollDetailed(1, 20, rawRange), 1, 20, luckBonus);
 		currentEffectSequence.blackboard[0] = rangeRoll;
-		currentEffectSequence.blackboard[1] = rawRange.empty() ? 1 : rawRange[0];
+		currentEffectSequence.blackboard[1] = 0;
+		currentEffectSequence.blackboard[2] = rawRange.empty() ? 1 : rawRange[0];
 
 		EffectOp applyMb = {};
 		applyMb.type = EffectOpType::APPLY_MAGIC_BLAST;
