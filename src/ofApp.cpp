@@ -529,6 +529,8 @@ static void loadHolyBlockVfx();
 static void loadDeathVfx();
 static void loadDrainPunchVfx();
 static void loadFlailVfx();
+static void loadEtherealJoltVfx();
+static void loadFireballVfx();
 
 static void loadSpellUiAssets() {
 	if (!s_spellRuneSheetsLoaded) {
@@ -701,6 +703,8 @@ static void loadSpellUiAssets() {
 	loadDeathVfx();
 	loadDrainPunchVfx();
 	loadFlailVfx();
+	loadEtherealJoltVfx();
+	loadFireballVfx();
 }
 
 static void loadHealthSprites() {
@@ -1633,6 +1637,76 @@ static void triggerFlailVfx(int playerID) {
 	s_flailVfx[playerID] = ofGetElapsedTimef();
 }
 
+struct EtherealImpactVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static std::vector<ofImage> s_etherealProjFrames; // plasma_charged_00..07 (8 frames)
+static ofImage s_etherealImpactSheet; // 512x128 (8 top + 4 bottom = 12 frames)
+static bool s_etherealVfxLoaded = false;
+static std::vector<EtherealImpactVfx> s_etherealImpacts;
+
+static void loadEtherealJoltVfx() {
+	if (s_etherealVfxLoaded) return;
+	s_etherealVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 7; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Ethereal Jolt/plasma_charged_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_etherealProjFrames.push_back(std::move(img));
+	}
+	loadVfxImageSafe(s_etherealImpactSheet, "Board/VFX/Ethereal Jolt/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Ethereal Jolt VFX: proj=" << s_etherealProjFrames.size()
+					   << " sheet=" << (s_etherealImpactSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerEtherealImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile) {
+	loadEtherealJoltVfx();
+	s_etherealImpacts.push_back({ worldPos, tile, ofGetElapsedTimef(), 18.0f });
+}
+
+struct FireburstVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static std::vector<ofImage> s_fireballProjFrames; // fireball_00..07 (8 frames)
+static std::vector<ofImage> s_fireburstFrames; // fire_burst_00..09 (10 frames)
+static bool s_fireballVfxLoaded = false;
+static std::vector<FireburstVfx> s_fireburstVfx;
+
+static void loadFireballVfx() {
+	if (s_fireballVfxLoaded) return;
+	s_fireballVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 7; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Fireball/fireball_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_fireballProjFrames.push_back(std::move(img));
+	}
+	for (int i = 0; i <= 9; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Fireball/fire_burst_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_fireburstFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Fireball VFX: proj=" << s_fireballProjFrames.size()
+					   << " burst=" << s_fireburstFrames.size();
+}
+
+static void triggerFireburstVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
+	loadFireballVfx();
+	s_fireburstVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), 18.0f });
+}
+
 static void clearAllBoardVfx() {
 	s_fireVisuals.clear();
 	s_barrierVfx.clear();
@@ -1642,6 +1716,8 @@ static void clearAllBoardVfx() {
 	s_deathSleepVfx.clear();
 	s_drainPunchVfx.clear();
 	s_flailVfx.clear();
+	s_etherealImpacts.clear();
+	s_fireburstVfx.clear();
 	s_tracerWillTriggerHealCount.clear();
 	s_pendingVisualTracerTypes.clear();
 	s_pendingVisualTracerIsHeal.clear();
@@ -13929,6 +14005,16 @@ void ofApp::update() {
 								}
 							}
 							spawnChainLightningImpactVfx(impactCenter, it->impactTile, splashTiles, visualRNG);
+						} else if (mit->cardType == CARD_ETHEREAL_JOLT) {
+							glm::vec3 impactCenter = (it->impactTile.x >= 0 && it->impactTile.y >= 0)
+								? gridToWorld(it->impactTile.x, it->impactTile.y)
+								: it->end;
+							triggerEtherealImpactVfx(impactCenter, it->impactTile);
+						} else if (mit->cardType == CARD_FIREBALL) {
+							glm::vec3 impactCenter = (it->impactTile.x >= 0 && it->impactTile.y >= 0)
+								? gridToWorld(it->impactTile.x, it->impactTile.y)
+								: it->end;
+							triggerFireburstVfx(impactCenter, it->impactTile, -1);
 						}
 						s_activeTracerMeta.erase(mit);
 						break;
@@ -13963,6 +14049,17 @@ void ofApp::update() {
 		s_drainPunchVfx.erase(std::remove_if(s_drainPunchVfx.begin(), s_drainPunchVfx.end(),
 								  [now](const DrainPunchVfx & dp) { return (now - dp.startTime) >= (12.0f / dp.fps); }),
 			s_drainPunchVfx.end());
+
+		s_etherealImpacts.erase(std::remove_if(s_etherealImpacts.begin(), s_etherealImpacts.end(),
+									[now](const EtherealImpactVfx & e) { return (now - e.startTime) >= (12.0f / e.fps); }),
+			s_etherealImpacts.end());
+
+		s_fireburstVfx.erase(std::remove_if(s_fireburstVfx.begin(), s_fireburstVfx.end(),
+								 [now](const FireburstVfx & fb) {
+									 if (s_fireburstFrames.empty()) return true;
+									 return (now - fb.startTime) >= ((float)s_fireburstFrames.size() / fb.fps);
+								 }),
+			s_fireburstVfx.end());
 	}
 
 	// Update 3D VFX PNGs
@@ -26342,6 +26439,8 @@ void ofApp::drawGame() {
 				bool isHolyProj = false;
 				bool isChainProj = false;
 				bool isDeathProj = false;
+				bool isEtherealProj = false;
+				bool isFireballProj = false;
 				for (const auto & meta : s_activeTracerMeta) {
 					if (meta.startTime == tr.startTime && meta.start == tr.start && meta.end == tr.end) {
 						if (meta.cardType == CARD_BURST_OF_LIGHT || meta.cardType == CARD_HEAL || meta.cardType == CARD_LESSER_HEAL) {
@@ -26353,7 +26452,70 @@ void ofApp::drawGame() {
 						} else if (meta.cardType == CARD_DEATH) {
 							isDeathProj = true;
 							break;
+						} else if (meta.cardType == CARD_ETHEREAL_JOLT) {
+							isEtherealProj = true;
+							break;
+						} else if (meta.cardType == CARD_FIREBALL) {
+							isFireballProj = true;
+							break;
 						}
+					}
+				}
+
+				if (isEtherealProj || isFireballProj) {
+					if (isEtherealProj) loadEtherealJoltVfx();
+					if (isFireballProj) loadFireballVfx();
+					const std::vector<ofImage> & projFrames = isEtherealProj ? s_etherealProjFrames : s_fireballProjFrames;
+					if (!projFrames.empty()) {
+						glm::vec3 projPos = tr.start + (tr.end - tr.start) * life;
+						projPos.y = 1.4f;
+
+						bool projVisible = true;
+						if (g_modifierFogOfWar && tracerLocalTeam != 255) {
+							glm::vec2 pg = worldToGrid(projPos);
+							int pgx = (int)pg.x;
+							int pgy = (int)pg.y;
+							if (pgx < 0 || pgx >= BOARD_WIDTH || pgy < 0 || pgy >= BOARD_HEIGHT || !g_visibleTiles[pgx][pgy]) {
+								projVisible = false;
+							}
+						}
+
+						if (projVisible) {
+							int fIdx = ((int)((now - tr.startTime) * 18.0f)) % (int)projFrames.size();
+							const ofImage & pImg = projFrames[fIdx];
+							if (pImg.isAllocated()) {
+								float aspect = (pImg.getHeight() > 0.0f) ? (pImg.getWidth() / pImg.getHeight()) : 1.0f;
+								float h = 2.8f;
+								float w = h * aspect;
+
+								glm::vec3 dir3D = tr.end - tr.start;
+								dir3D.y = 0.0f;
+								float dLen = glm::length(dir3D);
+								float angleDeg = 0.0f;
+								if (dLen > 0.001f) {
+									dir3D /= dLen;
+									float px = glm::dot(dir3D, activeCam.getXAxis());
+									float py = glm::dot(dir3D, activeCam.getYAxis());
+									angleDeg = atan2(py, px) * RAD_TO_DEG;
+								}
+
+								ofPushStyle();
+								safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+								glDepthMask(GL_FALSE);
+								ofSetColor(255, 255, 255, 255);
+
+								ofPushMatrix();
+								ofTranslate(projPos.x, projPos.y, projPos.z);
+								ofMultMatrix(glm::mat4_cast(activeCam.getGlobalOrientation()));
+								ofRotateZDeg(angleDeg);
+								drawVfxBillboardQuad(pImg.getTexture(), w, h);
+								ofPopMatrix();
+
+								glDepthMask(GL_TRUE);
+								safePopStyle();
+							}
+						}
+						continue;
 					}
 				}
 
@@ -26714,6 +26876,122 @@ void ofApp::drawGame() {
 
 						glm::vec3 dpCenter(drawBase.x, drawBase.y + (tgtHeadH * 0.45f), drawBase.z);
 						drawCameraFacingVfxBillboard(activeCam, s_drainPunchSheet.getTexture(), dpCenter, w, h, u0, 0.0f, u1, 1.0f);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			auto getImpactCenterAndScale = [&](const glm::vec3 & fallbackWorld, const glm::ivec2 & tile, int playerID, float & outScaleMult) -> glm::vec3 {
+				outScaleMult = 1.0f;
+				int foundIdx = (playerID != -1) ? findPlayerIndexByID(playerID) : -1;
+				if (foundIdx < 0 && tile.x >= 0 && tile.x < BOARD_WIDTH && tile.y >= 0 && tile.y < BOARD_HEIGHT) {
+					for (size_t pi = 0; pi < players.size(); ++pi) {
+						if (players[pi].health > 0 && players[pi].x == tile.x && players[pi].y == tile.y) {
+							foundIdx = (int)pi;
+							break;
+						}
+					}
+				}
+				if (foundIdx >= 0 && foundIdx < (int)players.size()) {
+					const Player & tp = players[foundIdx];
+					float hY = 5.0f;
+					if (isPlayer2DKnight(tp))
+						hY = 7.5f;
+					else if (tp.inTortoiseForm)
+						hY = 4.0f;
+					else if (tp.inGhostForm)
+						hY = 5.0f;
+					else if (tp.isGolem || tp.isDemon || tp.isWallUnit || tp.isMagicWallUnit) {
+						hY = 8.0f;
+						outScaleMult = 1.45f;
+					} else if (tp.isWolf)
+						hY = 8.0f;
+					else if (tp.isHellhound || tp.isFaerie)
+						hY = 4.5f;
+					else if (tp.isKobold || tp.isKoboldKing)
+						hY = 4.0f;
+					else if (tp.isSkeleton || tp.isAssistant)
+						hY = 5.5f;
+
+					float baseY = tp.inGhostForm ? std::max(getVfxGroundY(tp.x, tp.y, board, TILE_SIZE), tp.visualPos.y) : getVfxGroundY(tp.x, tp.y, board, TILE_SIZE);
+					return glm::vec3(fallbackWorld.x, baseY + (hY * 0.45f), fallbackWorld.z);
+				}
+				return glm::vec3(fallbackWorld.x, getVfxGroundY(tile.x, tile.y, board, TILE_SIZE) + 2.25f, fallbackWorld.z);
+			};
+
+			// Draw Ethereal Jolt flat impact (512x128: 8 top + 4 bottom = 12 frames)
+			if (!s_etherealImpacts.empty()) {
+				loadEtherealJoltVfx();
+				if (s_etherealImpactSheet.isAllocated()) {
+					int ejLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_etherealImpactSheet.getWidth() / 8.0f) / std::max(1.0f, s_etherealImpactSheet.getHeight() / 2.0f);
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & e : s_etherealImpacts) {
+						if (g_modifierFogOfWar && ejLocalTeam != 255) {
+							if (e.tile.x < 0 || e.tile.x >= BOARD_WIDTH || e.tile.y < 0 || e.tile.y >= BOARD_HEIGHT || !g_visibleTiles[e.tile.x][e.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - e.startTime) * e.fps);
+						if (f < 0 || f >= 12) continue;
+
+						int col = f % 8;
+						int row = f / 8; // 0 for 0..7 (top), 1 for 8..11 (bottom left)
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
+
+						float scaleMult = 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(e.worldPos, e.tile, -1, scaleMult);
+						float h = 6.5f * scaleMult;
+						float w = h * frameAspect;
+
+						drawCameraFacingVfxBillboard(activeCam, s_etherealImpactSheet.getTexture(), center, w, h, u0, v0, u1, v1);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			// Draw Fireball / Flame Hit flat burst (fire_burst_00..09)
+			if (!s_fireburstVfx.empty()) {
+				loadFireballVfx();
+				if (!s_fireburstFrames.empty()) {
+					int fbLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & fb : s_fireburstVfx) {
+						if (g_modifierFogOfWar && fbLocalTeam != 255) {
+							if (fb.tile.x < 0 || fb.tile.x >= BOARD_WIDTH || fb.tile.y < 0 || fb.tile.y >= BOARD_HEIGHT || !g_visibleTiles[fb.tile.x][fb.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - fb.startTime) * fb.fps);
+						if (f < 0 || f >= (int)s_fireburstFrames.size()) continue;
+
+						const ofImage & fImg = s_fireburstFrames[f];
+						if (!fImg.isAllocated()) continue;
+						float aspect = (fImg.getHeight() > 0.0f) ? (fImg.getWidth() / fImg.getHeight()) : 1.0f;
+
+						float scaleMult = 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(fb.worldPos, fb.tile, fb.targetPlayerID, scaleMult);
+						float h = 7.0f * scaleMult;
+						float w = h * aspect;
+
+						drawCameraFacingVfxBillboard(activeCam, fImg.getTexture(), center, w, h);
 					}
 
 					glDepthMask(GL_TRUE);
@@ -42788,7 +43066,14 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			glm::vec2 endPoint = glm::vec2(impactTile.x + 0.5f, impactTile.y + 0.5f);
 			glm::vec3 worldStart, worldEnd;
 			computeTracerEndpoints(clearRay.start, endPoint, worldStart, worldEnd);
-			queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 2.0f);
+			if (!headless && !isFastForwarding) {
+				if (cardPtr->type == CARD_ETHEREAL_JOLT || cardPtr->type == CARD_FIREBALL) {
+					s_nextQueuedTracerCardType = cardPtr->type;
+					queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 0.8f);
+				} else {
+					queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 2.0f);
+				}
+			}
 
 			if (impactTile != glm::ivec2((int)targetTile.x, (int)targetTile.y)) {
 				queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y), "Fell Short", ofColor::white);
@@ -42796,7 +43081,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 
 			EffectOp travelWait = {};
 			travelWait.type = EffectOpType::WAIT_VISUAL;
-			travelWait.data.damage.fixedDamage = 3; // 2.0s tracer travel
+			travelWait.data.damage.fixedDamage = (cardPtr->type == CARD_ETHEREAL_JOLT || cardPtr->type == CARD_FIREBALL) ? 0 : 3;
 			queueEffect(travelWait);
 
 			EffectOp next = {};
@@ -48574,6 +48859,11 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 
 		std::vector<int> targets = currentCardOutcome.attackTargetIndices;
 		if (targets.empty() && resolvedTargetIndex != -1) targets.push_back(resolvedTargetIndex);
+
+		if (playedCard.type == CARD_FLAME_HIT && resolvedTargetIndex != -1 && !headless && !isFastForwarding) {
+			const Player & fhTgt = players[resolvedTargetIndex];
+			triggerFireburstVfx(gridToWorld(fhTgt.x, fhTgt.y), glm::ivec2(fhTgt.x, fhTgt.y), fhTgt.playerID);
+		}
 
 		for (size_t i = 0; i < targets.size(); i++) {
 			int tIdx = targets[i];
