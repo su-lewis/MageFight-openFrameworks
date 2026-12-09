@@ -531,6 +531,10 @@ static void loadDrainPunchVfx();
 static void loadFlailVfx();
 static void loadEtherealJoltVfx();
 static void loadFireballVfx();
+static void loadFullRestoreVfx();
+static void loadHastenVfx();
+static void loadPhysicalHitVfx();
+static void loadKeyPickupVfx();
 
 static void loadSpellUiAssets() {
 	if (!s_spellRuneSheetsLoaded) {
@@ -705,6 +709,10 @@ static void loadSpellUiAssets() {
 	loadFlailVfx();
 	loadEtherealJoltVfx();
 	loadFireballVfx();
+	loadFullRestoreVfx();
+	loadHastenVfx();
+	loadPhysicalHitVfx();
+	loadKeyPickupVfx();
 }
 
 static void loadHealthSprites() {
@@ -1398,9 +1406,11 @@ static std::map<int, int> s_tracerWillTriggerHealCount; // playerID -> pending t
 static std::deque<CardType> s_pendingVisualTracerTypes;
 static std::deque<bool> s_pendingVisualTracerIsHeal;
 static std::deque<int> s_pendingVisualTracerTargetPlayerIDs;
+static std::deque<glm::ivec2> s_pendingVisualTracerImpactTiles;
 static CardType s_nextQueuedTracerCardType = CARD_NONE;
 static bool s_nextQueuedTracerIsHeal = false;
 static int s_nextQueuedTracerTargetPlayerID = -1;
+static glm::ivec2 s_nextQueuedTracerImpactTile = glm::ivec2(-1, -1);
 static bool s_spawningTracerFromQueue = false;
 
 static std::vector<TracerVfxMeta> s_activeTracerMeta;
@@ -1707,6 +1717,118 @@ static void triggerFireburstVfx(const glm::vec3 & worldPos, const glm::ivec2 & t
 	s_fireburstVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), 18.0f });
 }
 
+static ofImage s_fullRestoreSheet; // 512x288 (8 + 8 + 4 = 20 frames)
+static bool s_fullRestoreVfxLoaded = false;
+static std::map<int, float> s_fullRestoreVfx; // playerID -> startTime
+
+static void loadFullRestoreVfx() {
+	if (s_fullRestoreVfxLoaded) return;
+	s_fullRestoreVfxLoaded = true;
+	loadVfxImageSafe(s_fullRestoreSheet, "Board/VFX/Full Restore/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Full Restore VFX: " << (s_fullRestoreSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerFullRestoreVfx(int playerID) {
+	loadFullRestoreVfx();
+	s_fullRestoreVfx[playerID] = ofGetElapsedTimef();
+}
+
+static ofImage s_hastenSheet; // 576x104 (8 + 8 = 16 frames)
+static bool s_hastenVfxLoaded = false;
+static std::map<int, float> s_hastenVfx; // playerID -> startTime
+
+static void loadHastenVfx() {
+	if (s_hastenVfxLoaded) return;
+	s_hastenVfxLoaded = true;
+	loadVfxImageSafe(s_hastenSheet, "Board/VFX/Hasten/Hasten.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Hasten VFX: " << (s_hastenSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerHastenVfx(int playerID) {
+	loadHastenVfx();
+	s_hastenVfx[playerID] = ofGetElapsedTimef();
+}
+
+struct PhysicalHitVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	bool isHeavy = false;
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static std::vector<ofImage> s_heavyPhysFrames; // 7 frames [48x48]
+static std::vector<ofImage> s_lightPhysFrames; // 8 frames [64x64]
+static bool s_physHitVfxLoaded = false;
+static std::vector<PhysicalHitVfx> s_physicalHitVfx;
+
+static void loadPhysicalHitVfx() {
+	if (s_physHitVfxLoaded) return;
+	s_physHitVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 6; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Heavy Physical/frame%04d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_heavyPhysFrames.push_back(std::move(img));
+	}
+	for (int i = 0; i <= 7; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Light Physical/frame%04d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_lightPhysFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Physical Hit VFX: heavy=" << s_heavyPhysFrames.size()
+					   << " light=" << s_lightPhysFrames.size();
+}
+
+static void triggerPhysicalHitVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID, bool isHeavy) {
+	loadPhysicalHitVfx();
+	s_physicalHitVfx.push_back({ worldPos, tile, targetPlayerID, isHeavy, ofGetElapsedTimef(), 18.0f });
+}
+
+struct KeyPickupVfxInstance {
+	int classTier = 3; // 3 = Gold, 2 = Silver, 1 = Bronze
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static ofImage s_keyPickupGoldSheet; // 384x96 (8 + 6 = 14 frames)
+static ofImage s_keyPickupSilverSheet; // 384x96
+static ofImage s_keyPickupBronzeSheet; // 384x96
+static bool s_keyPickupVfxLoaded = false;
+static std::map<int, KeyPickupVfxInstance> s_keyPickupVfx; // playerID -> active animation
+
+struct DeferredKeyDraftData {
+	int tileX = -1;
+	int tileY = -1;
+	int targetIndex = -1;
+	int classTier = 0;
+	std::array<int, 3> poolIndices = { -1, -1, -1 };
+};
+
+static bool s_waitingForKeyPickupBeforeDraft = false;
+static float s_keyPickupWaitEndTime = 0.0f;
+static DeferredKeyDraftData s_deferredKeyDraft;
+static uint32_t s_keyPickupWaitUntilFrame = 0;
+
+static void loadKeyPickupVfx() {
+	if (s_keyPickupVfxLoaded) return;
+	s_keyPickupVfxLoaded = true;
+	loadVfxImageSafe(s_keyPickupGoldSheet, "Board/VFX/Key Pickup/keypickup.png", GL_NEAREST);
+	loadVfxImageSafe(s_keyPickupSilverSheet, "Board/VFX/Key Pickup/keypickupsilver.png", GL_NEAREST);
+	loadVfxImageSafe(s_keyPickupBronzeSheet, "Board/VFX/Key Pickup/keypickupbronze.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Key Pickup VFX: gold=" << (s_keyPickupGoldSheet.isAllocated() ? "YES" : "NO")
+					   << " silver=" << (s_keyPickupSilverSheet.isAllocated() ? "YES" : "NO")
+					   << " bronze=" << (s_keyPickupBronzeSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerKeyPickupVfx(int playerID, int classTier) {
+	loadKeyPickupVfx();
+	s_keyPickupVfx[playerID] = { classTier, ofGetElapsedTimef(), 18.0f };
+}
+
 static void clearAllBoardVfx() {
 	s_fireVisuals.clear();
 	s_barrierVfx.clear();
@@ -1718,13 +1840,23 @@ static void clearAllBoardVfx() {
 	s_flailVfx.clear();
 	s_etherealImpacts.clear();
 	s_fireburstVfx.clear();
+	s_fullRestoreVfx.clear();
+	s_hastenVfx.clear();
+	s_physicalHitVfx.clear();
+	s_keyPickupVfx.clear();
+	s_waitingForKeyPickupBeforeDraft = false;
+	s_keyPickupWaitEndTime = 0.0f;
+	s_deferredKeyDraft = DeferredKeyDraftData();
+	s_keyPickupWaitUntilFrame = 0;
 	s_tracerWillTriggerHealCount.clear();
 	s_pendingVisualTracerTypes.clear();
 	s_pendingVisualTracerIsHeal.clear();
 	s_pendingVisualTracerTargetPlayerIDs.clear();
+	s_pendingVisualTracerImpactTiles.clear();
 	s_nextQueuedTracerCardType = CARD_NONE;
 	s_nextQueuedTracerIsHeal = false;
 	s_nextQueuedTracerTargetPlayerID = -1;
+	s_nextQueuedTracerImpactTile = glm::ivec2(-1, -1);
 	s_spawningTracerFromQueue = false;
 	s_activeTracerMeta.clear();
 	s_burstImpacts.clear();
@@ -8655,6 +8787,10 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 	if (remaining > 0) {
 		g_lastDamagerMap[target.playerID] = attackerOwnerID;
 
+		if (type == DAMAGE_PHYSICAL && target.health > 0 && !headless && !isFastForwarding) {
+			triggerPhysicalHitVfx(gridToWorld(target.x, target.y), glm::ivec2(target.x, target.y), target.playerID, remaining >= 3);
+		}
+
 		if (targetIndex >= 0) {
 			EffectOp killOp = {};
 			killOp.type = EffectOpType::MODIFY_STAT;
@@ -8968,6 +9104,10 @@ void ofApp::applyDamageWithMitigationsQueued(Player & target, int baseDamage, Da
 
 	if (remaining > 0) {
 		g_lastDamagerMap[target.playerID] = attackerOwnerID;
+
+		if (type == DAMAGE_PHYSICAL && target.health > 0 && !headless && !isFastForwarding) {
+			triggerPhysicalHitVfx(gridToWorld(target.x, target.y), glm::ivec2(target.x, target.y), target.playerID, remaining >= 3);
+		}
 
 		if (targetIndex >= 0) {
 			EffectOp hp = {};
@@ -9292,6 +9432,10 @@ void ofApp::checkKeyPickupAndDraftAfterSummon(int x, int y, int minionOwnerID, i
 			if (targetIndex != -1) {
 				if (isMultiplayer) {
 					writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "KEY_PICKUP: Unit " + std::to_string(targetIndex) + " picked up key set " + std::to_string(keySet));
+				}
+				if (!headless && !isFastForwarding) {
+					triggerKeyPickupVfx(players[targetIndex].playerID, classToDraft);
+					s_keyPickupWaitUntilFrame = simulationFrame + (uint32_t)std::round((14.0f / 18.0f) * (float)turnTimerFramesPerSecond);
 				}
 				// Queue the draft safely so it doesn't interrupt ongoing Effect Sequences (like Earthquakes/Spawns)
 				networkPending.draftQueue.push_back((targetIndex << 16) | classToDraft);
@@ -14060,6 +14204,14 @@ void ofApp::update() {
 									 return (now - fb.startTime) >= ((float)s_fireburstFrames.size() / fb.fps);
 								 }),
 			s_fireburstVfx.end());
+
+		s_physicalHitVfx.erase(std::remove_if(s_physicalHitVfx.begin(), s_physicalHitVfx.end(),
+								   [now](const PhysicalHitVfx & ph) {
+									   const auto & frames = ph.isHeavy ? s_heavyPhysFrames : s_lightPhysFrames;
+									   if (frames.empty()) return true;
+									   return (now - ph.startTime) >= ((float)frames.size() / ph.fps);
+								   }),
+			s_physicalHitVfx.end());
 	}
 
 	// Update 3D VFX PNGs
@@ -21364,7 +21516,78 @@ void ofApp::prepareGameVisualState() {
 		}
 	}
 
-	if (isPlayerAnimating && animatingPlayerIndex >= 0 && animatingPlayerIndex < (int)players.size()) {
+	auto openInGameKeyDraftNow = [&](const DeferredKeyDraftData & draft) {
+		isInGameDraft = true;
+		inGameDraftTargetIdx = draft.targetIndex;
+		draftPlayerIndex = draft.targetIndex;
+		std::vector<int> forcedIndices;
+		for (int idx : draft.poolIndices)
+			if (idx >= 0) forcedIndices.push_back(idx);
+		generateDraftOptions(draft.classTier, forcedIndices.empty() ? nullptr : &forcedIndices);
+		draftPicksRemaining = 1;
+		selectedDraftIndices.clear();
+		if (currentState == STATE_PAUSED || (currentState == STATE_SETTINGS && stateBeforeSettings == STATE_PAUSED)) {
+			pausedFromState = STATE_DRAFTING;
+		} else {
+			currentState = STATE_DRAFTING;
+		}
+
+		int activeOwner = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
+			? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID)
+			: -1;
+		int draftOwner = (draft.targetIndex >= 0 && draft.targetIndex < (int)players.size())
+			? (players[draft.targetIndex].isMinion ? players[draft.targetIndex].ownerID : players[draft.targetIndex].playerID)
+			: -1;
+
+		if (activeOwner != -1 && draftOwner != -1 && activeOwner != draftOwner) {
+			if (!turnTimerPaused) {
+				turnTimerPaused = true;
+				turnTimerPausedRemainingFrames = std::max(0, turnDurationFrames - (int)(simulationFrame - (uint32_t)turnStartFrame));
+			}
+			opponentDecisionTimerActive = true;
+			opponentDecisionStartFrame = simulationFrame;
+			opponentDecisionDurationFrames = 45 * turnTimerFramesPerSecond;
+			opponentDecisionPlayerIndex = draft.targetIndex;
+		} else {
+			opponentDecisionTimerActive = false;
+			opponentDecisionStartFrame = 0;
+			opponentDecisionPlayerIndex = -1;
+		}
+
+		draftDisplayStartTime = ofGetElapsedTimef();
+		draftDisplayInteractiveEnabled = true;
+		draftAutoSelectedIndex = -1;
+		ofColor keyCol = ofColor::gold;
+		if (draft.classTier == 2)
+			keyCol = ofColor(192, 192, 192);
+		else if (draft.classTier == 1)
+			keyCol = ofColor(205, 127, 50);
+		queueFloatingTextVisual(gridToWorld(draft.tileX, draft.tileY), "Key Found!", keyCol);
+	};
+
+	if (s_waitingForKeyPickupBeforeDraft) {
+		if (ofGetElapsedTimef() >= s_keyPickupWaitEndTime) {
+			s_waitingForKeyPickupBeforeDraft = false;
+			if (s_deferredKeyDraft.targetIndex >= 0 && s_deferredKeyDraft.targetIndex < (int)players.size()) {
+				openInGameKeyDraftNow(s_deferredKeyDraft);
+			}
+			if (isPlayerAnimating) {
+				currentPathIndex++;
+				animationSegmentStartTime = ofGetElapsedTimef();
+				if (currentPathIndex >= static_cast<int>(animationPath.size()) - 1) {
+					isPlayerAnimating = false;
+					animatingPlayerIndex = -1;
+					if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+						playerVisualPos = gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y);
+					}
+				}
+			}
+		} else {
+			animationSegmentStartTime = ofGetElapsedTimef();
+		}
+	}
+
+	if (!s_waitingForKeyPickupBeforeDraft && isPlayerAnimating && animatingPlayerIndex >= 0 && animatingPlayerIndex < (int)players.size()) {
 		if (currentState == STATE_DRAFTING && isInGameDraft) {
 			animationSegmentStartTime = ofGetElapsedTimef();
 		} else {
@@ -21454,54 +21677,22 @@ void ofApp::prepareGameVisualState() {
 						int arrivedY = (int)std::round(arrivedGridF.y);
 						if (arrivedX >= 0 && arrivedX < BOARD_WIDTH && arrivedY >= 0 && arrivedY < BOARD_HEIGHT && animatingPlayerIndex >= 0 && animatingPlayerIndex < (int)players.size()) {
 							if (!pendingVisualKeyDraftQueue.empty() && pendingVisualKeyDraftQueue.front().tileX == arrivedX && pendingVisualKeyDraftQueue.front().tileY == arrivedY && pendingVisualKeyDraftQueue.front().targetIndex >= 0 && pendingVisualKeyDraftQueue.front().targetIndex < (int)players.size()) {
-								const PendingVisualKeyDraft draft = pendingVisualKeyDraftQueue.front();
+								const auto & qFront = pendingVisualKeyDraftQueue.front();
+								s_deferredKeyDraft.tileX = qFront.tileX;
+								s_deferredKeyDraft.tileY = qFront.tileY;
+								s_deferredKeyDraft.targetIndex = qFront.targetIndex;
+								s_deferredKeyDraft.classTier = qFront.classTier;
+								s_deferredKeyDraft.poolIndices = qFront.poolIndices;
 								pendingVisualKeyDraftQueue.erase(pendingVisualKeyDraftQueue.begin());
-								isInGameDraft = true;
-								inGameDraftTargetIdx = draft.targetIndex;
-								draftPlayerIndex = draft.targetIndex;
-								std::vector<int> forcedIndices;
-								for (int idx : draft.poolIndices)
-									if (idx >= 0) forcedIndices.push_back(idx);
-								generateDraftOptions(draft.classTier, forcedIndices.empty() ? nullptr : &forcedIndices);
-								draftPicksRemaining = 1;
-								selectedDraftIndices.clear();
-								if (currentState == STATE_PAUSED || (currentState == STATE_SETTINGS && stateBeforeSettings == STATE_PAUSED)) {
-									pausedFromState = STATE_DRAFTING;
+
+								if (!headless && !isFastForwarding) {
+									triggerKeyPickupVfx(players[animatingPlayerIndex].playerID, s_deferredKeyDraft.classTier);
+									s_waitingForKeyPickupBeforeDraft = true;
+									s_keyPickupWaitEndTime = ofGetElapsedTimef() + (14.0f / 18.0f);
+									return;
 								} else {
-									currentState = STATE_DRAFTING;
+									openInGameKeyDraftNow(s_deferredKeyDraft);
 								}
-
-								int activeOwner = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
-									? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID)
-									: -1;
-								int draftOwner = (draft.targetIndex >= 0 && draft.targetIndex < (int)players.size())
-									? (players[draft.targetIndex].isMinion ? players[draft.targetIndex].ownerID : players[draft.targetIndex].playerID)
-									: -1;
-
-								if (activeOwner != -1 && draftOwner != -1 && activeOwner != draftOwner) {
-									if (!turnTimerPaused) {
-										turnTimerPaused = true;
-										turnTimerPausedRemainingFrames = std::max(0, turnDurationFrames - (int)(simulationFrame - (uint32_t)turnStartFrame));
-									}
-									opponentDecisionTimerActive = true;
-									opponentDecisionStartFrame = simulationFrame;
-									opponentDecisionDurationFrames = 45 * turnTimerFramesPerSecond;
-									opponentDecisionPlayerIndex = draft.targetIndex;
-								} else {
-									opponentDecisionTimerActive = false;
-									opponentDecisionStartFrame = 0;
-									opponentDecisionPlayerIndex = -1;
-								}
-
-								draftDisplayStartTime = ofGetElapsedTimef();
-								draftDisplayInteractiveEnabled = true;
-								draftAutoSelectedIndex = -1;
-								ofColor keyCol = ofColor::gold;
-								if (draft.classTier == 2)
-									keyCol = ofColor(192, 192, 192);
-								else if (draft.classTier == 1)
-									keyCol = ofColor(205, 127, 50);
-								queueFloatingTextVisual(gridToWorld(arrivedX, arrivedY), "Key Found!", keyCol);
 							}
 						}
 					}
@@ -22614,7 +22805,7 @@ void ofApp::updateGameLogic() {
 			}
 			break;
 		}
-		if (!networkPending.draftQueue.empty()) {
+		if (!networkPending.draftQueue.empty() && (headless || isFastForwarding || simulationFrame >= s_keyPickupWaitUntilFrame)) {
 			int packed = networkPending.draftQueue.front();
 			networkPending.draftQueue.erase(networkPending.draftQueue.begin());
 
@@ -25027,6 +25218,116 @@ void ofApp::drawGame() {
 				}
 			}
 
+			// 4h. DRAW FULL RESTORE VFX (512x288: 8 + 8 + 4 = 20 frames - upright on caster)
+			{
+				auto frIt = s_fullRestoreVfx.find(player.playerID);
+				if (frIt != s_fullRestoreVfx.end()) {
+					loadFullRestoreVfx();
+					const float frFps = 20.0f;
+					int f = (int)((nowVfx - frIt->second) * frFps);
+					if (f >= 20) {
+						s_fullRestoreVfx.erase(frIt);
+					} else if (f >= 0 && s_fullRestoreSheet.isAllocated()) {
+						int col = f % 8;
+						int row = f / 8; // 0: 0..7, 1: 8..15, 2: 16..19
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 3.0f;
+						float v1 = (float)(row + 1) / 3.0f;
+
+						float frameAspect = (s_fullRestoreSheet.getWidth() / 8.0f) / std::max(1.0f, s_fullRestoreSheet.getHeight() / 3.0f);
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 8.5f * scaleMult;
+						float w = h * frameAspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						drawGroundedVfxBillboard(activeCam, s_fullRestoreSheet.getTexture(), glm::vec3(pos.x, unitGroundY, pos.z), w, h, u0, v0, u1, v1);
+
+						safePopStyle();
+					}
+				}
+			}
+
+			// 4i. DRAW HASTEN VFX (576x104: 8 + 8 = 16 frames - flat on caster)
+			{
+				auto hastIt = s_hastenVfx.find(player.playerID);
+				if (hastIt != s_hastenVfx.end()) {
+					loadHastenVfx();
+					const float hastFps = 18.0f;
+					int f = (int)((nowVfx - hastIt->second) * hastFps);
+					if (f >= 16) {
+						s_hastenVfx.erase(hastIt);
+					} else if (f >= 0 && s_hastenSheet.isAllocated()) {
+						int col = f % 8;
+						int row = f / 8; // 0: 0..7, 1: 8..15
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
+
+						float frameAspect = (s_hastenSheet.getWidth() / 8.0f) / std::max(1.0f, s_hastenSheet.getHeight() / 2.0f);
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 6.5f * scaleMult;
+						float w = h * frameAspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 hastenCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, s_hastenSheet.getTexture(), hastenCenter, w, h, u0, v0, u1, v1);
+
+						safePopStyle();
+					}
+				}
+			}
+
+			// 4j. DRAW KEY PICKUP VFX (384x96: 8 top + 6 bottom = 14 frames - flat on unit)
+			{
+				auto kpIt = s_keyPickupVfx.find(player.playerID);
+				if (kpIt != s_keyPickupVfx.end()) {
+					loadKeyPickupVfx();
+					const KeyPickupVfxInstance & inst = kpIt->second;
+					int f = (int)((nowVfx - inst.startTime) * inst.fps);
+					if (f >= 14) {
+						s_keyPickupVfx.erase(kpIt);
+					} else if (f >= 0) {
+						const ofImage & kpImg = (inst.classTier == 1 && s_keyPickupBronzeSheet.isAllocated())
+							? s_keyPickupBronzeSheet
+							: ((inst.classTier == 2 && s_keyPickupSilverSheet.isAllocated()) ? s_keyPickupSilverSheet : s_keyPickupGoldSheet);
+
+						if (kpImg.isAllocated()) {
+							int col = f % 8;
+							int row = f / 8; // 0: 0..7, 1: 8..13
+							float u0 = (float)col / 8.0f;
+							float u1 = (float)(col + 1) / 8.0f;
+							float v0 = (float)row / 2.0f;
+							float v1 = (float)(row + 1) / 2.0f;
+
+							float frameAspect = (kpImg.getWidth() / 8.0f) / std::max(1.0f, kpImg.getHeight() / 2.0f);
+							float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+							float h = 7.0f * scaleMult;
+							float w = h * frameAspect;
+
+							ofPushStyle();
+							ofDisableLighting();
+							safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+							ofSetColor(255, 255, 255, 255);
+
+							glm::vec3 kpCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+							drawCameraFacingVfxBillboard(activeCam, kpImg.getTexture(), kpCenter, w, h, u0, v0, u1, v1);
+
+							safePopStyle();
+						}
+					}
+				}
+			}
+
 			// 5. DRAW SLEEP (Zs)
 			if (player.sleepTurnsRemaining > 0) {
 				ofPushMatrix();
@@ -26491,6 +26792,11 @@ void ofApp::drawGame() {
 								glm::vec3 dir3D = tr.end - tr.start;
 								dir3D.y = 0.0f;
 								float dLen = glm::length(dir3D);
+								if (dLen < 0.001f && tr.impactTile.x >= 0 && tr.impactTile.y >= 0) {
+									dir3D = gridToWorld(tr.impactTile.x, tr.impactTile.y) - tr.start;
+									dir3D.y = 0.0f;
+									dLen = glm::length(dir3D);
+								}
 								float angleDeg = 0.0f;
 								if (dLen > 0.001f) {
 									dir3D /= dLen;
@@ -26584,6 +26890,11 @@ void ofApp::drawGame() {
 							glm::vec3 dir3D = tr.end - tr.start;
 							dir3D.y = 0.0f;
 							float dLen = glm::length(dir3D);
+							if (dLen < 0.001f && tr.impactTile.x >= 0 && tr.impactTile.y >= 0) {
+								dir3D = gridToWorld(tr.impactTile.x, tr.impactTile.y) - tr.start;
+								dir3D.y = 0.0f;
+								dLen = glm::length(dir3D);
+							}
 							float angleDeg = 0.0f;
 							if (dLen > 0.001f) {
 								dir3D /= dLen;
@@ -26637,6 +26948,11 @@ void ofApp::drawGame() {
 							glm::vec3 dir3D = tr.end - tr.start;
 							dir3D.y = 0.0f;
 							float dLen = glm::length(dir3D);
+							if (dLen < 0.001f && tr.impactTile.x >= 0 && tr.impactTile.y >= 0) {
+								dir3D = gridToWorld(tr.impactTile.x, tr.impactTile.y) - tr.start;
+								dir3D.y = 0.0f;
+								dLen = glm::length(dir3D);
+							}
 							float angleDeg = 0.0f;
 							if (dLen > 0.001f) {
 								dir3D /= dLen;
@@ -26997,6 +27313,44 @@ void ofApp::drawGame() {
 					glDepthMask(GL_TRUE);
 					safePopStyle();
 				}
+			}
+
+			// Draw Heavy Physical (>= 3 HP dmg) and Light Physical (<= 2 HP dmg) flat hit VFX
+			if (!s_physicalHitVfx.empty()) {
+				loadPhysicalHitVfx();
+				int phLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+
+				ofPushStyle();
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+				glDepthMask(GL_FALSE);
+				ofSetColor(255, 255, 255, 255);
+
+				for (const auto & ph : s_physicalHitVfx) {
+					const auto & frames = ph.isHeavy ? s_heavyPhysFrames : s_lightPhysFrames;
+					if (frames.empty()) continue;
+					if (g_modifierFogOfWar && phLocalTeam != 255) {
+						if (ph.tile.x < 0 || ph.tile.x >= BOARD_WIDTH || ph.tile.y < 0 || ph.tile.y >= BOARD_HEIGHT || !g_visibleTiles[ph.tile.x][ph.tile.y]) {
+							continue;
+						}
+					}
+
+					int f = (int)((now - ph.startTime) * ph.fps);
+					if (f < 0 || f >= (int)frames.size()) continue;
+
+					const ofImage & pImg = frames[f];
+					if (!pImg.isAllocated()) continue;
+					float aspect = (pImg.getHeight() > 0.0f) ? (pImg.getWidth() / pImg.getHeight()) : 1.0f;
+
+					float scaleMult = 1.0f;
+					glm::vec3 center = getImpactCenterAndScale(ph.worldPos, ph.tile, ph.targetPlayerID, scaleMult);
+					float h = (ph.isHeavy ? 6.5f : 5.5f) * scaleMult;
+					float w = h * aspect;
+
+					drawCameraFacingVfxBillboard(activeCam, pImg.getTexture(), center, w, h);
+				}
+
+				glDepthMask(GL_TRUE);
+				safePopStyle();
 			}
 
 			// Team-colored corner brackets on tiles hit by spells (fade in -> hold -> fade out)
@@ -38349,19 +38703,14 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 
 				bool isHealChoice = (interactionMenuChoice == "heal");
 				if (interactionTargetIndex != currentPlayerIndex) {
-					auto clearRay = getClearLosRay(glm::vec2((float)caster.x, (float)caster.y), glm::vec2((float)tgt.x, (float)tgt.y), CARD_BURST_OF_LIGHT);
 					glm::vec3 worldStart, worldEnd;
-					computeTracerEndpoints(clearRay.start, clearRay.end, worldStart, worldEnd);
-
-					// Aim projectile into the exact center of the target unit's tile
-					glm::vec3 targetCenter = gridToWorld(tgt.x, tgt.y) + glm::vec3(0.0f, 1.4f, 0.0f);
-					worldEnd = targetCenter;
-					worldStart.y = 1.4f;
+					computeTracerEndpoints(glm::vec2(caster.x + 0.5f, caster.y + 0.5f), glm::vec2(tgt.x + 0.5f, tgt.y + 0.5f), worldStart, worldEnd);
 
 					if (!headless && !isFastForwarding) {
 						s_nextQueuedTracerCardType = CARD_BURST_OF_LIGHT;
 						s_nextQueuedTracerIsHeal = isHealChoice;
 						s_nextQueuedTracerTargetPlayerID = tgt.playerID;
+						s_nextQueuedTracerImpactTile = glm::ivec2(tgt.x, tgt.y);
 						if (isHealChoice) {
 							s_tracerWillTriggerHealCount[tgt.playerID]++;
 						}
@@ -43062,11 +43411,11 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			glm::ivec2 impactTile = getSpellImpactTile(casterTile, targetTile, rangeTotal, cardPtr->canTargetThroughWalls, cardPtr->type);
 			currentCardOutcome.primaryTarget = impactTile;
 
-			auto clearRay = getClearLosRay(casterTile, targetTile, cardPtr->type);
 			glm::vec2 endPoint = glm::vec2(impactTile.x + 0.5f, impactTile.y + 0.5f);
 			glm::vec3 worldStart, worldEnd;
-			computeTracerEndpoints(clearRay.start, endPoint, worldStart, worldEnd);
+			computeTracerEndpoints(casterTile + 0.5f, endPoint, worldStart, worldEnd);
 			if (!headless && !isFastForwarding) {
+				s_nextQueuedTracerImpactTile = impactTile;
 				if (cardPtr->type == CARD_ETHEREAL_JOLT || cardPtr->type == CARD_FIREBALL) {
 					s_nextQueuedTracerCardType = cardPtr->type;
 					queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 0.8f);
@@ -43730,6 +44079,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			computeTracerEndpoints(casterTile + 0.5f, endPoint, worldStart, worldEnd);
 			if (!headless && !isFastForwarding) {
 				s_nextQueuedTracerCardType = CARD_CHAIN_LIGHTNING;
+				s_nextQueuedTracerImpactTile = impactTile;
 				queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 0.8f);
 			}
 
@@ -46188,6 +46538,12 @@ void ofApp::processVisualEvents() {
 		// Spawn tracer once then wait its duration
 		if (!ev.spawned) {
 			glm::ivec2 impact = transformWorldToGrid(ev.endPos);
+			if (!s_pendingVisualTracerImpactTiles.empty()) {
+				if (s_pendingVisualTracerImpactTiles.front().x >= 0 && s_pendingVisualTracerImpactTiles.front().y >= 0) {
+					impact = s_pendingVisualTracerImpactTiles.front();
+				}
+				s_pendingVisualTracerImpactTiles.pop_front();
+			}
 			s_spawningTracerFromQueue = true;
 			spawnTracer(ev.startPos, ev.endPos, impact, ev.color, ev.duration);
 			s_spawningTracerFromQueue = false;
@@ -46328,9 +46684,11 @@ void ofApp::queueVisualTracer(glm::vec3 start, glm::vec3 end, ofColor color, flo
 	s_pendingVisualTracerTypes.push_back(s_nextQueuedTracerCardType);
 	s_pendingVisualTracerIsHeal.push_back(s_nextQueuedTracerIsHeal);
 	s_pendingVisualTracerTargetPlayerIDs.push_back(s_nextQueuedTracerTargetPlayerID);
+	s_pendingVisualTracerImpactTiles.push_back(s_nextQueuedTracerImpactTile);
 	s_nextQueuedTracerCardType = CARD_NONE;
 	s_nextQueuedTracerIsHeal = false;
 	s_nextQueuedTracerTargetPlayerID = -1;
+	s_nextQueuedTracerImpactTile = glm::ivec2(-1, -1);
 	queueVisualEvent(ev);
 }
 
@@ -47472,11 +47830,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		&& playedCard.rangeDiceCount == 0 && !playedCard.isTeleport;
 
 	if (wantsTracer) {
-		glm::vec2 casterTile = { (float)currentPlayer.x, (float)currentPlayer.y };
-		glm::vec2 targetTile = { (float)targetX, (float)targetY };
-		auto clearRay = getClearLosRay(casterTile, targetTile, playedCard.type);
 		glm::vec3 worldStart, worldEnd;
-		computeTracerEndpoints(clearRay.start, clearRay.end, worldStart, worldEnd);
+		computeTracerEndpoints(glm::vec2(currentPlayer.x + 0.5f, currentPlayer.y + 0.5f), glm::vec2(targetX + 0.5f, targetY + 0.5f), worldStart, worldEnd);
+		s_nextQueuedTracerImpactTile = glm::ivec2(targetX, targetY);
 		queueVisualTracer(worldStart, worldEnd, getTracerColorForDamageType(playedCard.damageType), 2.0f);
 		beginEffectSequence();
 		EffectOp wait = {};
@@ -47485,6 +47841,14 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		queueEffect(wait);
 	} else {
 		beginEffectSequence();
+	}
+
+	if (!headless && !isFastForwarding) {
+		if (playedCard.type == CARD_FULL_RESTORE) {
+			triggerFullRestoreVfx(currentPlayer.playerID);
+		} else if (playedCard.type == CARD_HASTEN) {
+			triggerHastenVfx(currentPlayer.playerID);
+		}
 	}
 
 	auto queueStatGain = [&](int statType, int delta) {
@@ -47640,17 +48004,14 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			if (targetUnitIdx >= 0 && targetUnitIdx < (int)players.size()) {
 				Player & tgt = players[targetUnitIdx];
 				if (targetUnitIdx != currentPlayerIndex) {
-					auto clearRay = getClearLosRay(glm::vec2((float)currentPlayer.x, (float)currentPlayer.y), glm::vec2((float)tgt.x, (float)tgt.y), playedCard.type);
 					glm::vec3 worldStart, worldEnd;
-					computeTracerEndpoints(clearRay.start, clearRay.end, worldStart, worldEnd);
-					glm::vec3 targetCenter = gridToWorld(tgt.x, tgt.y) + glm::vec3(0.0f, 1.4f, 0.0f);
-					worldEnd = targetCenter;
-					worldStart.y = 1.4f;
+					computeTracerEndpoints(glm::vec2(currentPlayer.x + 0.5f, currentPlayer.y + 0.5f), glm::vec2(tgt.x + 0.5f, tgt.y + 0.5f), worldStart, worldEnd);
 
 					if (!headless && !isFastForwarding) {
 						s_nextQueuedTracerCardType = playedCard.type;
 						s_nextQueuedTracerIsHeal = true;
 						s_nextQueuedTracerTargetPlayerID = tgt.playerID;
+						s_nextQueuedTracerImpactTile = glm::ivec2(tgt.x, tgt.y);
 						s_tracerWillTriggerHealCount[tgt.playerID]++;
 						queueVisualTracer(worldStart, worldEnd, getTracerColorForDamageType(DAMAGE_HOLY), 0.8f);
 					}
@@ -48713,13 +49074,10 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		currentCardOutcome.targetPlayerIndex = resolvedTargetIndex;
 
 		if (!headless && !isFastForwarding) {
-			glm::vec2 casterTile((float)currentPlayer.x, (float)currentPlayer.y);
-			glm::vec2 targetTile((float)targetX, (float)targetY);
-			auto clearRay = getClearLosRay(casterTile, targetTile, CARD_DEATH);
 			glm::vec3 worldStart, worldEnd;
-			computeTracerEndpoints(clearRay.start, clearRay.end, worldStart, worldEnd);
-			worldEnd = gridToWorld(targetX, targetY); // Finish right over the target unit
+			computeTracerEndpoints(glm::vec2(currentPlayer.x + 0.5f, currentPlayer.y + 0.5f), glm::vec2(targetX + 0.5f, targetY + 0.5f), worldStart, worldEnd);
 			s_nextQueuedTracerCardType = CARD_DEATH;
+			s_nextQueuedTracerImpactTile = glm::ivec2(targetX, targetY);
 			queueVisualTracer(worldStart, worldEnd, getTracerColorForDamageType(playedCard.damageType), 1.25f);
 		}
 
@@ -52659,14 +53017,14 @@ static glm::vec2 getTileEdgeOrigin(glm::vec2 start, glm::vec2 end) {
 }
 
 void ofApp::computeTracerEndpoints(glm::vec2 rayStart, glm::vec2 rayEnd, glm::vec3 & outStart, glm::vec3 & outEnd) {
-	// rayStart and rayEnd are pure float grid coordinates (usually the center of the tiles).
+	// rayStart and rayEnd are tile centers; trim both to their respective facing tile edges.
 	glm::vec2 start = rayStart;
 	glm::vec2 end = rayEnd;
 	if (glm::length(end - start) > 0.001f) {
-		start = getTileEdgeOrigin(start, end);
+		start = getTileEdgeOrigin(rayStart, rayEnd);
+		end = getTileEdgeOrigin(rayEnd, rayStart);
 	}
 
-	// Convert perfectly to world space without snapping to tiles!
 	auto toWorld = [&](glm::vec2 p) {
 		return glm::vec3((p.x - BOARD_WIDTH / 2.0f) * TILE_SIZE, 0.0f, (p.y - BOARD_HEIGHT / 2.0f) * TILE_SIZE);
 	};
