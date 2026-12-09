@@ -410,6 +410,127 @@ static ofRectangle s_chatTabBtnRect;
 static ofRectangle s_debugTabBtnRect;
 static int s_chatMaxScrollLines = 0;
 
+// --- EMOTE SYSTEM & CLOSED-CHAT FADE ---
+struct EmoteDef {
+	std::string name;
+	std::string path;
+	int cols = 8;
+	int rows = 2;
+	int totalFrames = 12;
+	float fps = 12.0f;
+	ofImage img;
+};
+
+struct ActiveEmoteInstance {
+	int emoteIndex = -1;
+	float startTime = -999.0f;
+	float duration = 3.5f;
+};
+
+static std::vector<EmoteDef> s_emotes;
+static bool s_emotesLoaded = false;
+static bool s_isEmoteMenuOpen = false;
+static ofRectangle s_emoteToggleBtnRect;
+static ofRectangle s_emoteMenuRect;
+static std::vector<ofRectangle> s_emoteSlotRects;
+
+static ActiveEmoteInstance s_localActiveEmote;
+static std::map<int, ActiveEmoteInstance> s_activeEmotesByPlayerID;
+
+// Closed-chat synchronized fade state (all visible lines fade out together at once)
+static std::vector<std::string> s_lastOpenChatLines;
+static std::vector<std::string> s_closedFadeLines;
+static float s_closedFadeStartTime = -999.0f;
+static bool s_wasChatOpenForFade = false;
+static size_t s_lastChatHistoryCountForFade = 0;
+
+static void loadVfxImageSafe(ofImage & img, const std::string & relPath, GLint filterMode);
+
+static void loadEmoteAssets() {
+	if (s_emotesLoaded) return;
+	s_emotesLoaded = true;
+	s_emotes = {
+		{ "Confused", "Board/VFX/Emotes/Confused/sprite-sheet.png", 8, 2, 12, 12.0f, {} },
+		{ "Exclaim", "Board/VFX/Emotes/Exclaim/sprite-sheet.png", 8, 2, 12, 12.0f, {} },
+		{ "Gloom", "Board/VFX/Emotes/Gloom/sprite-sheet.png", 8, 3, 24, 14.0f, {} },
+		{ "Idea", "Board/VFX/Emotes/Idea/sprite-sheet.png", 8, 2, 13, 12.0f, {} },
+		{ "Music", "Board/VFX/Emotes/Music/sprite-sheet.png", 8, 3, 24, 14.0f, {} },
+		{ "Sweating", "Board/VFX/Emotes/Sweating/sprite-sheet.png", 8, 2, 12, 12.0f, {} },
+		{ "Thinking", "Board/VFX/Emotes/Thinking/sprite-sheet.png", 8, 3, 18, 12.0f, {} }
+	};
+	for (auto & e : s_emotes) {
+		loadVfxImageSafe(e.img, e.path, GL_NEAREST);
+	}
+}
+
+static void resetEmoteAndChatFadeState() {
+	s_isEmoteMenuOpen = false;
+	s_emoteToggleBtnRect.set(0, 0, 0, 0);
+	s_emoteMenuRect.set(0, 0, 0, 0);
+	s_emoteSlotRects.clear();
+	s_localActiveEmote = ActiveEmoteInstance();
+	s_activeEmotesByPlayerID.clear();
+	s_lastOpenChatLines.clear();
+	s_closedFadeLines.clear();
+	s_closedFadeStartTime = -999.0f;
+	s_wasChatOpenForFade = false;
+	s_lastChatHistoryCountForFade = 0;
+}
+
+static void drawEmoteSpriteFrame(int emoteIndex, float boxX, float boxY, float boxSize, float elapsedSec, float alphaNorm) {
+	loadEmoteAssets();
+	if (emoteIndex < 0 || emoteIndex >= (int)s_emotes.size()) return;
+	const EmoteDef & e = s_emotes[emoteIndex];
+	if (!e.img.isAllocated() || e.cols <= 0 || e.rows <= 0 || e.totalFrames <= 0) return;
+
+	float frameW = e.img.getWidth() / (float)e.cols;
+	float frameH = e.img.getHeight() / (float)e.rows;
+	int frameIdx = ((int)std::max(0.0f, elapsedSec * e.fps)) % e.totalFrames;
+	int col = frameIdx % e.cols;
+	int row = frameIdx / e.cols;
+
+	float aspect = (frameH > 0.0f) ? (frameW / frameH) : 1.0f;
+	float drawW = (aspect >= 1.0f) ? boxSize : (boxSize * aspect);
+	float drawH = (aspect >= 1.0f) ? (boxSize / aspect) : boxSize;
+	float dx = std::round(boxX + (boxSize - drawW) * 0.5f);
+	float dy = std::round(boxY + (boxSize - drawH) * 0.5f);
+
+	ofPushStyle();
+	ofSetColor(255, 255, 255, (int)std::clamp(255.0f * alphaNorm, 0.0f, 255.0f));
+	e.img.drawSubsection(dx, dy, std::round(drawW), std::round(drawH),
+		col * frameW, row * frameH, frameW, frameH);
+	ofPopStyle();
+}
+
+static void drawActiveEmoteBadge(const ActiveEmoteInstance & inst, const ofRectangle & rect, float nowSec, const ofColor & borderCol) {
+	float elapsed = nowSec - inst.startTime;
+	if (inst.emoteIndex < 0 || elapsed < 0.0f || elapsed >= inst.duration) return;
+
+	float popT = std::clamp(elapsed / 0.16f, 0.0f, 1.0f);
+	float popScale = 0.65f + 0.35f * (1.0f - std::pow(1.0f - popT, 3.0f));
+	float fadeOut = (elapsed > inst.duration - 0.55f)
+		? std::clamp((inst.duration - elapsed) / 0.55f, 0.0f, 1.0f)
+		: 1.0f;
+
+	float w = rect.width * popScale;
+	float h = rect.height * popScale;
+	float x = rect.getCenter().x - w * 0.5f;
+	float y = rect.getCenter().y - h * 0.5f;
+
+	ofPushStyle();
+	ofSetColor(18, 22, 32, (int)(225.0f * fadeOut));
+	ofDrawRectRounded(x, y, w, h, 8.0f);
+	ofNoFill();
+	ofSetLineWidth(2.0f);
+	ofSetColor(borderCol.r, borderCol.g, borderCol.b, (int)(230.0f * fadeOut));
+	ofDrawRectRounded(x, y, w, h, 8.0f);
+	ofFill();
+
+	float pad = w * 0.10f;
+	drawEmoteSpriteFrame(inst.emoteIndex, x + pad, y + pad, w - pad * 2.0f, elapsed, fadeOut);
+	ofPopStyle();
+}
+
 static ofRectangle s_p0ApOrbRect;
 static ofRectangle s_p1ApOrbRect;
 static float s_hudHandLeftLimit = -1.0f;
@@ -451,6 +572,152 @@ static void loadNewKeyTextures() {
 	loadKey(s_newKeyGoldImg, { "Board/Keys/Gold.png", "Board/Keys/gold.png", "data/Board/Keys/Gold.png", "bin/data/Board/Keys/Gold.png" });
 	loadKey(s_newKeySilverImg, { "Board/Keys/Silver.png", "Board/Keys/silver.png", "data/Board/Keys/Silver.png", "bin/data/Board/Keys/Silver.png" });
 	loadKey(s_newKeyBronzeImg, { "Board/Keys/Bronze.png", "Board/Keys/bronze.png", "data/Board/Keys/Bronze.png", "bin/data/Board/Keys/Bronze.png" });
+}
+
+static bool s_useAltCards = false;
+static ofImage s_altCardSheetImg;
+static bool s_altCardsLoaded = false;
+static ofTexture s_altCardGlowTexture;
+static float s_altCardGlowPadNormX = 0.16f;
+static float s_altCardGlowPadNormY = 0.16f;
+static ofRectangle s_customCardsLeftBtn, s_customCardsRightBtn, s_customCardsRowRect;
+static void loadAltCardSheet() {
+	if (s_altCardsLoaded) return;
+	s_altCardsLoaded = true;
+	const std::vector<std::string> paths = {
+		"UI/Cards/orignalgameart.jpg", "UI/Cards/orignalgameart.JPG",
+		"UI/Cards/originalgameart.jpg", "UI/Cards/originalgameart.JPG",
+		"UI/Cards/orignalgameart.jpeg", "UI/Cards/originalgameart.jpeg",
+		"UI/Cards/orignalgameart.png", "UI/Cards/originalgameart.png",
+		"data/UI/Cards/orignalgameart.jpg", "bin/data/UI/Cards/orignalgameart.jpg",
+		"data/UI/Cards/originalgameart.jpg", "bin/data/UI/Cards/originalgameart.jpg",
+		"UI/Cards/AltCards.png", "UI/Cards/AltCards.jpg",
+		"data/UI/Cards/AltCards.png", "bin/data/UI/Cards/AltCards.png"
+	};
+	for (const auto & p : paths) {
+		std::string fp = ofToDataPath(p, true);
+		if (ofFile(p).exists() || ofFile(fp).exists()) {
+			if (s_altCardSheetImg.load(p) || s_altCardSheetImg.load(fp)) {
+				if (s_altCardSheetImg.getWidth() >= 2000 && s_altCardSheetImg.getHeight() >= 2000) {
+					s_altCardSheetImg.setImageType(OF_IMAGE_COLOR_ALPHA);
+					s_altCardSheetImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+					s_altCardSheetImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+					ofLogNotice("Cards") << "Loaded alternate card sheet: " << p << " (" << s_altCardSheetImg.getWidth() << "x" << s_altCardSheetImg.getHeight() << ")";
+					return;
+				}
+				s_altCardSheetImg.clear();
+			}
+		}
+	}
+
+	// Fallback: search directory for either orignalgameart or any high-res image
+	ofDirectory cardsDir(ofToDataPath("UI/Cards", true));
+	if (cardsDir.exists()) {
+		cardsDir.allowExt("jpg");
+		cardsDir.allowExt("jpeg");
+		cardsDir.allowExt("png");
+		cardsDir.allowExt("JPG");
+		cardsDir.allowExt("JPEG");
+		cardsDir.allowExt("PNG");
+		cardsDir.listDir();
+		for (size_t i = 0; i < cardsDir.size(); ++i) {
+			std::string fname = ofToLower(cardsDir.getName(i));
+			if (fname == "card_back.png") continue;
+			if (fname.find("orignal") != std::string::npos || fname.find("original") != std::string::npos || fname.find("alt") != std::string::npos) {
+				ofImage probe;
+				if (probe.load(cardsDir.getPath(i)) && probe.getWidth() >= 2000 && probe.getHeight() >= 2000) {
+					s_altCardSheetImg = std::move(probe);
+					s_altCardSheetImg.setImageType(OF_IMAGE_COLOR_ALPHA);
+					s_altCardSheetImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+					s_altCardSheetImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+					ofLogNotice("Cards") << "Auto-detected alternate card sheet: " << cardsDir.getPath(i)
+										 << " (" << s_altCardSheetImg.getWidth() << "x" << s_altCardSheetImg.getHeight() << ")";
+					return;
+				}
+			}
+		}
+	}
+	ofLogWarning("Cards") << "Alternate card sheet not found (expected UI/Cards/orignalgameart.jpg)";
+}
+
+static void buildAltCardGlowTexture() {
+	if (s_altCardGlowTexture.isAllocated()) return;
+	loadAltCardSheet();
+	if (!s_altCardSheetImg.isAllocated() || s_altCardSheetImg.getWidth() <= 0 || s_altCardSheetImg.getHeight() <= 0) return;
+
+	float cellW = s_altCardSheetImg.getWidth() / 10.0f;
+	float cellH = s_altCardSheetImg.getHeight() / 7.0f;
+	int gridW = 100;
+	int gridH = std::max(80, (int)std::round(100.0f * cellH / std::max(1.0f, cellW)));
+	const int pad = 16;
+	int totalW = gridW + pad * 2;
+	int totalH = gridH + pad * 2;
+	s_altCardGlowPadNormX = (float)pad / (float)gridW;
+	s_altCardGlowPadNormY = (float)pad / (float)gridH;
+
+	std::vector<bool> isSolid(totalW * totalH, false);
+	std::vector<float> dist(totalW * totalH, 9999.0f);
+	const ofPixels & pix = s_altCardSheetImg.getPixels();
+
+	for (int gy = 0; gy < gridH; ++gy) {
+		int ty = std::clamp((int)(((float)gy / (float)gridH) * cellH), 0, (int)pix.getHeight() - 1);
+		for (int gx = 0; gx < gridW; ++gx) {
+			int tx = std::clamp((int)(((float)gx / (float)gridW) * cellW), 0, (int)pix.getWidth() - 1);
+			int idx = (gy + pad) * totalW + (gx + pad);
+			if (pix.getColor(tx, ty).a > 25) {
+				isSolid[idx] = true;
+				dist[idx] = 0.0f;
+			}
+		}
+	}
+
+	for (int y = 0; y < totalH; ++y) {
+		for (int x = 0; x < totalW; ++x) {
+			int idx = y * totalW + x;
+			if (dist[idx] > 0.0f) {
+				if (x > 0) dist[idx] = std::min(dist[idx], dist[idx - 1] + 1.0f);
+				if (y > 0) dist[idx] = std::min(dist[idx], dist[idx - totalW] + 1.0f);
+				if (x > 0 && y > 0) dist[idx] = std::min(dist[idx], dist[idx - totalW - 1] + 1.414f);
+				if (x < totalW - 1 && y > 0) dist[idx] = std::min(dist[idx], dist[idx - totalW + 1] + 1.414f);
+			}
+		}
+	}
+	for (int y = totalH - 1; y >= 0; --y) {
+		for (int x = totalW - 1; x >= 0; --x) {
+			int idx = y * totalW + x;
+			if (dist[idx] > 0.0f) {
+				if (x < totalW - 1) dist[idx] = std::min(dist[idx], dist[idx + 1] + 1.0f);
+				if (y < totalH - 1) dist[idx] = std::min(dist[idx], dist[idx + totalW] + 1.0f);
+				if (x < totalW - 1 && y < totalH - 1) dist[idx] = std::min(dist[idx], dist[idx + totalW + 1] + 1.414f);
+				if (x > 0 && y < totalH - 1) dist[idx] = std::min(dist[idx], dist[idx + totalW - 1] + 1.414f);
+			}
+		}
+	}
+
+	const float glowRadiusGrid = 10.0f;
+	ofPixels glowPix;
+	glowPix.allocate(totalW, totalH, OF_PIXELS_RGBA);
+	for (int y = 0; y < totalH; ++y) {
+		for (int x = 0; x < totalW; ++x) {
+			int idx = y * totalW + x;
+			if (isSolid[idx]) {
+				glowPix.setColor(x, y, ofColor(255, 255, 255, 255));
+			} else {
+				float d = dist[idx];
+				if (d <= glowRadiusGrid) {
+					float t = d / glowRadiusGrid;
+					float alpha = std::pow(1.0f - t, 1.35f) * 255.0f;
+					glowPix.setColor(x, y, ofColor(255, 255, 255, (unsigned char)std::clamp(alpha, 0.0f, 255.0f)));
+				} else {
+					glowPix.setColor(x, y, ofColor(255, 255, 255, 0));
+				}
+			}
+		}
+	}
+
+	s_altCardGlowTexture.allocate(glowPix);
+	s_altCardGlowTexture.setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
+	s_altCardGlowTexture.setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 }
 
 static void loadCursorPreviewImages() {
@@ -4913,6 +5180,37 @@ static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, co
 	float safeW = std::max(1.0f, w);
 	float safeH = std::max(1.0f, h);
 
+	if (s_useAltCards) {
+		loadAltCardSheet();
+		if (s_altCardSheetImg.isAllocated()) {
+			if (g_renderGeometryMask) {
+				int col = (int)std::round(card.textureRect.x / std::max(1.0f, card.textureRect.width));
+				int row = (int)std::round(card.textureRect.y / std::max(1.0f, card.textureRect.height));
+				float altCellW = s_altCardSheetImg.getWidth() / 10.0f;
+				float altCellH = s_altCardSheetImg.getHeight() / 7.0f;
+				float altSrcX = (float)col * altCellW;
+				float altSrcY = (float)row * altCellH;
+
+				bool useBurn = g_isBurningCard && s_burnShader.isLoaded();
+				if (useBurn) {
+					s_burnShader.begin();
+					s_burnShader.setUniform1f("uProgress", g_burnProgress);
+					s_burnShader.setUniform4f("uDrawRect", drawX, drawY, safeW, safeH);
+					s_burnShader.setUniformTexture("tex0", s_altCardSheetImg.getTexture(), 0);
+				}
+
+				drawCardSpriteSubsectionSafe(s_altCardSheetImg, drawX, drawY, safeW, safeH,
+					altSrcX, altSrcY, altCellW, altCellH);
+
+				if (useBurn) {
+					s_burnShader.end();
+				}
+			}
+			safePopStyle();
+			return;
+		}
+	}
+
 	// PASS 1: Base Card Art & Frame Geometry
 	if (g_renderGeometryMask) {
 		bool useFoil = !g_isBurningCard && (card.cardClass >= 1 || s_targetingMaskTex.isAllocated()) && s_foilShader.isLoaded();
@@ -6508,6 +6806,23 @@ static void buildCardGlowTexture() {
 
 static void drawCardPixelGlow(float drawX, float drawY, float w, float h, ofColor color, float maxDist = 15.0f) {
 	if (w <= 0.0f || h <= 0.0f || g_isSecondPass) return;
+
+	if (s_useAltCards) {
+		if (!s_altCardGlowTexture.isAllocated()) {
+			buildAltCardGlowTexture();
+		}
+		if (s_altCardGlowTexture.isAllocated()) {
+			float extraX = s_altCardGlowPadNormX * w;
+			float extraY = s_altCardGlowPadNormY * h;
+			ofPushStyle();
+			safeEnableAlphaBlending();
+			ofSetColor(color.r, color.g, color.b, color.a);
+			s_altCardGlowTexture.draw(drawX - extraX, drawY - extraY, w + 2.0f * extraX, h + 2.0f * extraY);
+			safePopStyle();
+			return;
+		}
+	}
+
 	if (!s_cardGlowTexture.isAllocated()) {
 		buildCardGlowTexture();
 	}
@@ -12165,6 +12480,7 @@ void ofApp::setup() {
 		loadMinionBackgroundImg();
 		loadHealthSprites();
 		loadSpellUiAssets();
+		loadEmoteAssets();
 		cardBackImage.load("UI/Cards/card_back.png");
 		// Pixel-art UI assets: use nearest filtering to keep them crisp when scaled
 		if (cardBackImage.isAllocated()) {
@@ -15148,6 +15464,8 @@ void ofApp::draw() {
 					isChatOpen = true;
 					isChatMinimized = false;
 					s_chatToggleIconRect.set(0, 0, 0, 0);
+					s_emoteToggleBtnRect.set(0, 0, 0, 0);
+					s_isEmoteMenuOpen = false;
 				} else {
 					float smallGap = 12.0f * scale;
 					float expectedMinionRight = p0_minionLeft + minionPanelW;
@@ -15168,6 +15486,7 @@ void ofApp::draw() {
 
 					chatMaxWidth = std::clamp(rightLimit - chatX, 160.0f * scale, 520.0f * scale);
 					s_chatToggleIconRect.set(chatX, margin, tabHeight, tabHeight);
+					s_emoteToggleBtnRect.set(s_chatToggleIconRect.getRight() + 4.0f * scale, margin, tabHeight, tabHeight);
 				}
 
 				if (currentChatTab == ChatTab::LOG || (currentChatTab == ChatTab::DEBUG && (isMultiplayer || g_inLobby))) {
@@ -15249,26 +15568,39 @@ void ofApp::draw() {
 					safePopStyle();
 				}
 
-				bool hasLingering = false;
-				std::vector<std::vector<std::string>> visibleWrappedBlocks;
-				std::vector<float> visibleAlphas;
-				if (!isChatOpen && !g_inLobby) {
-					float closedWrapW = std::max(40.0f, chatMaxWidth - 20.0f);
-					for (int i = (int)chatHistory.size() - 1; i >= 0; --i) {
-						const ChatMessage & msg = chatHistory[i];
-						if (currentTime - msg.timestamp < 10.0f) {
-							string fullMsg = msg.playerName + ": " + msg.message;
-							auto lines = wrapText(fullMsg, closedWrapW);
-							visibleWrappedBlocks.push_back(lines);
-							float age = currentTime - msg.timestamp;
-							float alpha = (age > 8.0f) ? (1.0f - ((age - 8.0f) / 2.0f)) : 1.0f;
-							visibleAlphas.push_back(alpha);
-							hasLingering = true;
-						}
-					}
-					if (hasLingering) {
-						std::reverse(visibleWrappedBlocks.begin(), visibleWrappedBlocks.end());
-						std::reverse(visibleAlphas.begin(), visibleAlphas.end());
+				// Draw Emote button directly to the right of the Chat button
+				if (!g_inLobby && s_emoteToggleBtnRect.width > 0.0f) {
+					if (!(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						bool emHov = s_emoteToggleBtnRect.inside(ofGetMouseX(), ofGetMouseY());
+						ofSetColor((emHov || s_isEmoteMenuOpen) ? ofColor(60, 68, 86, 240) : ofColor(28, 32, 42, 225));
+						ofDrawRectRounded(s_emoteToggleBtnRect, 4.0f * scale);
+						ofNoFill();
+						ofSetLineWidth(1.5f * scale);
+						ofSetColor((emHov || s_isEmoteMenuOpen) ? ofColor(255, 220, 110, 245) : ofColor(135, 145, 165, 210));
+						ofDrawRectRounded(s_emoteToggleBtnRect, 4.0f * scale);
+						ofFill();
+
+						float cx = s_emoteToggleBtnRect.getCenter().x;
+						float cy = s_emoteToggleBtnRect.getCenter().y;
+						float r = s_emoteToggleBtnRect.width * 0.28f;
+						ofNoFill();
+						ofSetLineWidth(1.8f * scale);
+						ofSetColor(240, 244, 255, 245);
+						ofDrawCircle(cx, cy, r);
+						ofFill();
+						ofDrawCircle(cx - r * 0.35f, cy - r * 0.20f, std::max(1.2f, 1.6f * scale));
+						ofDrawCircle(cx + r * 0.35f, cy - r * 0.20f, std::max(1.2f, 1.6f * scale));
+						ofNoFill();
+						ofPath smile;
+						smile.arc(cx, cy + r * 0.05f, r * 0.55f, r * 0.45f, 15.0f, 165.0f);
+						smile.setStrokeColor(ofColor(240, 244, 255, 245));
+						smile.setStrokeWidth(1.8f * scale);
+						smile.setFilled(false);
+						smile.draw();
+						safePopStyle();
+						TEXT_PASS_END()
 					}
 				}
 
@@ -15278,7 +15610,7 @@ void ofApp::draw() {
 					ofPushStyle();
 					ofSetColor(0, 0, 0, 225);
 					ofDrawRectangle(chatX, chatY - chatBoxHeight, chatMaxWidth, chatBoxHeight);
-					float tabBarX = g_inLobby ? chatX : (s_chatToggleIconRect.getRight() + 4.0f * scale);
+					float tabBarX = g_inLobby ? chatX : (s_emoteToggleBtnRect.getRight() + 4.0f * scale);
 					float tabBarW = std::max(0.0f, (chatX + chatMaxWidth) - tabBarX);
 					ofSetColor(0, 0, 0, 225);
 					ofDrawRectangle(tabBarX, chatY - chatBoxHeight - tabHeight, tabBarW, tabHeight);
@@ -15383,6 +15715,16 @@ void ofApp::draw() {
 						int endLine = totalLines - (int)chatScrollOffset;
 						int startLine = std::max(0, endLine - maxVisLines);
 
+						if (!g_isSecondPass && !g_inLobby) {
+							s_lastOpenChatLines.clear();
+							for (int li = startLine; li < endLine; ++li) {
+								s_lastOpenChatLines.push_back(allMsgLines[li]);
+							}
+							s_closedFadeLines.clear();
+							s_wasChatOpenForFade = true;
+							s_lastChatHistoryCountForFade = chatHistory.size();
+						}
+
 						float messageY = contentTop + messageHeight * 0.85f;
 						for (int li = startLine; li < endLine; ++li) {
 							if (messageY > contentBottom) break;
@@ -15417,6 +15759,10 @@ void ofApp::draw() {
 						SafeDrawText(uiFont, charCount, badgeX + 8.0f * scale, badgeY + countBox.height + 4.0f * scale);
 
 					} else if (currentChatTab == ChatTab::DEBUG) {
+						if (!g_isSecondPass && !g_inLobby) {
+							s_wasChatOpenForFade = true;
+							s_lastChatHistoryCountForFade = chatHistory.size();
+						}
 						float availableW = chatMaxWidth - 2 * contentPadding;
 						float curY = contentTop + contentPadding;
 
@@ -15525,34 +15871,161 @@ void ofApp::draw() {
 					if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
 					safePopStyle();
 
-				} else if (hasLingering) {
+				} else if (!g_inLobby) {
 					chatWindowRect.set(0, 0, 0, 0);
 
-					bool oldRenderText = g_renderText;
-					g_renderText = true;
+					const float closedFadeHoldSec = 0.75f;
+					const float closedFadeDurSec = 3.25f;
+					const float closedFadeTotalSec = closedFadeHoldSec + closedFadeDurSec;
+					float closedWrapW = std::max(40.0f, chatMaxWidth - 20.0f);
 
-					float closedContentTop = (s_chatToggleIconRect.width > 0.0f ? s_chatToggleIconRect.getBottom() : margin) + contentPadding;
-					float closedContentBottom = ofGetHeight();
-					float messageY = closedContentTop + messageHeight * 0.8f;
+					if (!g_isSecondPass) {
+						bool justClosed = s_wasChatOpenForFade;
+						bool newMsgsArrived = (chatHistory.size() > s_lastChatHistoryCountForFade);
+						if (chatHistory.size() < s_lastChatHistoryCountForFade) {
+							s_lastChatHistoryCountForFade = chatHistory.size();
+						}
 
-					int blockIdx = 0;
-					for (const auto & blk : visibleWrappedBlocks) {
-						float alpha = visibleAlphas[blockIdx++];
-						int alpha255 = (int)(alpha * 255);
-						int shadow200 = (int)(alpha * 200);
+						if (justClosed) {
+							s_wasChatOpenForFade = false;
+							if (newMsgsArrived) {
+								for (size_t mi = s_lastChatHistoryCountForFade; mi < chatHistory.size(); ++mi) {
+									auto wLines = wrapText(chatHistory[mi].playerName + ": " + chatHistory[mi].message, closedWrapW);
+									s_lastOpenChatLines.insert(s_lastOpenChatLines.end(), wLines.begin(), wLines.end());
+								}
+							}
+							s_closedFadeLines = s_lastOpenChatLines;
+							if (!s_closedFadeLines.empty()) {
+								s_closedFadeStartTime = currentTime;
+							}
+							s_lastChatHistoryCountForFade = chatHistory.size();
+						} else if (newMsgsArrived) {
+							float prevAge = currentTime - s_closedFadeStartTime;
+							if (prevAge >= closedFadeTotalSec) {
+								s_closedFadeLines.clear();
+							}
+							for (size_t mi = s_lastChatHistoryCountForFade; mi < chatHistory.size(); ++mi) {
+								auto wLines = wrapText(chatHistory[mi].playerName + ": " + chatHistory[mi].message, closedWrapW);
+								s_closedFadeLines.insert(s_closedFadeLines.end(), wLines.begin(), wLines.end());
+							}
+							s_closedFadeStartTime = currentTime;
+							s_lastChatHistoryCountForFade = chatHistory.size();
+						}
 
-						for (const auto & line : blk) {
+						const int maxClosedLines = 14;
+						if ((int)s_closedFadeLines.size() > maxClosedLines) {
+							s_closedFadeLines.erase(s_closedFadeLines.begin(), s_closedFadeLines.end() - maxClosedLines);
+						}
+					}
+
+					float fadeAge = currentTime - s_closedFadeStartTime;
+					if (!s_closedFadeLines.empty() && fadeAge >= 0.0f && fadeAge < closedFadeTotalSec) {
+						float alpha = (fadeAge <= closedFadeHoldSec)
+							? 1.0f
+							: (1.0f - ((fadeAge - closedFadeHoldSec) / closedFadeDurSec));
+						alpha = std::clamp(alpha, 0.0f, 1.0f);
+
+						int alpha255 = (int)(alpha * 255.0f);
+						int shadow200 = (int)(alpha * 200.0f);
+
+						float closedContentTop = (s_chatToggleIconRect.width > 0.0f ? s_chatToggleIconRect.getBottom() : margin) + contentPadding;
+						if ((currentTime - s_localActiveEmote.startTime) < s_localActiveEmote.duration && s_localActiveEmote.emoteIndex >= 0) {
+							closedContentTop += (96.0f * scale) + (8.0f * scale);
+						}
+						float closedContentBottom = ofGetHeight();
+						float messageY = closedContentTop + messageHeight * 0.8f;
+
+						bool oldRenderText = g_renderText;
+						g_renderText = true;
+						for (const auto & line : s_closedFadeLines) {
 							if (messageY > closedContentBottom) break;
 							drawPixelTextBaseline(uiFont, line, chatX + 11, messageY + 1, 1.0f, ofColor(0, 0, 0, shadow200));
 							drawPixelTextBaseline(uiFont, line, chatX + 10, messageY, 1.0f, ofColor(255, 255, 255, alpha255));
 							messageY += messageHeight;
 						}
+						g_renderText = oldRenderText;
+					} else if (!g_isSecondPass && fadeAge >= closedFadeTotalSec) {
+						s_closedFadeLines.clear();
 					}
-
-					g_renderText = oldRenderText;
 				} else {
 					chatWindowRect.set(0, 0, 0, 0);
 				} // closes else
+
+				// Active local emote in the chat area (not added to chatHistory, visible even when chat is closed)
+				if (!g_inLobby && s_localActiveEmote.emoteIndex >= 0 && (currentTime - s_localActiveEmote.startTime) < s_localActiveEmote.duration) {
+					if (!(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						float emoteBoxSz = 96.0f * scale;
+						float ex = isChatOpen ? (chatX + chatMaxWidth - emoteBoxSz - 12.0f * scale) : chatX;
+						float ey = isChatOpen
+							? (chatY - chatBoxHeight + contentPadding + 4.0f * scale)
+							: ((s_chatToggleIconRect.width > 0.0f ? s_chatToggleIconRect.getBottom() : margin) + contentPadding);
+						drawActiveEmoteBadge(s_localActiveEmote, ofRectangle(ex, ey, emoteBoxSz, emoteBoxSz), currentTime, getPlayerThemeColor(myLocalPlayerID));
+						TEXT_PASS_END()
+					}
+				}
+
+				// Emote Picker Popup Menu (plays all 7 emotes)
+				if (!g_inLobby && s_isEmoteMenuOpen && s_emoteToggleBtnRect.width > 0.0f) {
+					loadEmoteAssets();
+					const int cols = 4;
+					const int rows = 2;
+					float slotSz = 84.0f * scale;
+					float gap = 8.0f * scale;
+					float pad = 10.0f * scale;
+					float menuW = cols * slotSz + (cols - 1) * gap + pad * 2.0f;
+					float menuH = rows * slotSz + (rows - 1) * gap + pad * 2.0f;
+					float menuX = chatX;
+					float menuY = s_emoteToggleBtnRect.getBottom() + 6.0f * scale;
+
+					s_emoteMenuRect.set(menuX, menuY, menuW, menuH);
+					s_emoteSlotRects.resize(s_emotes.size());
+					for (size_t ei = 0; ei < s_emotes.size(); ++ei) {
+						int c = (int)ei % cols;
+						int r = (int)ei / cols;
+						s_emoteSlotRects[ei].set(menuX + pad + c * (slotSz + gap), menuY + pad + r * (slotSz + gap), slotSz, slotSz);
+					}
+
+					if (!(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofSetColor(20, 24, 34, 236);
+						ofDrawRectRounded(s_emoteMenuRect, 8.0f * scale);
+						ofNoFill();
+						ofSetLineWidth(1.8f * scale);
+						ofSetColor(95, 110, 140, 220);
+						ofDrawRectRounded(s_emoteMenuRect, 8.0f * scale);
+						ofFill();
+
+						int mx = ofGetMouseX();
+						int my = ofGetMouseY();
+						for (size_t ei = 0; ei < s_emotes.size(); ++ei) {
+							const ofRectangle & sr = s_emoteSlotRects[ei];
+							bool hov = sr.inside(mx, my);
+							ofSetColor(hov ? ofColor(55, 65, 90, 235) : ofColor(32, 37, 50, 210));
+							ofDrawRectRounded(sr, 6.0f * scale);
+							ofNoFill();
+							ofSetLineWidth(hov ? 2.0f * scale : 1.0f * scale);
+							ofSetColor(hov ? ofColor(255, 220, 110, 245) : ofColor(75, 85, 105, 180));
+							ofDrawRectRounded(sr, 6.0f * scale);
+							ofFill();
+
+							float innerPad = 5.0f * scale;
+							drawEmoteSpriteFrame((int)ei, sr.x + innerPad, sr.y + innerPad, sr.width - innerPad * 2.0f, currentTime, 1.0f);
+
+							if (hov) {
+								isShowingTooltip = true;
+								tooltipPos = glm::vec2(mx, my);
+								tooltipText = s_emotes[ei].name;
+							}
+						}
+						safePopStyle();
+						TEXT_PASS_END()
+					}
+				} else {
+					s_emoteMenuRect.set(0, 0, 0, 0);
+					s_emoteSlotRects.clear();
+				}
 			} // closes // --- Chat System ---
 
 			// --- Debug Card Spawner UI (KRunner-style) ---
@@ -15797,10 +16270,27 @@ void ofApp::draw() {
 					ofDrawRectRounded(iconRect.x - 3, iconRect.y - 3, iconSize + 6, iconSize + 6, 6);
 
 					ofSetColor(255);
-					float sx = g_actionHistory[i].card.textureRect.x + g_actionHistory[i].card.textureRect.width * 0.15f;
-					float sy = g_actionHistory[i].card.textureRect.y + g_actionHistory[i].card.textureRect.height * 0.15f;
-					float sw = g_actionHistory[i].card.textureRect.width * 0.7f;
-					float sh = g_actionHistory[i].card.textureRect.width * 0.7f;
+					bool useAltHist = false;
+					if (s_useAltCards) {
+						loadAltCardSheet();
+						useAltHist = s_altCardSheetImg.isAllocated();
+					}
+					float sx = 0.0f, sy = 0.0f, sw = 0.0f, sh = 0.0f;
+					if (useAltHist) {
+						int col = (int)std::round(g_actionHistory[i].card.textureRect.x / std::max(1.0f, g_actionHistory[i].card.textureRect.width));
+						int row = (int)std::round(g_actionHistory[i].card.textureRect.y / std::max(1.0f, g_actionHistory[i].card.textureRect.height));
+						float cellW = s_altCardSheetImg.getWidth() / 10.0f;
+						float cellH = s_altCardSheetImg.getHeight() / 7.0f;
+						sx = (float)col * cellW + cellW * 0.15f;
+						sy = (float)row * cellH + cellH * 0.15f;
+						sw = cellW * 0.7f;
+						sh = cellW * 0.7f;
+					} else {
+						sx = g_actionHistory[i].card.textureRect.x + g_actionHistory[i].card.textureRect.width * 0.15f;
+						sy = g_actionHistory[i].card.textureRect.y + g_actionHistory[i].card.textureRect.height * 0.15f;
+						sw = g_actionHistory[i].card.textureRect.width * 0.7f;
+						sh = g_actionHistory[i].card.textureRect.width * 0.7f;
+					}
 
 					if (g_actionHistory[i].cardName == "?") {
 						// FOG OF WAR: Draw Mystery '?' Icon
@@ -15821,7 +16311,7 @@ void ofApp::draw() {
 						ofDrawLine(iconRect.getRight() - 10 * scale, iconRect.y + 10 * scale, iconRect.getRight() - 10 * scale, iconRect.y + 18 * scale);
 						ofFill();
 					} else {
-						if (g_renderGeometryMask) drawCardSpriteSubsectionSafe(cardSpriteSheet, iconRect.x, iconRect.y, iconSize, iconSize, sx, sy, sw, sh);
+						if (g_renderGeometryMask) drawCardSpriteSubsectionSafe(useAltHist ? s_altCardSheetImg : cardSpriteSheet, iconRect.x, iconRect.y, iconSize, iconSize, sx, sy, sw, sh);
 					}
 
 					if (s_hoveredHistoryIndex == (int)i) {
@@ -18342,27 +18832,14 @@ void ofApp::drawCustomisationState() {
 	float lY = pa.leftPage.y + 24.0f;
 
 	drawBookSectionUnderline(uiFont, "CUSTOMISATION", leftX, lY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
-	lY -= 10.0f;
+	lY += 2.0f;
 
 	int curLvl = getEffectiveLocalLevel(steamManager);
-	int curXP = getEffectiveLocalXP(steamManager);
-	int nextReq = getEffectiveXPRequiredForLevel(steamManager, curLvl);
-	float xpPct = (nextReq > 0) ? std::clamp((float)curXP / (float)nextReq, 0.0f, 1.0f) : 1.0f;
-
-	std::string xpText = "Level " + std::to_string(curLvl) + "  (" + std::to_string(curXP) + "/" + std::to_string(nextReq) + " XP)";
-	drawPixelTextBaseline(uiFont, xpText, leftX + 4.0f, lY + 14.0f, kBookBodyScale, ink);
-	lY += 20.0f;
-
-	ofSetColor(40, 30, 25, 45);
-	ofDrawRectRounded(leftX + 4.0f, lY, leftW - 8.0f, 8.0f, 3.0f);
-	ofSetColor(50, 130, 210, 210);
-	if ((leftW - 8.0f) * xpPct > 1.0f) ofDrawRectRounded(leftX + 4.0f, lY, (leftW - 8.0f) * xpPct, 8.0f, 3.0f);
-	lY += 32.0f;
 
 	drawBookSectionUnderline(uiFont, "PLAYER MODEL", leftX, lY, kBookSubheaderScale, kBookBodyScale, 135.0f, ink);
 	lY -= 12.0f;
 
-	float selectorH = 34.0f;
+	float selectorH = 30.0f;
 	s_customWizLeftBtn.set(leftX + 4.0f, lY, 28.0f, selectorH);
 	s_customWizRightBtn.set(leftX + leftW - 32.0f, lY, 28.0f, selectorH);
 
@@ -18371,7 +18848,7 @@ void ofApp::drawCustomisationState() {
 	drawPixelTextCentered(uiFont, "<", s_customWizLeftBtn.getCenter().x, s_customWizLeftBtn.getCenter().y, 1.1f, ink);
 	drawPixelTextCentered(uiFont, ">", s_customWizRightBtn.getCenter().x, s_customWizRightBtn.getCenter().y, 1.1f, ink);
 	drawPixelTextCentered(uiFont, viewedSkin.name, leftX + leftW * 0.5f, lY + selectorH * 0.5f, kBookBodyScale, ink);
-	lY += selectorH + 16.0f;
+	lY += selectorH + 14.0f;
 
 	bool unlocked = isPlayerSkinUnlocked(viewedSkin, curLvl);
 	bool equipped = (s_equippedPlayerSkin == viewedSkin.name);
@@ -18383,23 +18860,24 @@ void ofApp::drawCustomisationState() {
 		}
 		std::string reqAll = "- Beat All 15 Challenge Stages (" + std::to_string(chalDone) + "/15)";
 		drawPixelTextBaseline(uiFont, reqAll, leftX + 6.0f, lY, 0.90f, unlocked ? ofColor(25, 120, 35) : ofColor(130, 45, 25));
-		lY += 32.0f;
+		lY += 22.0f;
 	} else if (viewedSkin.requiredChallengeStage > 0) {
 		bool lvlOk = (curLvl >= viewedSkin.requiredPlayerLevel);
 		bool chalOk = (s_campaignCompletedChallenge.count(viewedSkin.requiredChallengeStage) > 0);
 		std::string req1 = "- Player Level " + std::to_string(viewedSkin.requiredPlayerLevel) + (lvlOk ? " [OK]" : " [LOCKED]");
 		std::string req2 = "- Stage " + std::to_string(viewedSkin.requiredChallengeStage) + " Challenge" + (chalOk ? " [OK]" : " [LOCKED]");
 		drawPixelTextBaseline(uiFont, req1, leftX + 6.0f, lY, 0.90f, lvlOk ? ofColor(25, 120, 35) : ofColor(130, 45, 25));
-		lY += 22.0f;
+		lY += 18.0f;
 		drawPixelTextBaseline(uiFont, req2, leftX + 6.0f, lY, 0.90f, chalOk ? ofColor(25, 120, 35) : ofColor(130, 45, 25));
-		lY += 28.0f;
+		lY += 20.0f;
 	} else {
 		std::string desc = (viewedSkin.name == "Nutcracker") ? "Festive Special (Always Unlocked)" : "Default Player Model (Always Unlocked)";
 		drawPixelTextBaseline(uiFont, desc, leftX + 6.0f, lY, 0.90f, ofColor(25, 120, 35));
-		lY += 32.0f;
+		lY += 22.0f;
 	}
 
-	s_customEquipBtn.set(leftX + 4.0f, lY, leftW - 8.0f, 38.0f);
+	float equipBtnH = 34.0f;
+	s_customEquipBtn.set(leftX + 4.0f, lY, leftW - 8.0f, equipBtnH);
 	bool hovEq = unlocked && !equipped && s_customEquipBtn.inside(mx, my);
 	ofSetColor(!unlocked ? ofColor(90, 85, 80, 22) : (equipped ? ofColor(30, 120, 40, 45) : (hovEq ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 22))));
 	ofDrawRectRounded(s_customEquipBtn, 5.0f);
@@ -18411,7 +18889,7 @@ void ofApp::drawCustomisationState() {
 	std::string eqLabel = equipped ? "Equipped" : (unlocked ? "Equip Model" : "Locked");
 	drawPixelTextCentered(uiFont, eqLabel, s_customEquipBtn.getCenter().x, s_customEquipBtn.getCenter().y, 1.05f, unlocked ? ink : ofColor(130, 125, 120));
 
-	lY += 44.0f;
+	lY += equipBtnH + 28.0f;
 	drawBookSectionUnderline(uiFont, "CURSOR", leftX, lY, kBookSubheaderScale, kBookBodyScale, 90.0f, ink);
 	lY -= 12.0f;
 
@@ -18425,7 +18903,7 @@ void ofApp::drawCustomisationState() {
 	drawPixelTextCentered(uiFont, "<", s_customCursorLeftBtn.getCenter().x, s_customCursorLeftBtn.getCenter().y, 1.1f, ink);
 	drawPixelTextCentered(uiFont, ">", s_customCursorRightBtn.getCenter().x, s_customCursorRightBtn.getCenter().y, 1.1f, ink);
 	drawPixelTextCentered(uiFont, s_useDarkCursor ? "Dark" : "Light", leftX + leftW * 0.5f, lY + selectorH * 0.5f, kBookBodyScale, ink);
-	lY += selectorH + 8.0f;
+	lY += selectorH + 6.0f;
 
 	loadCursorPreviewImages();
 	if (lY + 24.0f <= pa.leftPage.getBottom()) {
@@ -18446,8 +18924,8 @@ void ofApp::drawCustomisationState() {
 		lY += iconSz + 26.0f;
 	}
 
-	// KEYS SELECTOR (New 9x27 vs Classic)
-	if (lY + 80.0f <= pa.leftPage.getBottom()) {
+	// KEYS SELECTOR (Modern 9x27 vs Classic)
+	if (lY + 70.0f <= pa.leftPage.getBottom()) {
 		drawBookSectionUnderline(uiFont, "KEYS", leftX, lY, kBookSubheaderScale, kBookBodyScale, 75.0f, ink);
 		lY -= 12.0f;
 
@@ -18460,8 +18938,8 @@ void ofApp::drawCustomisationState() {
 		ofDrawRectRounded(s_customKeysRowRect, 4.0f);
 		drawPixelTextCentered(uiFont, "<", s_customKeysLeftBtn.getCenter().x, s_customKeysLeftBtn.getCenter().y, 1.1f, ink);
 		drawPixelTextCentered(uiFont, ">", s_customKeysRightBtn.getCenter().x, s_customKeysRightBtn.getCenter().y, 1.1f, ink);
-		drawPixelTextCentered(uiFont, s_useClassicKeys ? "Classic" : "New", leftX + leftW * 0.5f, lY + selectorH * 0.5f, kBookBodyScale, ink);
-		lY += selectorH + 8.0f;
+		drawPixelTextCentered(uiFont, s_useClassicKeys ? "Classic" : "Modern", leftX + leftW * 0.5f, lY + selectorH * 0.5f, kBookBodyScale, ink);
+		lY += selectorH + 6.0f;
 
 		loadNewKeyTextures();
 		float previewH = 27.0f;
@@ -18490,6 +18968,40 @@ void ofApp::drawCustomisationState() {
 					kTex[i]->draw(std::round(kx), std::round(lY), std::round(widths[i]), previewH);
 					kx += widths[i] + previewGap;
 				}
+			}
+			lY += previewH + 26.0f;
+		}
+	}
+
+	// CARDS SELECTOR + PREVIEW (Bottom Left under Keys)
+	if (lY + 56.0f <= pa.leftPage.getBottom()) {
+		drawBookSectionUnderline(uiFont, "CARDS", leftX, lY, kBookSubheaderScale, kBookBodyScale, 90.0f, ink);
+		lY -= 12.0f;
+
+		s_customCardsRowRect.set(leftX + 4.0f, lY, leftW - 8.0f, selectorH);
+		s_customCardsLeftBtn.set(leftX + 4.0f, lY, 28.0f, selectorH);
+		s_customCardsRightBtn.set(leftX + leftW - 32.0f, lY, 28.0f, selectorH);
+
+		bool hovCards = s_customCardsRowRect.inside(mx, my);
+		ofSetColor(hovCards ? ofColor(40, 30, 25, 36) : ofColor(40, 30, 25, 20));
+		ofDrawRectRounded(s_customCardsRowRect, 4.0f);
+		drawPixelTextCentered(uiFont, "<", s_customCardsLeftBtn.getCenter().x, s_customCardsLeftBtn.getCenter().y, 1.1f, ink);
+		drawPixelTextCentered(uiFont, ">", s_customCardsRightBtn.getCenter().x, s_customCardsRightBtn.getCenter().y, 1.1f, ink);
+		drawPixelTextCentered(uiFont, s_useAltCards ? "Alternate" : "Default", leftX + leftW * 0.5f, lY + selectorH * 0.5f, kBookBodyScale, ink);
+		lY += selectorH + 8.0f;
+
+		float availPreviewH = pa.leftPage.getBottom() - lY;
+		if (availPreviewH >= 48.0f && allCards.size() >= 2) {
+			float cardH = std::min(availPreviewH, 108.0f);
+			float cardW = cardH / kCardAspectRatio;
+			float gap = 14.0f;
+			int previewIndices[3] = { 0, 1, (int)std::min<size_t>(6, allCards.size() - 1) };
+			int showCount = (cardW * 3.0f + gap * 2.0f <= leftW - 8.0f) ? 3 : 2;
+			float totalW = showCount * cardW + (showCount - 1) * gap;
+			float startX = leftX + (leftW - totalW) * 0.5f;
+			for (int i = 0; i < showCount; ++i) {
+				float cx = std::round(startX + i * (cardW + gap));
+				drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, allCards[previewIndices[i]], cx, std::round(lY), std::round(cardW), std::round(cardH), nullptr);
 			}
 		}
 	}
@@ -20126,6 +20638,7 @@ void ofApp::setupGame() {
 	s_splashAlpha = 0.0f;
 	memset(s_splashTiles, 0, sizeof(s_splashTiles));
 	clearAllBoardVfx();
+	resetEmoteAndChatFadeState();
 	activeDiceRolls.clear();
 	activeFloatingTexts.clear();
 	particles.clear();
@@ -28148,6 +28661,34 @@ void ofApp::drawGame() {
 	drawProfile(p0_profileX, profileY, profileW, profileH, myLocalPlayerID, myName, p0Active, p0Elo);
 	if (logThisDraw) persistCrashReason("drawGame", "4. Before drawProfile P1");
 	drawProfile(p1_profileX, profileY, profileW, profileH, g_viewedOpponentID, oppName, p1Active, p1Elo);
+	{
+		float nowEm = ofGetElapsedTimef();
+		int displayRemoteID = -1;
+		auto itViewed = s_activeEmotesByPlayerID.find(g_viewedOpponentID);
+		if (itViewed != s_activeEmotesByPlayerID.end() && (nowEm - itViewed->second.startTime) < itViewed->second.duration) {
+			displayRemoteID = g_viewedOpponentID;
+		} else {
+			float latestStart = -999.0f;
+			for (const auto & kv : s_activeEmotesByPlayerID) {
+				if (kv.first == myLocalPlayerID) continue;
+				if ((nowEm - kv.second.startTime) < kv.second.duration && kv.second.startTime > latestStart) {
+					latestStart = kv.second.startTime;
+					displayRemoteID = kv.first;
+				}
+			}
+		}
+
+		if (displayRemoteID != -1 && !(g_isFboPass && !g_renderText)) {
+			TEXT_PASS_BEGIN()
+			float emoteSz = profileH * 1.5f;
+			float emoteX = p1_profileX - emoteSz - (10.0f * scale);
+			float emoteY = profileY;
+			drawActiveEmoteBadge(s_activeEmotesByPlayerID[displayRemoteID],
+				ofRectangle(emoteX, emoteY, emoteSz, emoteSz),
+				nowEm, getPlayerThemeColor(displayRemoteID));
+			TEXT_PASS_END()
+		}
+	}
 	if (logThisDraw) persistCrashReason("drawGame", "5. After drawProfile");
 
 	float handBaseCardWidth = kCardPixelWidth;
@@ -30652,12 +31193,24 @@ void ofApp::drawGame() {
 						ofSetColor(0, 0, 0, 34);
 						cardBackImage.draw(drawX + 11.0f, drawY + 15.0f, w, h);
 					} else {
+						bool useAltShadow = s_useAltCards && s_altCardSheetImg.isAllocated();
+						ofImage & shSheet = useAltShadow ? s_altCardSheetImg : cardSpriteSheet;
+						float shSrcX = card.textureRect.x;
+						float shSrcY = card.textureRect.y;
+						float shSrcW = card.textureRect.width;
+						float shSrcH = card.textureRect.height;
+						if (useAltShadow) {
+							int col = (int)std::round(card.textureRect.x / std::max(1.0f, card.textureRect.width));
+							int row = (int)std::round(card.textureRect.y / std::max(1.0f, card.textureRect.height));
+							shSrcW = s_altCardSheetImg.getWidth() / 10.0f;
+							shSrcH = s_altCardSheetImg.getHeight() / 7.0f;
+							shSrcX = (float)col * shSrcW;
+							shSrcY = (float)row * shSrcH;
+						}
 						ofSetColor(0, 0, 0, 78);
-						drawCardSpriteSubsectionSafe(cardSpriteSheet, drawX + 6.0f, drawY + 9.0f, w, h,
-							card.textureRect.x, card.textureRect.y, card.textureRect.width, card.textureRect.height);
+						drawCardSpriteSubsectionSafe(shSheet, drawX + 6.0f, drawY + 9.0f, w, h, shSrcX, shSrcY, shSrcW, shSrcH);
 						ofSetColor(0, 0, 0, 34);
-						drawCardSpriteSubsectionSafe(cardSpriteSheet, drawX + 11.0f, drawY + 15.0f, w, h,
-							card.textureRect.x, card.textureRect.y, card.textureRect.width, card.textureRect.height);
+						drawCardSpriteSubsectionSafe(shSheet, drawX + 11.0f, drawY + 15.0f, w, h, shSrcX, shSrcY, shSrcW, shSrcH);
 					}
 					safePopStyle();
 				}
@@ -31084,6 +31637,8 @@ void ofApp::mouseMoved(int x, int y) {
 
 	if (!g_inLobby && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL)) {
 		if ((s_chatToggleIconRect.width > 0.0f && s_chatToggleIconRect.inside(x, y))
+			|| (s_emoteToggleBtnRect.width > 0.0f && s_emoteToggleBtnRect.inside(x, y))
+			|| (s_isEmoteMenuOpen && s_emoteMenuRect.inside(x, y))
 			|| (isChatOpen && (s_chatTabBtnRect.inside(x, y) || (!isMultiplayer && s_debugTabBtnRect.inside(x, y))))) {
 			currentCursor = CURSOR_CLICK;
 		}
@@ -31846,7 +32401,8 @@ void ofApp::mouseMoved(int x, int y) {
 	}
 	case STATE_CUSTOMISATION: {
 		if (s_customBackBtn.inside(x, y) || s_customWizLeftBtn.inside(x, y) || s_customWizRightBtn.inside(x, y)
-			|| s_customEquipBtn.inside(x, y) || s_customCursorRowRect.inside(x, y)) {
+			|| s_customEquipBtn.inside(x, y) || s_customCursorRowRect.inside(x, y)
+			|| s_customKeysRowRect.inside(x, y) || s_customCardsRowRect.inside(x, y)) {
 			currentCursor = CURSOR_CLICK;
 		}
 		break;
@@ -32765,6 +33321,12 @@ void ofApp::mousePressed(int x, int y, int button) {
 					saveSettings();
 					return;
 				}
+				if (s_customCardsLeftBtn.inside(x, y) || s_customCardsRightBtn.inside(x, y) || s_customCardsRowRect.inside(x, y)) {
+					s_useAltCards = !s_useAltCards;
+					if (s_useAltCards) loadAltCardSheet();
+					saveSettings();
+					return;
+				}
 			} else if (currentState == STATE_SAVE_BROWSER) {
 				if (s_replayBackBtn.inside(x, y)) {
 					clickedUI = true;
@@ -33604,13 +34166,45 @@ void ofApp::mousePressed(int x, int y, int button) {
 		}
 	}
 
-	// Handle chat clicking (if chat is visible, icon clicked, or in lobby)
+	// Handle chat & emote clicking (if chat is visible, icon clicked, or in lobby)
 	if ((currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING || currentState == STATE_INITIATIVE_ROLL || g_inLobby) && button == OF_MOUSE_BUTTON_LEFT && !(cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_AMNESIA)) {
+		if (!g_inLobby && !isCardSpawnerOpen && !isCardEncyclopediaOpen) {
+			if (s_emoteToggleBtnRect.width > 0.0f && s_emoteToggleBtnRect.inside(x, y)) {
+				s_isEmoteMenuOpen = !s_isEmoteMenuOpen;
+				return;
+			}
+
+			if (s_isEmoteMenuOpen) {
+				for (size_t ei = 0; ei < s_emoteSlotRects.size(); ++ei) {
+					if (s_emoteSlotRects[ei].inside(x, y)) {
+						s_localActiveEmote.emoteIndex = (int)ei;
+						s_localActiveEmote.startTime = ofGetElapsedTimef();
+						s_localActiveEmote.duration = 3.5f;
+						s_isEmoteMenuOpen = false;
+
+						if (isMultiplayer && !g_isSimulatedMultiplayer && !g_isSpectator && myLocalPlayerID != 255) {
+							ChatMessagePacket emotePkt = {};
+							emotePkt.type = PKT_CHAT_MESSAGE;
+							emotePkt.playerID = myLocalPlayerID;
+							std::string payload = "\aEMOTE:" + std::to_string((int)ei);
+							strncpy(emotePkt.message, payload.c_str(), sizeof(emotePkt.message) - 1);
+							emotePkt.message[sizeof(emotePkt.message) - 1] = '\0';
+							steamManager.sendPacket(&emotePkt, sizeof(emotePkt));
+						}
+						return;
+					}
+				}
+				s_isEmoteMenuOpen = false;
+				if (s_emoteMenuRect.inside(x, y)) return;
+			}
+		}
+
 		if (!g_inLobby && s_chatToggleIconRect.width > 0.0f && s_chatToggleIconRect.inside(x, y)) {
 			isChatOpen = !isChatOpen;
 			isChatMinimized = !isChatOpen;
 			chatInput = "";
 			if (isChatOpen) {
+				s_isEmoteMenuOpen = false;
 				currentChatTab = ChatTab::CHAT;
 				chatScrollOffset = 0;
 			}
@@ -36522,6 +37116,10 @@ void ofApp::keyReleased(int key) {
 
 	// 3. Escape Key Logic
 	if (key == OF_KEY_ESC) {
+		if (s_isEmoteMenuOpen) {
+			s_isEmoteMenuOpen = false;
+			return;
+		}
 		if (isChatOpen && !isChatMinimized && (currentState == STATE_GAMEPLAY || currentState == STATE_DRAFTING)) {
 			return;
 		}
@@ -55700,6 +56298,7 @@ void ofApp::cleanupGame() {
 	s_splashAlpha = 0.0f;
 	memset(s_splashTiles, 0, sizeof(s_splashTiles));
 	clearAllBoardVfx();
+	resetEmoteAndChatFadeState();
 	activeDiceRolls.clear();
 	activeCardDisplays.clear();
 	s_secondaryCardVisuals.clear();
@@ -56810,6 +57409,7 @@ void ofApp::saveSettings() {
 	json["oneTileMove"] = s_settingsOneTileMove;
 	json["darkCursor"] = s_useDarkCursor;
 	json["classicKeys"] = s_useClassicKeys;
+	json["altCards"] = s_useAltCards;
 	json["masterVolume"] = settingsMasterVolume;
 	json["menuVolume"] = settingsMenuVolume;
 	json["sfxVolume"] = settingsSfxVolume;
@@ -56867,6 +57467,7 @@ void ofApp::loadSettings() {
 	s_settingsOneTileMove = true;
 	s_useDarkCursor = false;
 	s_useClassicKeys = true;
+	s_useAltCards = false;
 	settingsMasterVolume = 1.0f;
 	settingsMenuVolume = 0.5f;
 	settingsSfxVolume = 1.0f;
@@ -56894,6 +57495,8 @@ void ofApp::loadSettings() {
 		s_settingsOneTileMove = json.value("oneTileMove", true);
 		s_useDarkCursor = json.value("darkCursor", false);
 		s_useClassicKeys = json.value("classicKeys", true);
+		s_useAltCards = json.value("altCards", false);
+		if (s_useAltCards) loadAltCardSheet();
 		settingsMasterVolume = json.value("masterVolume", settingsMasterVolume);
 		settingsMenuVolume = json.value("menuVolume", settingsMenuVolume);
 		settingsSfxVolume = json.value("sfxVolume", settingsSfxVolume);
@@ -60149,6 +60752,22 @@ void ofApp::processNetworkPackets() {
 					std::string tok;
 					for (int si = 0; si < 4 && std::getline(sss, tok, ','); ++si) {
 						if (!tok.empty()) g_lobbyPlayerSkins[si] = tok;
+					}
+					continue;
+				}
+
+				if (strncmp(pkt->message, "\aEMOTE:", 7) == 0) {
+					int emoteIdx = -1;
+					try {
+						emoteIdx = std::stoi(std::string(pkt->message + 7));
+					} catch (...) {
+						emoteIdx = -1;
+					}
+					if (steamManager.isHost() && header->playerID != myLocalPlayerID) {
+						steamManager.sendPacket(buffer.data(), buffer.size());
+					}
+					if (emoteIdx >= 0 && emoteIdx < 7) {
+						s_activeEmotesByPlayerID[(int)pkt->playerID] = { emoteIdx, ofGetElapsedTimef(), 3.5f };
 					}
 					continue;
 				}
