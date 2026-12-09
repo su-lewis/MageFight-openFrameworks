@@ -523,6 +523,10 @@ struct SpellHitCornerAnim {
 };
 static std::vector<SpellHitCornerAnim> s_spellHitCorners;
 
+static void loadChainLightningVfx();
+static void loadCleanseVfx();
+static void loadHolyBlockVfx();
+
 static void loadSpellUiAssets() {
 	if (!s_spellRuneSheetsLoaded) {
 		const std::string dirs[] = {
@@ -687,6 +691,10 @@ static void loadSpellUiAssets() {
 		}
 		s_spellCirclesLoaded = true;
 	}
+
+	loadChainLightningVfx();
+	loadCleanseVfx();
+	loadHolyBlockVfx();
 }
 
 static void loadHealthSprites() {
@@ -1424,10 +1432,142 @@ static void triggerHealVfx(int playerID) {
 	s_healVfx[playerID] = ofGetElapsedTimef();
 }
 
+struct ChainImpactVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	float startTime = 0.0f;
+	float fps = 20.0f;
+};
+
+struct ChainSplashVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	int variant = 0; // 0 = Lightning02, 1 = Lightning03, 2 = Lightning04
+	float startTime = 0.0f;
+	float fps = 16.0f;
+};
+
+static ofImage s_chainSparkSheet; // 224x32 (7 sprites in a line)
+static ofImage s_chainImpactSheet; // 768x384 (8 top + 8 bottom = 16 frames)
+static std::vector<ofImage> s_chainSplashVariants[3];
+static bool s_chainVfxLoaded = false;
+
+static std::vector<ChainImpactVfx> s_chainImpacts;
+static std::vector<ChainSplashVfx> s_chainSplashes;
+
+static void loadChainLightningVfx() {
+	if (s_chainVfxLoaded) return;
+	s_chainVfxLoaded = true;
+
+	loadVfxImageSafe(s_chainSparkSheet, "Board/VFX/Chain Lightning/spark.png", GL_NEAREST);
+	loadVfxImageSafe(s_chainImpactSheet, "Board/VFX/Chain Lightning/sprite-sheet.png", GL_NEAREST);
+
+	char buf[128];
+	for (int i = 2; i <= 5; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Chain Lightning/Lightning02_%d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_chainSplashVariants[0].push_back(std::move(img));
+	}
+	for (int i = 2; i <= 8; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Chain Lightning/Lightning03_%d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_chainSplashVariants[1].push_back(std::move(img));
+	}
+	for (int i = 2; i <= 8; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Chain Lightning/Lightning04_%d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_chainSplashVariants[2].push_back(std::move(img));
+	}
+
+	ofLogNotice("VFX") << "Loaded Chain Lightning VFX: spark=" << (s_chainSparkSheet.isAllocated() ? "YES" : "NO")
+					   << " sheet=" << (s_chainImpactSheet.isAllocated() ? "YES" : "NO")
+					   << " splash=(" << s_chainSplashVariants[0].size() << ","
+					   << s_chainSplashVariants[1].size() << "," << s_chainSplashVariants[2].size() << ")";
+}
+
+static void spawnChainLightningImpactVfx(
+	const glm::vec3 & worldPos,
+	const glm::ivec2 & tile,
+	const std::vector<std::pair<glm::ivec2, glm::vec3>> & splashTiles,
+	std::mt19937 & rng) {
+	loadChainLightningVfx();
+	float now = ofGetElapsedTimef();
+
+	ChainImpactVfx mainHit;
+	mainHit.worldPos = worldPos;
+	mainHit.tile = tile;
+	mainHit.startTime = now;
+	mainHit.fps = 20.0f; // 16 frames -> 0.80s
+	s_chainImpacts.push_back(mainHit);
+
+	std::vector<int> availableVariants;
+	for (int v = 0; v < 3; ++v) {
+		if (!s_chainSplashVariants[v].empty()) availableVariants.push_back(v);
+	}
+	if (availableVariants.empty()) return;
+
+	std::uniform_int_distribution<int> varDist(0, (int)availableVariants.size() - 1);
+	const float mainBuildDelay = 0.35f; // Delay after main hit before circular splash starts
+	const float circleStepDelay = 0.075f; // Stagger between each tile around the circle
+
+	for (size_t i = 0; i < splashTiles.size(); ++i) {
+		ChainSplashVfx sp;
+		sp.tile = splashTiles[i].first;
+		sp.worldPos = splashTiles[i].second;
+		sp.variant = availableVariants[varDist(rng)];
+		sp.startTime = now + mainBuildDelay + ((float)i * circleStepDelay);
+		sp.fps = 16.0f;
+		s_chainSplashes.push_back(sp);
+	}
+}
+
+static ofImage s_cleanseSheet; // 480x176 (8 top + 7 bottom = 15 frames)
+static bool s_cleanseVfxLoaded = false;
+static std::map<int, float> s_cleanseVfx; // playerID -> startTime
+
+static void loadCleanseVfx() {
+	if (s_cleanseVfxLoaded) return;
+	s_cleanseVfxLoaded = true;
+	loadVfxImageSafe(s_cleanseSheet, "Board/VFX/Cleanse/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Cleanse VFX: sprite-sheet.png=" << (s_cleanseSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerCleanseVfx(int playerID) {
+	loadCleanseVfx();
+	s_cleanseVfx[playerID] = ofGetElapsedTimef();
+}
+
+static std::vector<ofImage> s_holyBlockFrames;
+static bool s_holyBlockAnimLoaded = false;
+static std::map<int, float> s_holyBlockVfx; // playerID -> startTime
+
+static void loadHolyBlockVfx() {
+	if (s_holyBlockAnimLoaded) return;
+	s_holyBlockAnimLoaded = true;
+	char buf[128];
+	for (int i = 1; i <= 11; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Dark Shield/HolyShield_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_holyBlockFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Holy Block VFX frames: " << s_holyBlockFrames.size();
+}
+
+static void triggerHolyBlockVfx(int playerID) {
+	loadHolyBlockVfx();
+	s_holyBlockVfx[playerID] = ofGetElapsedTimef();
+}
+
 static void clearAllBoardVfx() {
 	s_fireVisuals.clear();
 	s_barrierVfx.clear();
 	s_healVfx.clear();
+	s_cleanseVfx.clear();
+	s_holyBlockVfx.clear();
 	s_tracerWillTriggerHealCount.clear();
 	s_pendingVisualTracerTypes.clear();
 	s_pendingVisualTracerIsHeal.clear();
@@ -1438,6 +1578,8 @@ static void clearAllBoardVfx() {
 	s_spawningTracerFromQueue = false;
 	s_activeTracerMeta.clear();
 	s_burstImpacts.clear();
+	s_chainImpacts.clear();
+	s_chainSplashes.clear();
 }
 // --- SETTINGS CONTROLS (FPS PRESETS, AUDIO ARROWS & UI SCALE) ---
 static ofRectangle settingsFpsLeftBtn;
@@ -13687,6 +13829,32 @@ void ofApp::update() {
 							if (mit->targetPlayerID != -1) {
 								triggerHealVfx(mit->targetPlayerID);
 							}
+						} else if (mit->cardType == CARD_CHAIN_LIGHTNING) {
+							glm::vec3 impactCenter = (it->impactTile.x >= 0 && it->impactTile.y >= 0)
+								? gridToWorld(it->impactTile.x, it->impactTile.y)
+								: it->end;
+
+							std::vector<std::pair<glm::ivec2, glm::vec3>> splashTiles;
+							if (it->impactTile.x >= 0 && it->impactTile.x < BOARD_WIDTH
+								&& it->impactTile.y >= 0 && it->impactTile.y < BOARD_HEIGHT
+								&& !isTileWall(it->impactTile.x, it->impactTile.y)) {
+								// Clockwise circle around the impact tile (N, NE, E, SE, S, SW, W, NW)
+								const int circleOffsets[8][2] = {
+									{ 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 },
+									{ 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 }
+								};
+								glm::vec2 impF((float)it->impactTile.x, (float)it->impactTile.y);
+								for (int ci = 0; ci < 8; ++ci) {
+									int nx = it->impactTile.x + circleOffsets[ci][0];
+									int ny = it->impactTile.y + circleOffsets[ci][1];
+									if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT) continue;
+									if (g_voidTiles[nx][ny] || board[nx][ny].hasWall) continue;
+									if (getClearLosRay(impF, glm::vec2((float)nx, (float)ny), CARD_NONE).hasLos) {
+										splashTiles.push_back({ { nx, ny }, gridToWorld(nx, ny) });
+									}
+								}
+							}
+							spawnChainLightningImpactVfx(impactCenter, it->impactTile, splashTiles, visualRNG);
 						}
 						s_activeTracerMeta.erase(mit);
 						break;
@@ -13703,6 +13871,20 @@ void ofApp::update() {
 		s_burstImpacts.erase(std::remove_if(s_burstImpacts.begin(), s_burstImpacts.end(),
 								 [now, burstDuration](const BurstImpactVfx & b) { return (now - b.startTime) >= burstDuration; }),
 			s_burstImpacts.end());
+
+		// Expire completed Chain Lightning main strike (16 frames @ 20 fps) and splashes
+		const float chainDuration = 16.0f / 20.0f;
+		s_chainImpacts.erase(std::remove_if(s_chainImpacts.begin(), s_chainImpacts.end(),
+								 [now, chainDuration](const ChainImpactVfx & c) { return (now - c.startTime) >= chainDuration; }),
+			s_chainImpacts.end());
+
+		s_chainSplashes.erase(std::remove_if(s_chainSplashes.begin(), s_chainSplashes.end(),
+								  [now](const ChainSplashVfx & sp) {
+									  int nFrames = (sp.variant >= 0 && sp.variant < 3) ? (int)s_chainSplashVariants[sp.variant].size() : 0;
+									  if (nFrames <= 0) return true;
+									  return (now - sp.startTime) >= ((float)nFrames / sp.fps);
+								  }),
+			s_chainSplashes.end());
 	}
 
 	// Update 3D VFX PNGs
@@ -23276,6 +23458,29 @@ void ofApp::drawGame() {
 				float spellRadius = TILE_SIZE * 3.0f;
 				s_spellLight.setAttenuation(1.0f, 0.02f, 1.6f / (spellRadius * spellRadius));
 				s_spellLight.enable();
+				spellLightLitFloor = true;
+				break;
+			}
+		}
+		if (!spellLightLitFloor) {
+			const float chainDuration = 16.0f / 20.0f;
+			for (const auto & c : s_chainImpacts) {
+				float life = (now - c.startTime) / chainDuration;
+				if (life < 0.0f || life > 1.0f) continue;
+				if (g_modifierFogOfWar && fogLocalTeam != 255) {
+					if (c.tile.x < 0 || c.tile.x >= BOARD_WIDTH || c.tile.y < 0 || c.tile.y >= BOARD_HEIGHT || !g_visibleTiles[c.tile.x][c.tile.y]) continue;
+				}
+				float boost = 3.0f * std::max(0.25f, sinf(life * PI));
+				ofColor col = getTracerColorForDamageType(DAMAGE_ELECTRIC);
+				s_spellLight.setPosition(c.worldPos + glm::vec3(0.0f, 2.2f, 0.0f));
+				s_spellLight.setDiffuseColor(ofColor(
+					std::min(255, (int)(col.r * boost)),
+					std::min(255, (int)(col.g * boost)),
+					std::min(255, (int)(col.b * boost))));
+				s_spellLight.setSpecularColor(ofColor(220, 220, 220));
+				float spellRadius = TILE_SIZE * 3.0f;
+				s_spellLight.setAttenuation(1.0f, 0.02f, 1.6f / (spellRadius * spellRadius));
+				s_spellLight.enable();
 				break;
 			}
 		}
@@ -23467,6 +23672,29 @@ void ofApp::drawGame() {
 				float boost = 3.2f * std::max(0.25f, sinf(life * PI));
 				ofColor col = getTracerColorForDamageType(DAMAGE_HOLY);
 				s_spellLight.setPosition(b.worldPos + glm::vec3(0.0f, 1.4f, 0.0f));
+				s_spellLight.setDiffuseColor(ofColor(
+					std::min(255, (int)(col.r * boost)),
+					std::min(255, (int)(col.g * boost)),
+					std::min(255, (int)(col.b * boost))));
+				s_spellLight.setSpecularColor(ofColor(180, 180, 180));
+				float maxRadiusWorld = TILE_SIZE * 3.0f;
+				s_spellLight.setAttenuation(1.0f, 0.05f, 2.0f / (maxRadiusWorld * maxRadiusWorld));
+				s_spellLight.enable();
+				spellLightLitUnits = true;
+				break;
+			}
+		}
+		if (!spellLightLitUnits) {
+			const float chainDuration = 16.0f / 20.0f;
+			for (const auto & c : s_chainImpacts) {
+				float life = (now - c.startTime) / chainDuration;
+				if (life < 0.0f || life > 1.0f) continue;
+				if (g_modifierFogOfWar && fogLocalTeam != 255) {
+					if (c.tile.x < 0 || c.tile.x >= BOARD_WIDTH || c.tile.y < 0 || c.tile.y >= BOARD_HEIGHT || !g_visibleTiles[c.tile.x][c.tile.y]) continue;
+				}
+				float boost = 3.2f * std::max(0.25f, sinf(life * PI));
+				ofColor col = getTracerColorForDamageType(DAMAGE_ELECTRIC);
+				s_spellLight.setPosition(c.worldPos + glm::vec3(0.0f, 1.4f, 0.0f));
 				s_spellLight.setDiffuseColor(ofColor(
 					std::min(255, (int)(col.r * boost)),
 					std::min(255, (int)(col.g * boost)),
@@ -24489,31 +24717,64 @@ void ofApp::drawGame() {
 				}
 			}
 
-			// 4c. DRAW HEAL GAIN VFX (10 frames - faces player/camera directly over unit)
+			// 4d. DRAW CLEANSE VFX (480x176: 8 top + 7 bottom = 15 frames - faces player/camera directly over unit)
 			{
-				auto healIt = s_healVfx.find(player.playerID);
-				if (healIt != s_healVfx.end()) {
-					loadHealVfx();
-					const float healFps = 16.0f;
-					int f = (int)((nowVfx - healIt->second) * healFps);
-					if (f >= 10) {
-						s_healVfx.erase(healIt);
-					} else if (f >= 0 && s_healImpactSheet.isAllocated()) {
-						float frameAspect = (s_healImpactSheet.getWidth() / 10.0f) / std::max(1.0f, (float)s_healImpactSheet.getHeight());
-						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
-						float h = 5.5f * scaleMult;
-						float w = h * frameAspect;
+				auto cleanseIt = s_cleanseVfx.find(player.playerID);
+				if (cleanseIt != s_cleanseVfx.end()) {
+					loadCleanseVfx();
+					const float cleanseFps = 18.0f;
+					int f = (int)((nowVfx - cleanseIt->second) * cleanseFps);
+					if (f >= 15) {
+						s_cleanseVfx.erase(cleanseIt);
+					} else if (f >= 0 && s_cleanseSheet.isAllocated()) {
+						int col = f % 8;
+						int row = f / 8; // 0 for frames 0..7 (top), 1 for frames 8..14 (bottom)
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
 
-						float u0 = (float)f / 10.0f;
-						float u1 = (float)(f + 1) / 10.0f;
+						float frameAspect = (s_cleanseSheet.getWidth() / 8.0f) / std::max(1.0f, s_cleanseSheet.getHeight() / 2.0f);
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 7.5f * scaleMult;
+						float w = h * frameAspect;
 
 						ofPushStyle();
 						ofDisableLighting();
 						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 						ofSetColor(255, 255, 255, 255);
 
-						glm::vec3 healCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
-						drawCameraFacingVfxBillboard(activeCam, s_healImpactSheet.getTexture(), healCenter, w, h, u0, 0.0f, u1, 1.0f);
+						glm::vec3 cleanseCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, s_cleanseSheet.getTexture(), cleanseCenter, w, h, u0, v0, u1, v1);
+
+						safePopStyle();
+					}
+				}
+			}
+
+			// 4e. DRAW HOLY BLOCK GAIN VFX (11 frames - faces player/camera directly over unit, like Barrier)
+			{
+				auto holyIt = s_holyBlockVfx.find(player.playerID);
+				if (holyIt != s_holyBlockVfx.end()) {
+					loadHolyBlockVfx();
+					const float holyFps = 16.0f;
+					int frame = (int)((nowVfx - holyIt->second) * holyFps);
+					if (frame >= (int)s_holyBlockFrames.size()) {
+						s_holyBlockVfx.erase(holyIt);
+					} else if (frame >= 0 && s_holyBlockFrames[frame].isAllocated()) {
+						const ofImage & hImg = s_holyBlockFrames[frame];
+						float aspect = (hImg.getHeight() > 0.0f) ? (hImg.getWidth() / hImg.getHeight()) : 1.0f;
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 7.5f * scaleMult;
+						float w = h * aspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 holyCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, hImg.getTexture(), holyCenter, w, h);
 
 						safePopStyle();
 					}
@@ -25927,11 +26188,70 @@ void ofApp::drawGame() {
 				}
 
 				bool isHolyProj = false;
+				bool isChainProj = false;
 				for (const auto & meta : s_activeTracerMeta) {
-					if (meta.startTime == tr.startTime && meta.start == tr.start && meta.end == tr.end
-						&& (meta.cardType == CARD_BURST_OF_LIGHT || meta.cardType == CARD_HEAL || meta.cardType == CARD_LESSER_HEAL)) {
-						isHolyProj = true;
-						break;
+					if (meta.startTime == tr.startTime && meta.start == tr.start && meta.end == tr.end) {
+						if (meta.cardType == CARD_BURST_OF_LIGHT || meta.cardType == CARD_HEAL || meta.cardType == CARD_LESSER_HEAL) {
+							isHolyProj = true;
+							break;
+						} else if (meta.cardType == CARD_CHAIN_LIGHTNING) {
+							isChainProj = true;
+							break;
+						}
+					}
+				}
+
+				if (isChainProj) {
+					loadChainLightningVfx();
+					if (s_chainSparkSheet.isAllocated()) {
+						glm::vec3 projPos = tr.start + (tr.end - tr.start) * life;
+						projPos.y = 1.4f;
+
+						bool projVisible = true;
+						if (g_modifierFogOfWar && tracerLocalTeam != 255) {
+							glm::vec2 pg = worldToGrid(projPos);
+							int pgx = (int)pg.x;
+							int pgy = (int)pg.y;
+							if (pgx < 0 || pgx >= BOARD_WIDTH || pgy < 0 || pgy >= BOARD_HEIGHT || !g_visibleTiles[pgx][pgy]) {
+								projVisible = false;
+							}
+						}
+
+						if (projVisible) {
+							int fIdx = ((int)((now - tr.startTime) * 18.0f)) % 7;
+							float u0 = (float)fIdx / 7.0f;
+							float u1 = (float)(fIdx + 1) / 7.0f;
+							float frameAspect = (s_chainSparkSheet.getWidth() / 7.0f) / std::max(1.0f, (float)s_chainSparkSheet.getHeight());
+							float h = 2.6f;
+							float w = h * frameAspect;
+
+							glm::vec3 dir3D = tr.end - tr.start;
+							dir3D.y = 0.0f;
+							float dLen = glm::length(dir3D);
+							float angleDeg = 0.0f;
+							if (dLen > 0.001f) {
+								dir3D /= dLen;
+								float px = glm::dot(dir3D, activeCam.getXAxis());
+								float py = glm::dot(dir3D, activeCam.getYAxis());
+								angleDeg = atan2(py, px) * RAD_TO_DEG;
+							}
+
+							ofPushStyle();
+							safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+							glDepthMask(GL_FALSE);
+							ofSetColor(255, 255, 255, 255);
+
+							ofPushMatrix();
+							ofTranslate(projPos.x, projPos.y, projPos.z);
+							ofMultMatrix(glm::mat4_cast(activeCam.getGlobalOrientation()));
+							ofRotateZDeg(angleDeg);
+							drawVfxBillboardQuad(s_chainSparkSheet.getTexture(), w, h, u0, 0.0f, u1, 1.0f);
+							ofPopMatrix();
+
+							glDepthMask(GL_TRUE);
+							safePopStyle();
+						}
+						continue;
 					}
 				}
 
@@ -26072,6 +26392,88 @@ void ofApp::drawGame() {
 					glDepthMask(GL_TRUE);
 					safePopStyle();
 				}
+			}
+
+			// Draw Chain Lightning main strike spritesheet (768x384: 8 top + 8 bottom = 16 upright frames)
+			if (!s_chainImpacts.empty()) {
+				loadChainLightningVfx();
+				if (s_chainImpactSheet.isAllocated()) {
+					int impactLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					const float frameAspect = (s_chainImpactSheet.getWidth() / 8.0f) / std::max(1.0f, s_chainImpactSheet.getHeight() / 2.0f);
+					const float h = 9.0f;
+					const float w = h * frameAspect;
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & c : s_chainImpacts) {
+						if (g_modifierFogOfWar && impactLocalTeam != 255) {
+							if (c.tile.x < 0 || c.tile.x >= BOARD_WIDTH || c.tile.y < 0 || c.tile.y >= BOARD_HEIGHT || !g_visibleTiles[c.tile.x][c.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - c.startTime) * c.fps);
+						if (f < 0 || f >= 16) continue;
+
+						int col = f % 8;
+						int row = f / 8;
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
+
+						float groundY = getVfxGroundY(c.tile.x, c.tile.y, board, TILE_SIZE);
+						glm::vec3 base(c.worldPos.x, groundY, c.worldPos.z);
+
+						drawGroundedVfxBillboard(activeCam, s_chainImpactSheet.getTexture(), base, w, h, u0, v0, u1, v1);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			// Draw Chain Lightning circular splash strikes (Lightning02/03/04)
+			if (!s_chainSplashes.empty()) {
+				loadChainLightningVfx();
+				int splashLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+
+				ofPushStyle();
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+				glDepthMask(GL_FALSE);
+				ofSetColor(255, 255, 255, 255);
+
+				for (const auto & sp : s_chainSplashes) {
+					if (now < sp.startTime) continue;
+					if (sp.variant < 0 || sp.variant >= 3) continue;
+					const auto & frames = s_chainSplashVariants[sp.variant];
+					if (frames.empty()) continue;
+
+					if (g_modifierFogOfWar && splashLocalTeam != 255) {
+						if (sp.tile.x < 0 || sp.tile.x >= BOARD_WIDTH || sp.tile.y < 0 || sp.tile.y >= BOARD_HEIGHT || !g_visibleTiles[sp.tile.x][sp.tile.y]) {
+							continue;
+						}
+					}
+
+					int f = (int)((now - sp.startTime) * sp.fps);
+					if (f < 0 || f >= (int)frames.size()) continue;
+
+					const ofImage & sImg = frames[f];
+					if (!sImg.isAllocated()) continue;
+					float aspect = (sImg.getHeight() > 0.0f) ? (sImg.getWidth() / sImg.getHeight()) : 1.0f;
+					float h = 6.5f;
+					float w = h * aspect;
+
+					float groundY = getVfxGroundY(sp.tile.x, sp.tile.y, board, TILE_SIZE);
+					glm::vec3 base(sp.worldPos.x, groundY, sp.worldPos.z);
+
+					drawGroundedVfxBillboard(activeCam, sImg.getTexture(), base, w, h);
+				}
+
+				glDepthMask(GL_TRUE);
+				safePopStyle();
 			}
 
 			// Team-colored corner brackets on tiles hit by spells (fade in -> hold -> fade out)
@@ -37389,6 +37791,9 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 				currentCardOutcome.cardIndex = safeCardIdx;
 				currentCardOutcome.casterIndex = currentPlayerIndex;
 				beginEffectSequence();
+				if (!headless && !isFastForwarding) {
+					triggerCleanseVfx(tgt.playerID);
+				}
 				EffectOp rm = {};
 				rm.type = EffectOpType::REMOVE_STATUS;
 				rm.data.status.targetIndex = tgtIdx;
@@ -42792,7 +43197,10 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			glm::vec2 endPoint = glm::vec2(impactTile.x + 0.5f, impactTile.y + 0.5f);
 			glm::vec3 worldStart, worldEnd;
 			computeTracerEndpoints(casterTile + 0.5f, endPoint, worldStart, worldEnd);
-			queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 2.0f);
+			if (!headless && !isFastForwarding) {
+				s_nextQueuedTracerCardType = CARD_CHAIN_LIGHTNING;
+				queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 0.8f);
+			}
 
 			if (isTileWall(impactTile.x, impactTile.y) && impactTile != glm::ivec2((int)targetTile.x, (int)targetTile.y)) {
 				queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y), "Hit Wall", ofColor::gray);
@@ -42800,10 +43208,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y), "Fell Short", ofColor::white);
 			}
 
-			queueVisualDelay(0.4f);
 			EffectOp wait = {};
 			wait.type = EffectOpType::WAIT_VISUAL;
-			wait.data.damage.fixedDamage = 1;
+			wait.data.damage.fixedDamage = 0; // 0.8s matching spark projectile flight
 			queueEffect(wait);
 			EffectOp next = {};
 			next.type = EffectOpType::APPLY_CHAIN_LIGHTNING;
@@ -42871,7 +43278,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				if (dx <= 1 && dy <= 1) {
 					if (getClearLosRay(impTileF, glm::vec2((float)p.x, (float)p.y), CARD_NONE).hasLos) {
 						aoeTargets.push_back((int)i);
-						if (p.x != impactTile.x || p.y != impactTile.y) {
+						if ((p.x != impactTile.x || p.y != impactTile.y) && !s_chainVfxLoaded) {
 							glm::vec3 wStart = gridToWorld(impactTile.x, impactTile.y) + glm::vec3(0, 0.5f, 0);
 							glm::vec3 wEnd = gridToWorld(p.x, p.y) + glm::vec3(0, 0.5f, 0);
 							queueVisualTracer(wStart, wEnd, getActiveTracerColor(), 1.0f);
@@ -44827,8 +45234,11 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.holyBlock += delta;
 				if (delta != 0) {
 					if (delta > 0) {
-						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
-							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
+						if (!headless && !isFastForwarding) {
+							triggerHolyBlockVfx(target.playerID);
+							if (isPlayer2DKnight(target)) {
+								trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
+							}
 						}
 						int expCycle = globalTurnCounter + 1;
 						if (targetIndex < currentPlayerIndex) expCycle = globalTurnCounter + 2;
@@ -46732,7 +47142,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		queueEffect(healOp);
 	}
 	if (playedCard.cleansesStatuses) {
+		bool cleansedAny = false;
 		auto queueStatusRemoval = [&](int statusType) {
+			cleansedAny = true;
 			EffectOp rm = {};
 			rm.type = EffectOpType::REMOVE_STATUS;
 			rm.data.status.targetIndex = currentPlayerIndex;
@@ -46743,6 +47155,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		if (currentPlayer.isPoisoned) queueStatusRemoval(STATUS_POISONED);
 		if (currentPlayer.isParalyzed) queueStatusRemoval(STATUS_PARALYZED);
 		if (currentPlayer.sleepTurnsRemaining > 0) queueStatusRemoval(STATUS_SLEEP);
+		if (cleansedAny && !headless && !isFastForwarding) {
+			triggerCleanseVfx(currentPlayer.playerID);
+		}
 	}
 	if (hasDraw && playedCard.type != CARD_FLURRY_OF_FISTS) {
 		EffectOp drawOp = {};
@@ -52871,6 +53286,9 @@ void ofApp::applyDispelEffect(int statusID) {
 
 	int safeCardIdx = interactingCardIndex; // Cache it!
 
+	if (!headless && !isFastForwarding) {
+		triggerCleanseVfx(target->playerID);
+	}
 	beginEffectSequence();
 	EffectOp rm = {};
 	rm.type = EffectOpType::REMOVE_STATUS;
