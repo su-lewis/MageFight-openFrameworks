@@ -1351,9 +1351,10 @@ static void triggerBarrierVfx(int playerID) {
 	s_barrierVfx[playerID] = ofGetElapsedTimef();
 }
 
-// --- BURST OF LIGHT PROJECTILE & IMPACT VFX SYSTEM ---
+// --- HOLY PROJECTILE, BURST OF LIGHT & HEAL NOVA VFX SYSTEM ---
 struct TracerVfxMeta {
 	CardType cardType = CARD_NONE;
+	bool isHeal = false;
 	glm::vec3 start = glm::vec3(0.0f);
 	glm::vec3 end = glm::vec3(0.0f);
 	float startTime = 0.0f;
@@ -1365,13 +1366,20 @@ struct BurstImpactVfx {
 	float startTime = 0.0f;
 	float fps = 18.0f;
 };
-
 static std::vector<ofImage> s_burstProjFrames;
 static ofImage s_burstImpactSheet;
 static bool s_burstVfxLoaded = false;
+
+static ofImage s_healImpactSheet;
+static bool s_healVfxLoaded = false;
+static std::map<int, float> s_healVfx; // playerID -> startTime
+
 static std::deque<CardType> s_pendingVisualTracerTypes;
+static std::deque<bool> s_pendingVisualTracerIsHeal;
 static CardType s_nextQueuedTracerCardType = CARD_NONE;
+static bool s_nextQueuedTracerIsHeal = false;
 static bool s_spawningTracerFromQueue = false;
+
 static std::vector<TracerVfxMeta> s_activeTracerMeta;
 static std::vector<BurstImpactVfx> s_burstImpacts;
 
@@ -1390,6 +1398,13 @@ static void loadBurstOfLightVfx() {
 					   << " sheet=" << (s_burstImpactSheet.isAllocated() ? "YES" : "NO");
 }
 
+static void loadHealVfx() {
+	if (s_healVfxLoaded) return;
+	s_healVfxLoaded = true;
+	loadVfxImageSafe(s_healImpactSheet, "Board/VFX/Heal/HolyNova_spritesheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Heal VFX: HolyNova_spritesheet.png=" << (s_healImpactSheet.isAllocated() ? "YES" : "NO");
+}
+
 static void spawnBurstImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile) {
 	BurstImpactVfx b;
 	b.worldPos = worldPos;
@@ -1399,11 +1414,19 @@ static void spawnBurstImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & t
 	s_burstImpacts.push_back(b);
 }
 
+static void triggerHealVfx(int playerID) {
+	loadHealVfx();
+	s_healVfx[playerID] = ofGetElapsedTimef();
+}
+
 static void clearAllBoardVfx() {
 	s_fireVisuals.clear();
 	s_barrierVfx.clear();
+	s_healVfx.clear();
 	s_pendingVisualTracerTypes.clear();
+	s_pendingVisualTracerIsHeal.clear();
 	s_nextQueuedTracerCardType = CARD_NONE;
+	s_nextQueuedTracerIsHeal = false;
 	s_spawningTracerFromQueue = false;
 	s_activeTracerMeta.clear();
 	s_burstImpacts.clear();
@@ -4653,15 +4676,22 @@ static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, co
 		if (card.type == CARD_MASTER_FIST) {
 			int dmg = card.baseDamage;
 			if (owner) {
-				for (const auto & c : owner->discardPile) {
-					if (c.isHandRelated) dmg += card.masterFistBasePerCard;
-				}
 				if (card.masterFistCountsAllZones) {
-					for (const auto & c : owner->deck) {
+					int count = 0;
+					for (const auto & c : owner->deck)
+						if (c.isHandRelated) count++;
+					for (const auto & c : owner->hand)
+						if (c.isHandRelated) count++;
+					for (const auto & c : owner->discardPile)
+						if (c.isHandRelated) count++;
+					for (const auto & c : owner->playedCardsPile)
+						if (c.isHandRelated) count++;
+					// In rebalanced mode, never count this instance itself, but count any other Master Fist
+					count = std::max(0, count - 1);
+					dmg += count * card.masterFistBasePerCard;
+				} else {
+					for (const auto & c : owner->discardPile) {
 						if (c.isHandRelated) dmg += card.masterFistBasePerCard;
-					}
-					for (const auto & c : owner->hand) {
-						if (&c != &card && c.isHandRelated) dmg += card.masterFistBasePerCard;
 					}
 				}
 				if (owner->flurryOfFistsStacks > 0) {
@@ -13634,7 +13664,7 @@ void ofApp::update() {
 			if (elapsed >= it->duration) {
 				for (auto mit = s_activeTracerMeta.begin(); mit != s_activeTracerMeta.end(); ++mit) {
 					if (mit->startTime == it->startTime && mit->start == it->start && mit->end == it->end) {
-						if (mit->cardType == CARD_BURST_OF_LIGHT) {
+						if (mit->cardType == CARD_BURST_OF_LIGHT && !mit->isHeal) {
 							glm::vec3 impactCenter = (it->impactTile.x >= 0 && it->impactTile.y >= 0)
 								? gridToWorld(it->impactTile.x, it->impactTile.y)
 								: it->end;
@@ -24410,6 +24440,37 @@ void ofApp::drawGame() {
 				}
 			}
 
+			// 4c. DRAW HEAL GAIN VFX (10 frames - faces player/camera directly over unit)
+			{
+				auto healIt = s_healVfx.find(player.playerID);
+				if (healIt != s_healVfx.end()) {
+					loadHealVfx();
+					const float healFps = 16.0f;
+					int f = (int)((nowVfx - healIt->second) * healFps);
+					if (f >= 10) {
+						s_healVfx.erase(healIt);
+					} else if (f >= 0 && s_healImpactSheet.isAllocated()) {
+						float frameAspect = (s_healImpactSheet.getWidth() / 10.0f) / std::max(1.0f, (float)s_healImpactSheet.getHeight());
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 5.5f * scaleMult;
+						float w = h * frameAspect;
+
+						float u0 = (float)f / 10.0f;
+						float u1 = (float)(f + 1) / 10.0f;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 healCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, s_healImpactSheet.getTexture(), healCenter, w, h, u0, 0.0f, u1, 1.0f);
+
+						safePopStyle();
+					}
+				}
+			}
+
 			// 5. DRAW SLEEP (Zs)
 			if (player.sleepTurnsRemaining > 0) {
 				ofPushMatrix();
@@ -25816,15 +25877,16 @@ void ofApp::drawGame() {
 					if (!startVisible && !impactVisible) continue;
 				}
 
-				bool isBurstProj = false;
+				bool isHolyProj = false;
 				for (const auto & meta : s_activeTracerMeta) {
-					if (meta.startTime == tr.startTime && meta.start == tr.start && meta.end == tr.end && meta.cardType == CARD_BURST_OF_LIGHT) {
-						isBurstProj = true;
+					if (meta.startTime == tr.startTime && meta.start == tr.start && meta.end == tr.end
+						&& (meta.cardType == CARD_BURST_OF_LIGHT || meta.cardType == CARD_HEAL || meta.cardType == CARD_LESSER_HEAL)) {
+						isHolyProj = true;
 						break;
 					}
 				}
 
-				if (isBurstProj) {
+				if (isHolyProj) {
 					loadBurstOfLightVfx();
 					glm::vec3 projPos = tr.start + (tr.end - tr.start) * life;
 					projPos.y = 1.4f;
@@ -25921,7 +25983,7 @@ void ofApp::drawGame() {
 				}
 			}
 
-			// Draw Burst of Light impact spritesheet (640x240: 8 top + 5 bottom = 13 frames)
+			// Draw Burst of Light damage strike spritesheet (640x240: 8 top + 5 bottom = 13 frames)
 			if (!s_burstImpacts.empty()) {
 				loadBurstOfLightVfx();
 				if (s_burstImpactSheet.isAllocated()) {
@@ -37305,6 +37367,7 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 				Player & tgt = players[interactionTargetIndex];
 				currentCardOutcome.primaryTarget = { tgt.x, tgt.y };
 
+				bool isHealChoice = (interactionMenuChoice == "heal");
 				if (interactionTargetIndex != currentPlayerIndex) {
 					auto clearRay = getClearLosRay(glm::vec2((float)caster.x, (float)caster.y), glm::vec2((float)tgt.x, (float)tgt.y), CARD_BURST_OF_LIGHT);
 					glm::vec3 worldStart, worldEnd;
@@ -37317,13 +37380,14 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 
 					if (!headless && !isFastForwarding) {
 						s_nextQueuedTracerCardType = CARD_BURST_OF_LIGHT;
+						s_nextQueuedTracerIsHeal = isHealChoice;
 						queueVisualTracer(worldStart, worldEnd, getTracerColorForDamageType(DAMAGE_HOLY), 0.8f);
 					}
 					EffectOp wait = {};
 					wait.type = EffectOpType::WAIT_VISUAL;
 					wait.data.damage.fixedDamage = 0; // 0.8s (48 ticks) matching projectile flight
 					queueEffect(wait);
-				} else if (!headless && !isFastForwarding) {
+				} else if (!headless && !isFastForwarding && !isHealChoice) {
 					spawnBurstImpactVfx(gridToWorld(tgt.x, tgt.y), glm::ivec2(tgt.x, tgt.y));
 				}
 			}
@@ -44628,6 +44692,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			switch (op.data.modifyStat.statType) {
 			case 0: // HP
 				target.health = std::max(0, std::min(target.health + delta, target.maxHealth));
+				if (delta > 0 && !headless && !isFastForwarding) {
+					triggerHealVfx(target.playerID);
+				}
 				if (delta < 0 && target.health > 0 && !headless && !isFastForwarding && isPlayer2DKnight(target)) {
 					trigger2DKnightAnim(target.playerID, KNIGHT_HURT);
 				}
@@ -45251,7 +45318,9 @@ void ofApp::queueVisualTracer(glm::vec3 start, glm::vec3 end, ofColor color, flo
 	ev.color = color;
 	ev.duration = duration;
 	s_pendingVisualTracerTypes.push_back(s_nextQueuedTracerCardType);
+	s_pendingVisualTracerIsHeal.push_back(s_nextQueuedTracerIsHeal);
 	s_nextQueuedTracerCardType = CARD_NONE;
+	s_nextQueuedTracerIsHeal = false;
 	queueVisualEvent(ev);
 }
 
@@ -46553,6 +46622,33 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			queueEffect(healOp);
 		}
 	} else if (hasHeal && playedCard.type != CARD_VAMPIRE_BITE && playedCard.type != CARD_DRAIN_PUNCH) {
+		int targetUnitIdx = (resolvedTargetIndex != -1) ? resolvedTargetIndex : currentPlayerIndex;
+
+		// Throw the holy orb to target unit; if self-targeting, throw no orb and spawn nova directly
+		if (playedCard.type == CARD_HEAL || playedCard.type == CARD_LESSER_HEAL) {
+			if (targetUnitIdx >= 0 && targetUnitIdx < (int)players.size()) {
+				Player & tgt = players[targetUnitIdx];
+				if (targetUnitIdx != currentPlayerIndex) {
+					auto clearRay = getClearLosRay(glm::vec2((float)currentPlayer.x, (float)currentPlayer.y), glm::vec2((float)tgt.x, (float)tgt.y), playedCard.type);
+					glm::vec3 worldStart, worldEnd;
+					computeTracerEndpoints(clearRay.start, clearRay.end, worldStart, worldEnd);
+					glm::vec3 targetCenter = gridToWorld(tgt.x, tgt.y) + glm::vec3(0.0f, 1.4f, 0.0f);
+					worldEnd = targetCenter;
+					worldStart.y = 1.4f;
+
+					if (!headless && !isFastForwarding) {
+						s_nextQueuedTracerCardType = playedCard.type;
+						s_nextQueuedTracerIsHeal = true;
+						queueVisualTracer(worldStart, worldEnd, getTracerColorForDamageType(DAMAGE_HOLY), 0.8f);
+					}
+					EffectOp wait = {};
+					wait.type = EffectOpType::WAIT_VISUAL;
+					wait.data.damage.fixedDamage = 0; // 0.8s
+					queueEffect(wait);
+				}
+			}
+		}
+
 		int totalHeal = playedCard.baseHeal + playedCard.healAmount;
 		if (playedCard.healDiceNum > 0 && playedCard.healDiceSides > 0) {
 			std::vector<int> rawHeal;
@@ -46563,7 +46659,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		currentEffectSequence.blackboard[2] = totalHeal;
 		EffectOp healOp = {};
 		healOp.type = EffectOpType::APPLY_GENERIC_HEAL;
-		healOp.data.heal.targetIndex = resolvedTargetIndex != -1 ? resolvedTargetIndex : currentPlayerIndex;
+		healOp.data.heal.targetIndex = targetUnitIdx;
 		healOp.data.heal.amountFromSlot = 2;
 		queueEffect(healOp);
 	}
@@ -47193,14 +47289,22 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		if (resolvedTargetIndex != -1) {
 			currentEffectSequence.blackboard[7] = (players[resolvedTargetIndex].health > 0) ? 1 : 0;
 			int totalDamage = playedCard.baseDamage;
-			for (const auto & c : currentPlayer.discardPile)
-				if (c.isHandRelated) totalDamage += playedCard.masterFistBasePerCard;
 			if (playedCard.masterFistCountsAllZones) {
+				int count = 0;
 				for (const auto & c : currentPlayer.deck)
+					if (c.isHandRelated) count++;
+				for (const auto & c : currentPlayer.hand)
+					if (c.isHandRelated) count++;
+				for (const auto & c : currentPlayer.discardPile)
+					if (c.isHandRelated) count++;
+				for (const auto & c : currentPlayer.playedCardsPile)
+					if (c.isHandRelated) count++;
+				// In rebalanced mode, never count this instance itself, but count any other Master Fist
+				count = std::max(0, count - 1);
+				totalDamage += count * playedCard.masterFistBasePerCard;
+			} else {
+				for (const auto & c : currentPlayer.discardPile)
 					if (c.isHandRelated) totalDamage += playedCard.masterFistBasePerCard;
-				for (int hi = 0; hi < (int)currentPlayer.hand.size(); ++hi) {
-					if (hi != cardIndex && currentPlayer.hand[hi].isHandRelated) totalDamage += playedCard.masterFistBasePerCard;
-				}
 			}
 			if (currentPlayer.flurryOfFistsStacks > 0) totalDamage *= (1 + currentPlayer.flurryOfFistsStacks);
 			if (totalDamage > 0) {
@@ -51423,12 +51527,17 @@ void ofApp::spawnTracer(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, o
 	activeTracers.push_back(t);
 
 	CardType tagType = CARD_NONE;
+	bool isHealTag = false;
 	if (s_spawningTracerFromQueue && !s_pendingVisualTracerTypes.empty()) {
 		tagType = s_pendingVisualTracerTypes.front();
 		s_pendingVisualTracerTypes.pop_front();
+		if (!s_pendingVisualTracerIsHeal.empty()) {
+			isHealTag = s_pendingVisualTracerIsHeal.front();
+			s_pendingVisualTracerIsHeal.pop_front();
+		}
 	}
 	if (tagType != CARD_NONE) {
-		s_activeTracerMeta.push_back({ tagType, t.start, t.end, t.startTime, t.impactTile });
+		s_activeTracerMeta.push_back({ tagType, isHealTag, t.start, t.end, t.startTime, t.impactTile });
 	}
 
 	if (impactTile.x >= 0 && impactTile.x < BOARD_WIDTH && impactTile.y >= 0 && impactTile.y < BOARD_HEIGHT) {
@@ -59840,15 +59949,21 @@ int ofApp::getCardEstimatedDamage(const Card & c, const Player & caster, const P
 	}
 	case CARD_MASTER_FIST: {
 		baseDmg = c.baseDamage;
-		for (const auto & pileCard : caster.discardPile) {
-			if (pileCard.isHandRelated) baseDmg += c.masterFistBasePerCard;
-		}
 		if (c.masterFistCountsAllZones) {
-			for (const auto & deckCard : caster.deck) {
-				if (deckCard.isHandRelated) baseDmg += c.masterFistBasePerCard;
-			}
-			for (const auto & handCard : caster.hand) {
-				if (&handCard != &c && handCard.isHandRelated) baseDmg += c.masterFistBasePerCard;
+			int count = 0;
+			for (const auto & dc : caster.deck)
+				if (dc.isHandRelated) count++;
+			for (const auto & hc : caster.hand)
+				if (hc.isHandRelated) count++;
+			for (const auto & pc : caster.discardPile)
+				if (pc.isHandRelated) count++;
+			for (const auto & plc : caster.playedCardsPile)
+				if (plc.isHandRelated) count++;
+			count = std::max(0, count - 1);
+			baseDmg += count * c.masterFistBasePerCard;
+		} else {
+			for (const auto & pileCard : caster.discardPile) {
+				if (pileCard.isHandRelated) baseDmg += c.masterFistBasePerCard;
 			}
 		}
 		break;
