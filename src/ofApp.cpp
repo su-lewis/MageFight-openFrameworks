@@ -1187,6 +1187,227 @@ static void spawnVfx(glm::vec3 pos, int type, int count) {
 		g_pngVfx.push_back(p);
 	}
 }
+
+// --- CENTRALIZED VFX SYSTEM: GROUNDING & BILLBOARDS ---
+static float getVfxGroundY(int tileX, int tileY, const Tile boardGrid[BOARD_WIDTH][BOARD_HEIGHT], float tileSize) {
+	if (tileX >= 0 && tileX < BOARD_WIDTH && tileY >= 0 && tileY < BOARD_HEIGHT && boardGrid[tileX][tileY].hasWall) {
+		return (tileSize * 0.5f) + 0.02f;
+	}
+	return 0.02f;
+}
+
+// Ground-rooted vertical billboard: base is at y=0, stands 100% straight up, rotates around Y to face camera
+static void drawGroundedVfxBillboard(const ofCamera & cam, const ofTexture & tex, const glm::vec3 & basePos, float w, float h, float u0 = 0.0f, float v0 = 0.0f, float u1 = 1.0f, float v1 = 1.0f) {
+	if (!tex.isAllocated() || w <= 0.0f || h <= 0.0f) return;
+	float hw = w * 0.5f;
+
+	static ofMesh groundedQuad;
+	groundedQuad.clear();
+	groundedQuad.setMode(OF_PRIMITIVE_TRIANGLES);
+	groundedQuad.addVertex(glm::vec3(-hw, 0.0f, 0.0f)); // bottom-left
+	groundedQuad.addTexCoord(glm::vec2(u0, v1));
+	groundedQuad.addVertex(glm::vec3(hw, 0.0f, 0.0f)); // bottom-right
+	groundedQuad.addTexCoord(glm::vec2(u1, v1));
+	groundedQuad.addVertex(glm::vec3(hw, h, 0.0f)); // top-right
+	groundedQuad.addTexCoord(glm::vec2(u1, v0));
+	groundedQuad.addVertex(glm::vec3(-hw, h, 0.0f)); // top-left
+	groundedQuad.addTexCoord(glm::vec2(u0, v0));
+	groundedQuad.addIndex(0);
+	groundedQuad.addIndex(1);
+	groundedQuad.addIndex(2);
+	groundedQuad.addIndex(0);
+	groundedQuad.addIndex(2);
+	groundedQuad.addIndex(3);
+
+	glm::vec3 camPos = cam.getPosition();
+	float yawDeg = atan2(camPos.x - basePos.x, camPos.z - basePos.z) * RAD_TO_DEG;
+
+	ofPushMatrix();
+	ofTranslate(basePos.x, basePos.y, basePos.z);
+	ofRotateYDeg(yawDeg);
+
+	tex.bind();
+	groundedQuad.draw();
+	tex.unbind();
+
+	ofPopMatrix();
+}
+
+// Center-anchored billboard for mid-air projectiles
+static void drawVfxBillboardQuad(const ofTexture & tex, float w, float h, float u0 = 0.0f, float v0 = 0.0f, float u1 = 1.0f, float v1 = 1.0f) {
+	if (!tex.isAllocated()) return;
+	float hw = w * 0.5f;
+	float hh = h * 0.5f;
+
+	static ofMesh vfxQuad;
+	vfxQuad.clear();
+	vfxQuad.setMode(OF_PRIMITIVE_TRIANGLES);
+	vfxQuad.addVertex(glm::vec3(-hw, -hh, 0.0f));
+	vfxQuad.addTexCoord(glm::vec2(u0, v1));
+	vfxQuad.addVertex(glm::vec3(hw, -hh, 0.0f));
+	vfxQuad.addTexCoord(glm::vec2(u1, v1));
+	vfxQuad.addVertex(glm::vec3(hw, hh, 0.0f));
+	vfxQuad.addTexCoord(glm::vec2(u1, v0));
+	vfxQuad.addVertex(glm::vec3(-hw, hh, 0.0f));
+	vfxQuad.addTexCoord(glm::vec2(u0, v0));
+	vfxQuad.addIndex(0);
+	vfxQuad.addIndex(1);
+	vfxQuad.addIndex(2);
+	vfxQuad.addIndex(0);
+	vfxQuad.addIndex(2);
+	vfxQuad.addIndex(3);
+
+	tex.bind();
+	vfxQuad.draw();
+	tex.unbind();
+}
+
+// Full camera-facing billboard: directly faces the player's view (best for shields, auras, self-buffs)
+static void drawCameraFacingVfxBillboard(const ofCamera & cam, const ofTexture & tex, const glm::vec3 & centerPos, float w, float h, float u0 = 0.0f, float v0 = 0.0f, float u1 = 1.0f, float v1 = 1.0f) {
+	if (!tex.isAllocated() || w <= 0.0f || h <= 0.0f) return;
+
+	ofPushMatrix();
+	ofTranslate(centerPos.x, centerPos.y, centerPos.z);
+	ofMultMatrix(glm::mat4_cast(cam.getGlobalOrientation())); // Faces camera plane directly
+	drawVfxBillboardQuad(tex, w, h, u0, v0, u1, v1);
+	ofPopMatrix();
+}
+
+static void loadVfxImageSafe(ofImage & img, const std::string & relPath, GLint filterMode = GL_NEAREST) {
+	std::vector<std::string> paths = { relPath, "data/" + relPath, "bin/data/" + relPath };
+	for (const auto & p : paths) {
+		std::string fp = ofToDataPath(p, true);
+		if (ofFile(p).exists() || ofFile(fp).exists()) {
+			if (img.load(p) || img.load(fp)) {
+				img.setImageType(OF_IMAGE_COLOR_ALPHA);
+				img.getTexture().setTextureMinMagFilter(filterMode, filterMode);
+				img.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+				return;
+			}
+		}
+	}
+	ofLogWarning("VFX") << "Missing VFX frame: " << relPath;
+}
+
+// --- BURNING ANIMATION SYSTEM ---
+struct FireVisualState {
+	bool wasOnFire = false;
+	float stateStartTime = 0.0f;
+	int phase = 0; // 0=None, 1=Windup(0..7), 2=Loop(0..11), 3=Fade(0..7)
+};
+static std::map<int, FireVisualState> s_fireVisuals;
+static std::vector<ofImage> s_fireWindupFrames;
+static std::vector<ofImage> s_firePillarFrames;
+static std::vector<ofImage> s_fireFadeFrames;
+static bool s_fireAnimLoaded = false;
+
+static void loadFireAnimation() {
+	if (s_fireAnimLoaded) return;
+	s_fireAnimLoaded = true;
+	char buf[128];
+
+	for (int i = 0; i < 8; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Burning/fire_windup_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_fireWindupFrames.push_back(std::move(img));
+	}
+	for (int i = 0; i < 12; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Burning/flame_pillar_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_firePillarFrames.push_back(std::move(img));
+	}
+	for (int i = 0; i < 8; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Burning/flame_pillar_fade_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_fireFadeFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Burning VFX: windup=" << s_fireWindupFrames.size()
+					   << " pillar=" << s_firePillarFrames.size()
+					   << " fade=" << s_fireFadeFrames.size();
+}
+
+// --- BARRIER GAIN VFX SYSTEM ---
+static std::vector<ofImage> s_barrierFrames;
+static bool s_barrierAnimLoaded = false;
+static std::map<int, float> s_barrierVfx; // playerID -> startTime
+
+static void loadBarrierAnimation() {
+	if (s_barrierAnimLoaded) return;
+	s_barrierAnimLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 30; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Barrier/frame%04d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_barrierFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Barrier VFX frames: " << s_barrierFrames.size();
+}
+
+static void triggerBarrierVfx(int playerID) {
+	s_barrierVfx[playerID] = ofGetElapsedTimef();
+}
+
+// --- BURST OF LIGHT PROJECTILE & IMPACT VFX SYSTEM ---
+struct TracerVfxMeta {
+	CardType cardType = CARD_NONE;
+	glm::vec3 start = glm::vec3(0.0f);
+	glm::vec3 end = glm::vec3(0.0f);
+	float startTime = 0.0f;
+	glm::ivec2 impactTile = glm::ivec2(-1, -1);
+};
+struct BurstImpactVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static std::vector<ofImage> s_burstProjFrames;
+static ofImage s_burstImpactSheet;
+static bool s_burstVfxLoaded = false;
+static std::deque<CardType> s_pendingVisualTracerTypes;
+static CardType s_nextQueuedTracerCardType = CARD_NONE;
+static bool s_spawningTracerFromQueue = false;
+static std::vector<TracerVfxMeta> s_activeTracerMeta;
+static std::vector<BurstImpactVfx> s_burstImpacts;
+
+static void loadBurstOfLightVfx() {
+	if (s_burstVfxLoaded) return;
+	s_burstVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i < 6; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Burst of Light/holy_proj_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_burstProjFrames.push_back(std::move(img));
+	}
+	loadVfxImageSafe(s_burstImpactSheet, "Board/VFX/Burst of Light/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Burst of Light VFX: proj=" << s_burstProjFrames.size()
+					   << " sheet=" << (s_burstImpactSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void spawnBurstImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile) {
+	BurstImpactVfx b;
+	b.worldPos = worldPos;
+	b.tile = tile;
+	b.startTime = ofGetElapsedTimef();
+	b.fps = 18.0f;
+	s_burstImpacts.push_back(b);
+}
+
+static void clearAllBoardVfx() {
+	s_fireVisuals.clear();
+	s_barrierVfx.clear();
+	s_pendingVisualTracerTypes.clear();
+	s_nextQueuedTracerCardType = CARD_NONE;
+	s_spawningTracerFromQueue = false;
+	s_activeTracerMeta.clear();
+	s_burstImpacts.clear();
+}
 // --- SETTINGS CONTROLS (FPS PRESETS, AUDIO ARROWS & UI SCALE) ---
 static ofRectangle settingsFpsLeftBtn;
 static ofRectangle settingsFpsRightBtn;
@@ -13411,11 +13632,29 @@ void ofApp::update() {
 		for (auto it = activeTracers.begin(); it != activeTracers.end();) {
 			float elapsed = now - it->startTime;
 			if (elapsed >= it->duration) {
+				for (auto mit = s_activeTracerMeta.begin(); mit != s_activeTracerMeta.end(); ++mit) {
+					if (mit->startTime == it->startTime && mit->start == it->start && mit->end == it->end) {
+						if (mit->cardType == CARD_BURST_OF_LIGHT) {
+							glm::vec3 impactCenter = (it->impactTile.x >= 0 && it->impactTile.y >= 0)
+								? gridToWorld(it->impactTile.x, it->impactTile.y)
+								: it->end;
+							spawnBurstImpactVfx(impactCenter, it->impactTile);
+						}
+						s_activeTracerMeta.erase(mit);
+						break;
+					}
+				}
 				it = activeTracers.erase(it);
 			} else {
 				++it;
 			}
 		}
+
+		// Expire completed Burst of Light impact animations (13 frames @ 18 fps)
+		const float burstDuration = 13.0f / 18.0f;
+		s_burstImpacts.erase(std::remove_if(s_burstImpacts.begin(), s_burstImpacts.end(),
+								 [now, burstDuration](const BurstImpactVfx & b) { return (now - b.startTime) >= burstDuration; }),
+			s_burstImpacts.end());
 	}
 
 	// Update 3D VFX PNGs
@@ -19329,6 +19568,7 @@ void ofApp::setupGame() {
 	s_spellHitCorners.clear();
 	s_splashAlpha = 0.0f;
 	memset(s_splashTiles, 0, sizeof(s_splashTiles));
+	clearAllBoardVfx();
 	activeDiceRolls.clear();
 	activeFloatingTexts.clear();
 	particles.clear();
@@ -22316,29 +22556,6 @@ void ofApp::buildFloorMesh() {
 		}
 	}
 }
-// --- FIRE ANIMATION SYSTEM ---
-struct FireVisualState {
-	bool wasOnFire = false;
-	float stateStartTime = 0.0f;
-	int phase = 0; // 0=None, 1=Starting(1-3), 2=Looping(4-9), 3=Extinguishing(10-14)
-};
-static std::map<int, FireVisualState> s_fireVisuals;
-static std::vector<ofImage> s_fireAnimFrames;
-static bool s_fireAnimLoaded = false;
-
-static void loadFireAnimation() {
-	if (s_fireAnimLoaded) return;
-	for (int i = 1; i <= 14; ++i) {
-		ofImage img;
-		if (img.load("Board/VFX/fire_column_medium_" + std::to_string(i) + ".png")) {
-			img.getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
-			s_fireAnimFrames.push_back(img);
-		}
-	}
-	s_fireAnimLoaded = true;
-	ofLogNotice("VFX") << "Loaded " << s_fireAnimFrames.size() << " frames for fire animation.";
-}
-// -----------------------------
 //-----------------------------
 void ofApp::drawGame() {
 	if (currentState == STATE_DESYNC) {
@@ -22959,6 +23176,7 @@ void ofApp::drawGame() {
 		}
 
 		float now = ofGetElapsedTimef();
+		bool spellLightLitFloor = false;
 		for (const auto & tr : activeTracers) {
 			float life = (now - tr.startTime) / tr.duration;
 			if (life >= 0.0f && life <= 1.0f) {
@@ -22986,6 +23204,29 @@ void ofApp::drawGame() {
 				float spellRadius = TILE_SIZE * 3.0f;
 				float quadAtten = 1.6f / (spellRadius * spellRadius);
 				s_spellLight.setAttenuation(1.0f, 0.02f, quadAtten);
+				s_spellLight.enable();
+				spellLightLitFloor = true;
+				break;
+			}
+		}
+		if (!spellLightLitFloor) {
+			const float burstDuration = 13.0f / 18.0f;
+			for (const auto & b : s_burstImpacts) {
+				float life = (now - b.startTime) / burstDuration;
+				if (life < 0.0f || life > 1.0f) continue;
+				if (g_modifierFogOfWar && fogLocalTeam != 255) {
+					if (b.tile.x < 0 || b.tile.x >= BOARD_WIDTH || b.tile.y < 0 || b.tile.y >= BOARD_HEIGHT || !g_visibleTiles[b.tile.x][b.tile.y]) continue;
+				}
+				float boost = 2.8f * std::max(0.25f, sinf(life * PI));
+				ofColor c = getTracerColorForDamageType(DAMAGE_HOLY);
+				s_spellLight.setPosition(b.worldPos + glm::vec3(0.0f, 2.2f, 0.0f));
+				s_spellLight.setDiffuseColor(ofColor(
+					std::min(255, (int)(c.r * boost)),
+					std::min(255, (int)(c.g * boost)),
+					std::min(255, (int)(c.b * boost))));
+				s_spellLight.setSpecularColor(ofColor(220, 220, 220));
+				float spellRadius = TILE_SIZE * 3.0f;
+				s_spellLight.setAttenuation(1.0f, 0.02f, 1.6f / (spellRadius * spellRadius));
 				s_spellLight.enable();
 				break;
 			}
@@ -23132,6 +23373,7 @@ void ofApp::drawGame() {
 
 		// --- PURE DYNAMIC SPELL LIGHT (NO BANDING, NO MESH RINGS) ---
 		now = ofGetElapsedTimef();
+		bool spellLightLitUnits = false;
 		for (const auto & tr : activeTracers) {
 			float life = (now - tr.startTime) / tr.duration;
 			if (life >= 0.0f && life <= 1.0f) {
@@ -23161,6 +23403,29 @@ void ofApp::drawGame() {
 				float maxRadiusWorld = TILE_SIZE * 3.0f;
 				float quadAtten = 2.0f / (maxRadiusWorld * maxRadiusWorld);
 				s_spellLight.setAttenuation(1.0f, 0.05f, quadAtten);
+				s_spellLight.enable();
+				spellLightLitUnits = true;
+				break;
+			}
+		}
+		if (!spellLightLitUnits) {
+			const float burstDuration = 13.0f / 18.0f;
+			for (const auto & b : s_burstImpacts) {
+				float life = (now - b.startTime) / burstDuration;
+				if (life < 0.0f || life > 1.0f) continue;
+				if (g_modifierFogOfWar && fogLocalTeam != 255) {
+					if (b.tile.x < 0 || b.tile.x >= BOARD_WIDTH || b.tile.y < 0 || b.tile.y >= BOARD_HEIGHT || !g_visibleTiles[b.tile.x][b.tile.y]) continue;
+				}
+				float boost = 3.2f * std::max(0.25f, sinf(life * PI));
+				ofColor col = getTracerColorForDamageType(DAMAGE_HOLY);
+				s_spellLight.setPosition(b.worldPos + glm::vec3(0.0f, 1.4f, 0.0f));
+				s_spellLight.setDiffuseColor(ofColor(
+					std::min(255, (int)(col.r * boost)),
+					std::min(255, (int)(col.g * boost)),
+					std::min(255, (int)(col.b * boost))));
+				s_spellLight.setSpecularColor(ofColor(180, 180, 180));
+				float maxRadiusWorld = TILE_SIZE * 3.0f;
+				s_spellLight.setAttenuation(1.0f, 0.05f, 2.0f / (maxRadiusWorld * maxRadiusWorld));
 				s_spellLight.enable();
 				break;
 			}
@@ -24054,78 +24319,94 @@ void ofApp::drawGame() {
 				safePopStyle();
 			}
 
-			// 4. DRAW FIRE (14-Frame Sprite Animation)
+			// 4. DRAW BURNING (Windup -> Looping Pillar -> Fade)
 			loadFireAnimation();
 			int uniqueID = player.isMinion ? (1000 + player.summonOrder) : player.playerID;
 			FireVisualState & fvs = s_fireVisuals[uniqueID];
-			float now = ofGetElapsedTimef();
+			float nowVfx = ofGetElapsedTimef();
+			const float burnFps = 10.0f;
 
-			// State Transitions
 			if (player.onFire && !fvs.wasOnFire) {
 				fvs.wasOnFire = true;
-				fvs.phase = 1; // Start
-				fvs.stateStartTime = now;
+				fvs.phase = 1;
+				fvs.stateStartTime = nowVfx;
 			} else if (!player.onFire && fvs.wasOnFire) {
 				fvs.wasOnFire = false;
-				fvs.phase = 3; // Extinguish
-				fvs.stateStartTime = now;
+				fvs.phase = 3;
+				fvs.stateStartTime = nowVfx;
 			}
 
-			// Render active phase with unified, relaxed speed
-			if (fvs.phase != 0 && !s_fireAnimFrames.empty()) {
-				float elapsed = now - fvs.stateStartTime;
-				int drawIdx = -1;
-				const float fireFps = 6.0f; // Uniform, relaxed animation speed across all phases
-
-				if (fvs.phase == 1) { // Starting: Frames 1-3 (idx 0-2)
-					int frame = (int)(elapsed * fireFps);
-					if (frame > 2) {
-						fvs.phase = 2; // Transition to loop
-						fvs.stateStartTime = now;
-						drawIdx = 3;
-					} else {
-						drawIdx = frame;
-					}
-				} else if (fvs.phase == 2) { // Looping: Frames 4-9 (idx 3-8)
-					int frame = (int)(elapsed * fireFps);
-					drawIdx = 3 + (frame % 6);
-				} else if (fvs.phase == 3) { // Extinguishing: Frames 10-14 (idx 9-13)
-					int frame = (int)(elapsed * fireFps);
-					if (frame > 4) {
-						fvs.phase = 0; // Finished
-					} else {
-						drawIdx = 9 + frame;
-					}
+			const ofImage * burnImg = nullptr;
+			if (fvs.phase == 1) {
+				int frame = (int)((nowVfx - fvs.stateStartTime) * burnFps);
+				if (frame >= (int)s_fireWindupFrames.size()) {
+					fvs.phase = 2;
+					fvs.stateStartTime = nowVfx;
+					if (!s_firePillarFrames.empty()) burnImg = &s_firePillarFrames[0];
+				} else if (frame >= 0) {
+					burnImg = &s_fireWindupFrames[frame];
 				}
+			} else if (fvs.phase == 2 && !s_firePillarFrames.empty()) {
+				int frame = ((int)((nowVfx - fvs.stateStartTime) * burnFps)) % (int)s_firePillarFrames.size();
+				burnImg = &s_firePillarFrames[frame];
+			} else if (fvs.phase == 3) {
+				int frame = (int)((nowVfx - fvs.stateStartTime) * burnFps);
+				if (frame >= (int)s_fireFadeFrames.size()) {
+					fvs.phase = 0;
+				} else if (frame >= 0) {
+					burnImg = &s_fireFadeFrames[frame];
+				}
+			}
 
-				if (drawIdx >= 0 && drawIdx < (int)s_fireAnimFrames.size()) {
-					ofPushMatrix();
+			float unitGroundY = getVfxGroundY(player.x, player.y, board, TILE_SIZE);
+			if (player.inGhostForm) {
+				unitGroundY = std::max(unitGroundY, pos.y);
+			}
 
-					float imgW = s_fireAnimFrames[drawIdx].getWidth();
-					float imgH = s_fireAnimFrames[drawIdx].getHeight();
-					float aspect = (imgH > 0.0f) ? (imgW / imgH) : 1.0f;
+			if (burnImg && burnImg->isAllocated()) {
+				float aspect = (burnImg->getHeight() > 0.0f) ? (burnImg->getWidth() / burnImg->getHeight()) : 1.0f;
+				float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+				float h = 9.0f * scaleMult;
+				float w = h * aspect;
 
-					float baseH = 12.0f;
-					float baseW = baseH * aspect;
+				ofPushStyle();
+				ofDisableLighting();
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+				ofSetColor(255, 255, 255, 255);
 
-					int scaleInt = 1;
-					if (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) {
-						scaleInt = 2;
+				// Grounded directly at unit feet and stands straight up
+				drawGroundedVfxBillboard(activeCam, burnImg->getTexture(), glm::vec3(pos.x, unitGroundY, pos.z), w, h);
+
+				safePopStyle();
+			}
+
+			// 4b. DRAW BARRIER GAIN VFX (31 frames - faces player/camera directly over unit)
+			{
+				auto barIt = s_barrierVfx.find(player.playerID);
+				if (barIt != s_barrierVfx.end()) {
+					loadBarrierAnimation();
+					const float barrierFps = 26.0f;
+					int frame = (int)((nowVfx - barIt->second) * barrierFps);
+					if (frame >= (int)s_barrierFrames.size()) {
+						s_barrierVfx.erase(barIt);
+					} else if (frame >= 0 && s_barrierFrames[frame].isAllocated()) {
+						const ofImage & bImg = s_barrierFrames[frame];
+						float aspect = (bImg.getHeight() > 0.0f) ? (bImg.getWidth() / bImg.getHeight()) : 1.0f;
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 8.5f * scaleMult;
+						float w = h * aspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						// Centered cleanly around the unit model, directly facing the player's view
+						glm::vec3 barrierCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, bImg.getTexture(), barrierCenter, w, h);
+
+						safePopStyle();
 					}
-
-					float w = baseW * (float)scaleInt;
-					float h = baseH * (float)scaleInt;
-
-					ofTranslate(pos.x, pos.y + (h / 2.0f), pos.z + 0.15f);
-
-					glm::vec3 camPos = activeCam.getPosition();
-					float angle = atan2(camPos.x - pos.x, camPos.z - pos.z) * RAD_TO_DEG;
-					ofRotateYDeg(angle);
-
-					ofEnableBlendMode(OF_BLENDMODE_ALPHA);
-					ofSetColor(255);
-					s_fireAnimFrames[drawIdx].draw(-w / 2.0f, -h / 2.0f, w, h);
-					ofPopMatrix();
 				}
 			}
 
@@ -25535,6 +25816,67 @@ void ofApp::drawGame() {
 					if (!startVisible && !impactVisible) continue;
 				}
 
+				bool isBurstProj = false;
+				for (const auto & meta : s_activeTracerMeta) {
+					if (meta.startTime == tr.startTime && meta.start == tr.start && meta.end == tr.end && meta.cardType == CARD_BURST_OF_LIGHT) {
+						isBurstProj = true;
+						break;
+					}
+				}
+
+				if (isBurstProj) {
+					loadBurstOfLightVfx();
+					glm::vec3 projPos = tr.start + (tr.end - tr.start) * life;
+					projPos.y = 1.4f;
+
+					bool projVisible = true;
+					if (g_modifierFogOfWar && tracerLocalTeam != 255) {
+						glm::vec2 pg = worldToGrid(projPos);
+						int pgx = (int)pg.x;
+						int pgy = (int)pg.y;
+						if (pgx < 0 || pgx >= BOARD_WIDTH || pgy < 0 || pgy >= BOARD_HEIGHT || !g_visibleTiles[pgx][pgy]) {
+							projVisible = false;
+						}
+					}
+
+					if (projVisible && !s_burstProjFrames.empty()) {
+						int fIdx = ((int)((now - tr.startTime) * 15.0f)) % (int)s_burstProjFrames.size();
+						const ofImage & pImg = s_burstProjFrames[fIdx];
+						if (pImg.isAllocated()) {
+							float aspect = (pImg.getHeight() > 0.0f) ? (pImg.getWidth() / pImg.getHeight()) : 1.0f;
+							float h = 2.6f;
+							float w = h * aspect;
+
+							glm::vec3 dir3D = tr.end - tr.start;
+							dir3D.y = 0.0f;
+							float dLen = glm::length(dir3D);
+							float angleDeg = 0.0f;
+							if (dLen > 0.001f) {
+								dir3D /= dLen;
+								float px = glm::dot(dir3D, activeCam.getXAxis());
+								float py = glm::dot(dir3D, activeCam.getYAxis());
+								angleDeg = atan2(py, px) * RAD_TO_DEG;
+							}
+
+							ofPushStyle();
+							safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+							glDepthMask(GL_FALSE);
+							ofSetColor(255, 255, 255, 255);
+
+							ofPushMatrix();
+							ofTranslate(projPos.x, projPos.y, projPos.z);
+							ofMultMatrix(glm::mat4_cast(activeCam.getGlobalOrientation()));
+							ofRotateZDeg(angleDeg);
+							drawVfxBillboardQuad(pImg.getTexture(), w, h);
+							ofPopMatrix();
+
+							glDepthMask(GL_TRUE);
+							safePopStyle();
+						}
+					}
+					continue;
+				}
+
 				float alpha = 1.0f - life;
 				ofColor col = tr.color;
 				col.a = (unsigned char)(ofClamp(alpha, 0.0f, 1.0f) * 255);
@@ -25576,6 +25918,48 @@ void ofApp::drawGame() {
 					ofSetColor(col);
 					ofDrawCircle(0, 0, (TILE_SIZE * 0.18f) * pulse);
 					ofPopMatrix();
+				}
+			}
+
+			// Draw Burst of Light impact spritesheet (640x240: 8 top + 5 bottom = 13 frames)
+			if (!s_burstImpacts.empty()) {
+				loadBurstOfLightVfx();
+				if (s_burstImpactSheet.isAllocated()) {
+					int impactLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					const float frameAspect = (s_burstImpactSheet.getWidth() / 8.0f) / std::max(1.0f, s_burstImpactSheet.getHeight() / 2.0f);
+					const float h = 9.0f;
+					const float w = h * frameAspect;
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & b : s_burstImpacts) {
+						if (g_modifierFogOfWar && impactLocalTeam != 255) {
+							if (b.tile.x < 0 || b.tile.x >= BOARD_WIDTH || b.tile.y < 0 || b.tile.y >= BOARD_HEIGHT || !g_visibleTiles[b.tile.x][b.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - b.startTime) * b.fps);
+						if (f < 0 || f >= 13) continue;
+
+						int col = f % 8;
+						int row = f / 8; // 0 for frames 0..7 (top), 1 for frames 8..12 (bottom)
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
+
+						float groundY = getVfxGroundY(b.tile.x, b.tile.y, board, TILE_SIZE);
+						glm::vec3 base(b.worldPos.x, groundY, b.worldPos.z);
+
+						// Grounded directly on the hit tile and stands straight up
+						drawGroundedVfxBillboard(activeCam, s_burstImpactSheet.getTexture(), base, w, h, u0, v0, u1, v1);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
 				}
 			}
 
@@ -30532,6 +30916,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 				activeDiscardCardAnimations.clear();
 				activeShuffleAnimations.clear();
 				activeDraftPickedMoves.clear();
+				clearAllBoardVfx();
 				activeTracers.clear();
 				visualEvents.clear();
 				isPlayerAnimating = false;
@@ -33573,6 +33958,7 @@ void ofApp::mouseDragged(int x, int y, int button) {
 			activeStolenCardAnimations.clear();
 			activePlayedCardAnimations.clear();
 			activeRemovedCardAnimations.clear();
+			clearAllBoardVfx();
 			activeTracers.clear();
 			visualEvents.clear();
 			isPlayerAnimating = false;
@@ -36912,6 +37298,35 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 			const Card * bolCard = findCardByName("Burst of Light");
 			int dmgVal = (bolCard && bolCard->baseDamage > 0) ? bolCard->baseDamage : 3;
 			int healVal = (bolCard && (bolCard->baseHeal > 0 || bolCard->healAmount > 0)) ? (bolCard->baseHeal > 0 ? bolCard->baseHeal : bolCard->healAmount) : 3;
+
+			if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()
+				&& interactionTargetIndex >= 0 && interactionTargetIndex < (int)players.size()) {
+				Player & caster = players[currentPlayerIndex];
+				Player & tgt = players[interactionTargetIndex];
+				currentCardOutcome.primaryTarget = { tgt.x, tgt.y };
+
+				if (interactionTargetIndex != currentPlayerIndex) {
+					auto clearRay = getClearLosRay(glm::vec2((float)caster.x, (float)caster.y), glm::vec2((float)tgt.x, (float)tgt.y), CARD_BURST_OF_LIGHT);
+					glm::vec3 worldStart, worldEnd;
+					computeTracerEndpoints(clearRay.start, clearRay.end, worldStart, worldEnd);
+
+					// Aim projectile into the exact center of the target unit's tile
+					glm::vec3 targetCenter = gridToWorld(tgt.x, tgt.y) + glm::vec3(0.0f, 1.4f, 0.0f);
+					worldEnd = targetCenter;
+					worldStart.y = 1.4f;
+
+					if (!headless && !isFastForwarding) {
+						s_nextQueuedTracerCardType = CARD_BURST_OF_LIGHT;
+						queueVisualTracer(worldStart, worldEnd, getTracerColorForDamageType(DAMAGE_HOLY), 0.8f);
+					}
+					EffectOp wait = {};
+					wait.type = EffectOpType::WAIT_VISUAL;
+					wait.data.damage.fixedDamage = 0; // 0.8s (48 ticks) matching projectile flight
+					queueEffect(wait);
+				} else if (!headless && !isFastForwarding) {
+					spawnBurstImpactVfx(gridToWorld(tgt.x, tgt.y), glm::ivec2(tgt.x, tgt.y));
+				}
+			}
 
 			if (interactionMenuChoice == "damage") {
 				EffectOp dmgOp = {};
@@ -44255,8 +44670,11 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.barrier += delta;
 				if (delta != 0) {
 					if (delta > 0) {
-						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
-							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
+						if (!headless && !isFastForwarding) {
+							triggerBarrierVfx(target.playerID);
+							if (isPlayer2DKnight(target)) {
+								trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
+							}
 						}
 						int expCycle = globalTurnCounter + 1;
 						if (targetIndex < currentPlayerIndex) expCycle = globalTurnCounter + 2;
@@ -44623,6 +45041,7 @@ void ofApp::processVisualEvents() {
 		for (auto & ev : visualEvents)
 			ev.completed = true;
 		visualEvents.clear();
+		clearAllBoardVfx();
 		activeDiceRolls.clear();
 		activeCardDisplays.clear();
 		s_secondaryCardVisuals.clear();
@@ -44694,7 +45113,9 @@ void ofApp::processVisualEvents() {
 		// Spawn tracer once then wait its duration
 		if (!ev.spawned) {
 			glm::ivec2 impact = transformWorldToGrid(ev.endPos);
+			s_spawningTracerFromQueue = true;
 			spawnTracer(ev.startPos, ev.endPos, impact, ev.color, ev.duration);
+			s_spawningTracerFromQueue = false;
 			ev.spawned = true;
 			ev.startTime = now;
 		}
@@ -44829,6 +45250,8 @@ void ofApp::queueVisualTracer(glm::vec3 start, glm::vec3 end, ofColor color, flo
 	ev.endPos = end;
 	ev.color = color;
 	ev.duration = duration;
+	s_pendingVisualTracerTypes.push_back(s_nextQueuedTracerCardType);
+	s_nextQueuedTracerCardType = CARD_NONE;
 	queueVisualEvent(ev);
 }
 
@@ -50999,6 +51422,15 @@ void ofApp::spawnTracer(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, o
 
 	activeTracers.push_back(t);
 
+	CardType tagType = CARD_NONE;
+	if (s_spawningTracerFromQueue && !s_pendingVisualTracerTypes.empty()) {
+		tagType = s_pendingVisualTracerTypes.front();
+		s_pendingVisualTracerTypes.pop_front();
+	}
+	if (tagType != CARD_NONE) {
+		s_activeTracerMeta.push_back({ tagType, t.start, t.end, t.startTime, t.impactTile });
+	}
+
 	if (impactTile.x >= 0 && impactTile.x < BOARD_WIDTH && impactTile.y >= 0 && impactTile.y < BOARD_HEIGHT) {
 		int ownerID = 0;
 		if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
@@ -53747,6 +54179,7 @@ void ofApp::cleanupGame() {
 	s_spellHitCorners.clear();
 	s_splashAlpha = 0.0f;
 	memset(s_splashTiles, 0, sizeof(s_splashTiles));
+	clearAllBoardVfx();
 	activeDiceRolls.clear();
 	activeCardDisplays.clear();
 	s_secondaryCardVisuals.clear();
