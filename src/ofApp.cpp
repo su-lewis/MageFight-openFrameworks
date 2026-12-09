@@ -1355,6 +1355,7 @@ static void triggerBarrierVfx(int playerID) {
 struct TracerVfxMeta {
 	CardType cardType = CARD_NONE;
 	bool isHeal = false;
+	int targetPlayerID = -1;
 	glm::vec3 start = glm::vec3(0.0f);
 	glm::vec3 end = glm::vec3(0.0f);
 	float startTime = 0.0f;
@@ -1366,6 +1367,7 @@ struct BurstImpactVfx {
 	float startTime = 0.0f;
 	float fps = 18.0f;
 };
+
 static std::vector<ofImage> s_burstProjFrames;
 static ofImage s_burstImpactSheet;
 static bool s_burstVfxLoaded = false;
@@ -1373,11 +1375,14 @@ static bool s_burstVfxLoaded = false;
 static ofImage s_healImpactSheet;
 static bool s_healVfxLoaded = false;
 static std::map<int, float> s_healVfx; // playerID -> startTime
+static std::map<int, int> s_tracerWillTriggerHealCount; // playerID -> pending tracer heal count
 
 static std::deque<CardType> s_pendingVisualTracerTypes;
 static std::deque<bool> s_pendingVisualTracerIsHeal;
+static std::deque<int> s_pendingVisualTracerTargetPlayerIDs;
 static CardType s_nextQueuedTracerCardType = CARD_NONE;
 static bool s_nextQueuedTracerIsHeal = false;
+static int s_nextQueuedTracerTargetPlayerID = -1;
 static bool s_spawningTracerFromQueue = false;
 
 static std::vector<TracerVfxMeta> s_activeTracerMeta;
@@ -1423,10 +1428,13 @@ static void clearAllBoardVfx() {
 	s_fireVisuals.clear();
 	s_barrierVfx.clear();
 	s_healVfx.clear();
+	s_tracerWillTriggerHealCount.clear();
 	s_pendingVisualTracerTypes.clear();
 	s_pendingVisualTracerIsHeal.clear();
+	s_pendingVisualTracerTargetPlayerIDs.clear();
 	s_nextQueuedTracerCardType = CARD_NONE;
 	s_nextQueuedTracerIsHeal = false;
+	s_nextQueuedTracerTargetPlayerID = -1;
 	s_spawningTracerFromQueue = false;
 	s_activeTracerMeta.clear();
 	s_burstImpacts.clear();
@@ -13664,11 +13672,21 @@ void ofApp::update() {
 			if (elapsed >= it->duration) {
 				for (auto mit = s_activeTracerMeta.begin(); mit != s_activeTracerMeta.end(); ++mit) {
 					if (mit->startTime == it->startTime && mit->start == it->start && mit->end == it->end) {
-						if (mit->cardType == CARD_BURST_OF_LIGHT && !mit->isHeal) {
-							glm::vec3 impactCenter = (it->impactTile.x >= 0 && it->impactTile.y >= 0)
-								? gridToWorld(it->impactTile.x, it->impactTile.y)
-								: it->end;
-							spawnBurstImpactVfx(impactCenter, it->impactTile);
+						if (mit->cardType == CARD_BURST_OF_LIGHT) {
+							if (mit->isHeal) {
+								if (mit->targetPlayerID != -1) {
+									triggerHealVfx(mit->targetPlayerID);
+								}
+							} else {
+								glm::vec3 impactCenter = (it->impactTile.x >= 0 && it->impactTile.y >= 0)
+									? gridToWorld(it->impactTile.x, it->impactTile.y)
+									: it->end;
+								spawnBurstImpactVfx(impactCenter, it->impactTile);
+							}
+						} else if (mit->cardType == CARD_HEAL || mit->cardType == CARD_LESSER_HEAL) {
+							if (mit->targetPlayerID != -1) {
+								triggerHealVfx(mit->targetPlayerID);
+							}
 						}
 						s_activeTracerMeta.erase(mit);
 						break;
@@ -24434,6 +24452,37 @@ void ofApp::drawGame() {
 						// Centered cleanly around the unit model, directly facing the player's view
 						glm::vec3 barrierCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
 						drawCameraFacingVfxBillboard(activeCam, bImg.getTexture(), barrierCenter, w, h);
+
+						safePopStyle();
+					}
+				}
+			}
+
+			// 4c. DRAW HEAL GAIN VFX (10 frames - faces player/camera directly over unit, like Dispel/Barrier)
+			{
+				auto healIt = s_healVfx.find(player.playerID);
+				if (healIt != s_healVfx.end()) {
+					loadHealVfx();
+					const float healFps = 16.0f;
+					int f = (int)((nowVfx - healIt->second) * healFps);
+					if (f >= 10) {
+						s_healVfx.erase(healIt);
+					} else if (f >= 0 && s_healImpactSheet.isAllocated()) {
+						float frameAspect = (s_healImpactSheet.getWidth() / 10.0f) / std::max(1.0f, (float)s_healImpactSheet.getHeight());
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 5.5f * scaleMult;
+						float w = h * frameAspect;
+
+						float u0 = (float)f / 10.0f;
+						float u1 = (float)(f + 1) / 10.0f;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 healCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, s_healImpactSheet.getTexture(), healCenter, w, h, u0, 0.0f, u1, 1.0f);
 
 						safePopStyle();
 					}
@@ -37381,6 +37430,10 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 					if (!headless && !isFastForwarding) {
 						s_nextQueuedTracerCardType = CARD_BURST_OF_LIGHT;
 						s_nextQueuedTracerIsHeal = isHealChoice;
+						s_nextQueuedTracerTargetPlayerID = tgt.playerID;
+						if (isHealChoice) {
+							s_tracerWillTriggerHealCount[tgt.playerID]++;
+						}
 						queueVisualTracer(worldStart, worldEnd, getTracerColorForDamageType(DAMAGE_HOLY), 0.8f);
 					}
 					EffectOp wait = {};
@@ -44568,6 +44621,10 @@ bool ofApp::processEffectOp(EffectOp & op) {
 
 				if (isSpike) g_pendingShellSpikes += std::max(1, target.tortoiseFormCard.value);
 			} else {
+				auto tIt = s_tracerWillTriggerHealCount.find(target.playerID);
+				if (tIt != s_tracerWillTriggerHealCount.end() && tIt->second > 0) {
+					tIt->second--;
+				}
 				queueFloatingTextVisual(tPos, "Full HP", ofColor::gray);
 			}
 		}
@@ -44693,7 +44750,12 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			case 0: // HP
 				target.health = std::max(0, std::min(target.health + delta, target.maxHealth));
 				if (delta > 0 && !headless && !isFastForwarding) {
-					triggerHealVfx(target.playerID);
+					auto tIt = s_tracerWillTriggerHealCount.find(target.playerID);
+					if (tIt != s_tracerWillTriggerHealCount.end() && tIt->second > 0) {
+						tIt->second--; // Handled on orb impact in update()
+					} else {
+						triggerHealVfx(target.playerID);
+					}
 				}
 				if (delta < 0 && target.health > 0 && !headless && !isFastForwarding && isPlayer2DKnight(target)) {
 					trigger2DKnightAnim(target.playerID, KNIGHT_HURT);
@@ -45319,8 +45381,10 @@ void ofApp::queueVisualTracer(glm::vec3 start, glm::vec3 end, ofColor color, flo
 	ev.duration = duration;
 	s_pendingVisualTracerTypes.push_back(s_nextQueuedTracerCardType);
 	s_pendingVisualTracerIsHeal.push_back(s_nextQueuedTracerIsHeal);
+	s_pendingVisualTracerTargetPlayerIDs.push_back(s_nextQueuedTracerTargetPlayerID);
 	s_nextQueuedTracerCardType = CARD_NONE;
 	s_nextQueuedTracerIsHeal = false;
+	s_nextQueuedTracerTargetPlayerID = -1;
 	queueVisualEvent(ev);
 }
 
@@ -46639,6 +46703,8 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 					if (!headless && !isFastForwarding) {
 						s_nextQueuedTracerCardType = playedCard.type;
 						s_nextQueuedTracerIsHeal = true;
+						s_nextQueuedTracerTargetPlayerID = tgt.playerID;
+						s_tracerWillTriggerHealCount[tgt.playerID]++;
 						queueVisualTracer(worldStart, worldEnd, getTracerColorForDamageType(DAMAGE_HOLY), 0.8f);
 					}
 					EffectOp wait = {};
@@ -51528,6 +51594,7 @@ void ofApp::spawnTracer(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, o
 
 	CardType tagType = CARD_NONE;
 	bool isHealTag = false;
+	int tagTargetPlayerID = -1;
 	if (s_spawningTracerFromQueue && !s_pendingVisualTracerTypes.empty()) {
 		tagType = s_pendingVisualTracerTypes.front();
 		s_pendingVisualTracerTypes.pop_front();
@@ -51535,9 +51602,13 @@ void ofApp::spawnTracer(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, o
 			isHealTag = s_pendingVisualTracerIsHeal.front();
 			s_pendingVisualTracerIsHeal.pop_front();
 		}
+		if (!s_pendingVisualTracerTargetPlayerIDs.empty()) {
+			tagTargetPlayerID = s_pendingVisualTracerTargetPlayerIDs.front();
+			s_pendingVisualTracerTargetPlayerIDs.pop_front();
+		}
 	}
 	if (tagType != CARD_NONE) {
-		s_activeTracerMeta.push_back({ tagType, isHealTag, t.start, t.end, t.startTime, t.impactTile });
+		s_activeTracerMeta.push_back({ tagType, isHealTag, tagTargetPlayerID, t.start, t.end, t.startTime, t.impactTile });
 	}
 
 	if (impactTile.x >= 0 && impactTile.x < BOARD_WIDTH && impactTile.y >= 0 && impactTile.y < BOARD_HEIGHT) {
