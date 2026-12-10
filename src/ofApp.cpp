@@ -802,6 +802,9 @@ static void loadMaxHealthVfx();
 static void loadMinionDeathVfx();
 static void loadMinionSummonVfx();
 static void loadParalysisVfx();
+static void loadReplicateVfx();
+static void loadResurrectVfx();
+static void loadRockCrushVfx();
 static void loadFullRestoreVfx();
 static void loadHastenVfx();
 static void loadPhysicalHitVfx();
@@ -990,6 +993,9 @@ static void loadSpellUiAssets() {
 	loadMinionDeathVfx();
 	loadMinionSummonVfx();
 	loadParalysisVfx();
+	loadReplicateVfx();
+	loadResurrectVfx();
+	loadRockCrushVfx();
 	loadFullRestoreVfx();
 	loadHastenVfx();
 	loadPhysicalHitVfx();
@@ -2329,6 +2335,65 @@ static void loadPsionicWaveVfx() {
 					   << " storm=" << (s_psionicStormSheet.isAllocated() ? "YES" : "NO");
 }
 
+// --- REPLICATE VFX (448x144: 8 top + 5 bottom = 13 frames - flat on caster) ---
+static ofImage s_replicateSheet;
+static bool s_replicateVfxLoaded = false;
+static std::map<int, float> s_replicateVfx; // playerID -> startTime
+
+static void loadReplicateVfx() {
+	if (s_replicateVfxLoaded) return;
+	s_replicateVfxLoaded = true;
+	loadVfxImageSafe(s_replicateSheet, "Board/VFX/Replicate/Replicate.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Replicate VFX: " << (s_replicateSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerReplicateVfx(int playerID) {
+	loadReplicateVfx();
+	s_replicateVfx[playerID] = ofGetElapsedTimef();
+}
+
+// --- RESURRECT VFX (384x240: 8 + 8 + 4 = 20 frames - upright on resurrected unit) ---
+static ofImage s_resurrectSheet;
+static bool s_resurrectVfxLoaded = false;
+static std::map<int, float> s_resurrectVfx; // playerID -> startTime
+
+static void loadResurrectVfx() {
+	if (s_resurrectVfxLoaded) return;
+	s_resurrectVfxLoaded = true;
+	loadVfxImageSafe(s_resurrectSheet, "Board/VFX/Resurrect/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Resurrect VFX: " << (s_resurrectSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerResurrectVfx(int playerID) {
+	loadResurrectVfx();
+	s_resurrectVfx[playerID] = ofGetElapsedTimef();
+}
+
+// --- ROCK CRUSH VFX (1024x192: 8 + 8 + 5 = 21 frames - on target unit tile) ---
+struct RockCrushVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	float startTime = 0.0f;
+	float fps = 20.0f;
+};
+
+static ofImage s_rockCrushSheet;
+static bool s_rockCrushVfxLoaded = false;
+static std::vector<RockCrushVfx> s_rockCrushVfx;
+
+static void loadRockCrushVfx() {
+	if (s_rockCrushVfxLoaded) return;
+	s_rockCrushVfxLoaded = true;
+	loadVfxImageSafe(s_rockCrushSheet, "Board/VFX/Rock Crush/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Rock Crush VFX: " << (s_rockCrushSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerRockCrushVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
+	loadRockCrushVfx();
+	s_rockCrushVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), 20.0f });
+}
+
 static void loadKeyPickupVfx() {
 	if (s_keyPickupVfxLoaded) return;
 	s_keyPickupVfxLoaded = true;
@@ -2449,6 +2514,9 @@ static void clearAllBoardVfx() {
 	s_psionicCastVfx.clear();
 	s_psionicProjVfx.clear();
 	s_psionicStormRings.clear();
+	s_replicateVfx.clear();
+	s_resurrectVfx.clear();
+	s_rockCrushVfx.clear();
 	s_fireVisuals.clear();
 	s_barrierVfx.clear();
 	s_healVfx.clear();
@@ -9050,6 +9118,10 @@ void ofApp::applyReplicateCopyToHand(Player & caster, const Card & playedCard) {
 	// Push to hand immediately to guarantee lockstep safety and accurate checksums
 	caster.hand.push_back(duplicateCard);
 
+	if (!headless && !isFastForwarding) {
+		triggerReplicateVfx(caster.playerID);
+	}
+
 	DrawCardAnimation anim;
 	anim.card = duplicateCard;
 	anim.startTime = ofGetElapsedTimef();
@@ -9780,7 +9852,9 @@ void ofApp::applyDamageWithMitigationsQueued(Player & target, int baseDamage, Da
 		g_lastDamagerMap[target.playerID] = attackerOwnerID;
 
 		if (type == DAMAGE_PHYSICAL && target.health > 0 && !headless && !isFastForwarding) {
-			triggerPhysicalHitVfx(gridToWorld(target.x, target.y), glm::ivec2(target.x, target.y), target.playerID, remaining >= 3);
+			if (currentCardOutcome.cardType != CARD_ROCK_CRUSH) {
+				triggerPhysicalHitVfx(gridToWorld(target.x, target.y), glm::ivec2(target.x, target.y), target.playerID, remaining >= 3);
+			}
 		} else if (type == DAMAGE_POISON && target.health > 0 && !headless && !isFastForwarding) {
 			triggerPoisonBurstVfx(target.playerID);
 		}
@@ -14908,6 +14982,10 @@ void ofApp::update() {
 		s_drainPunchVfx.erase(std::remove_if(s_drainPunchVfx.begin(), s_drainPunchVfx.end(),
 								  [now](const DrainPunchVfx & dp) { return (now - dp.startTime) >= (12.0f / dp.fps); }),
 			s_drainPunchVfx.end());
+
+		s_rockCrushVfx.erase(std::remove_if(s_rockCrushVfx.begin(), s_rockCrushVfx.end(),
+								 [now](const RockCrushVfx & rc) { return (now - rc.startTime) >= (21.0f / rc.fps); }),
+			s_rockCrushVfx.end());
 
 		s_etherealImpacts.erase(std::remove_if(s_etherealImpacts.begin(), s_etherealImpacts.end(),
 									[now](const EtherealImpactVfx & e) { return (now - e.startTime) >= (12.0f / e.fps); }),
@@ -26167,7 +26245,7 @@ void ofApp::drawGame() {
 				}
 			}
 
-			// 4c-2. DRAW POISON BURST VFX (17 frames [128x128] - facing camera on Add Poison & poison damage)
+			// 4c-2. DRAW POISON BURST VFX (17 frames [128x128] - upright on Add Poison & poison damage)
 			{
 				auto pbIt = s_poisonBurstVfx.find(player.playerID);
 				if (pbIt != s_poisonBurstVfx.end()) {
@@ -26180,7 +26258,7 @@ void ofApp::drawGame() {
 						const ofImage & pbImg = s_poisonBurstFrames[frame];
 						float aspect = (pbImg.getHeight() > 0.0f) ? (pbImg.getWidth() / pbImg.getHeight()) : 1.0f;
 						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
-						float h = 7.5f * scaleMult;
+						float h = 8.0f * scaleMult;
 						float w = h * aspect;
 
 						ofPushStyle();
@@ -26188,8 +26266,76 @@ void ofApp::drawGame() {
 						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 						ofSetColor(255, 255, 255, 255);
 
-						glm::vec3 pbCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
-						drawCameraFacingVfxBillboard(activeCam, pbImg.getTexture(), pbCenter, w, h);
+						drawGroundedVfxBillboard(activeCam, pbImg.getTexture(), glm::vec3(pos.x, unitGroundY, pos.z), w, h);
+
+						safePopStyle();
+					}
+				}
+			}
+
+			// 4c-3. DRAW REPLICATE VFX (448x144: 8 top + 5 bottom = 13 frames - flat on caster)
+			{
+				auto repIt = s_replicateVfx.find(player.playerID);
+				if (repIt != s_replicateVfx.end()) {
+					loadReplicateVfx();
+					const float repFps = 16.0f;
+					int f = (int)((nowVfx - repIt->second) * repFps);
+					if (f >= 13) {
+						s_replicateVfx.erase(repIt);
+					} else if (f >= 0 && s_replicateSheet.isAllocated()) {
+						int col = f % 8;
+						int row = f / 8;
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
+
+						float frameAspect = (s_replicateSheet.getWidth() / 8.0f) / std::max(1.0f, s_replicateSheet.getHeight() / 2.0f);
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 7.0f * scaleMult;
+						float w = h * frameAspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 repCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, s_replicateSheet.getTexture(), repCenter, w, h, u0, v0, u1, v1);
+
+						safePopStyle();
+					}
+				}
+			}
+
+			// 4c-4. DRAW RESURRECT VFX (384x240: 8 + 8 + 4 = 20 frames - upright on resurrected unit)
+			{
+				auto resIt = s_resurrectVfx.find(player.playerID);
+				if (resIt != s_resurrectVfx.end()) {
+					loadResurrectVfx();
+					const float resFps = 18.0f;
+					int f = (int)((nowVfx - resIt->second) * resFps);
+					if (f >= 20) {
+						s_resurrectVfx.erase(resIt);
+					} else if (f >= 0 && s_resurrectSheet.isAllocated()) {
+						int col = f % 8;
+						int row = f / 8;
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 3.0f;
+						float v1 = (float)(row + 1) / 3.0f;
+
+						float frameAspect = (s_resurrectSheet.getWidth() / 8.0f) / std::max(1.0f, s_resurrectSheet.getHeight() / 3.0f);
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 8.5f * scaleMult;
+						float w = h * frameAspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						drawGroundedVfxBillboard(activeCam, s_resurrectSheet.getTexture(), glm::vec3(pos.x, unitGroundY, pos.z), w, h, u0, v0, u1, v1);
 
 						safePopStyle();
 					}
@@ -28751,6 +28897,47 @@ void ofApp::drawGame() {
 						float w = h * aspect;
 
 						drawCameraFacingVfxBillboard(activeCam, mImg.getTexture(), center, w, h);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			// Draw Rock Crush VFX on target unit tile (1024x192: 8 + 8 + 5 = 21 frames)
+			if (!s_rockCrushVfx.empty()) {
+				loadRockCrushVfx();
+				if (s_rockCrushSheet.isAllocated()) {
+					int rcLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_rockCrushSheet.getWidth() / 8.0f) / std::max(1.0f, s_rockCrushSheet.getHeight() / 3.0f);
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & rc : s_rockCrushVfx) {
+						if (g_modifierFogOfWar && rcLocalTeam != 255) {
+							if (rc.tile.x < 0 || rc.tile.x >= BOARD_WIDTH || rc.tile.y < 0 || rc.tile.y >= BOARD_HEIGHT || !g_visibleTiles[rc.tile.x][rc.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - rc.startTime) * rc.fps);
+						if (f < 0 || f >= 21) continue;
+
+						int col = f % 8;
+						int row = f / 8;
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 3.0f;
+						float v1 = (float)(row + 1) / 3.0f;
+
+						float scaleMult = 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(rc.worldPos, rc.tile, rc.targetPlayerID, scaleMult);
+						float h = 4.5f * scaleMult;
+						float w = h * frameAspect;
+
+						drawCameraFacingVfxBillboard(activeCam, s_rockCrushSheet.getTexture(), center, w, h, u0, v0, u1, v1);
 					}
 
 					glDepthMask(GL_TRUE);
@@ -41981,6 +42168,9 @@ void ofApp::simulationTick() {
 												p.health = 0;
 											}
 											resurrected = true;
+											if (!headless && !isFastForwarding) {
+												triggerResurrectVfx(dying.playerID);
+											}
 											queueFloatingTextVisual(gridToWorld(dying.x, dying.y), "Faerie Resurrection!", ofColor::aqua);
 											ofLogNotice("Faerie") << "Unit " << dying.playerID << " resurrected by faerie for " << hp << " HP.";
 										} else {
@@ -47824,6 +48014,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					break;
 				case STATUS_REPLICATE_QUEUED:
 					target.replicateQueued = true;
+					if (!headless && !isFastForwarding) {
+						triggerReplicateVfx(target.playerID);
+					}
 					break;
 				case STATUS_ASSISTANT_REROLL_USED:
 					target.assistantRerollUsedThisTurn = true;
@@ -49713,6 +49906,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			}
 			queueFloatingTextVisual(gridToWorld(targetX, targetY), "Destroyed!", ofColor::red);
 		} else if (hitUnit) {
+			if (!headless && !isFastForwarding) {
+				triggerRockCrushVfx(gridToWorld(targetX, targetY), glm::ivec2(targetX, targetY), players[unitIdx].playerID);
+			}
 			int dN = playedCard.damageDiceNum > 0 ? playedCard.damageDiceNum : 2;
 			int dS = playedCard.damageDiceSides > 0 ? playedCard.damageDiceSides : 4;
 			int dFlat = playedCard.baseDamage;
