@@ -228,9 +228,11 @@ jobs:
           if [ -f "$dll" ]; then
             objdump -p "$dll" | tr -d '\r' | awk '/\[Ordinal\/Name Pointer\] Table/,/^$/{if ($0 ~ /^[[:space:]]*\[[[:space:]]*[0-9]+\]/) print $NF}' > "${dll}.exports"
             objdump -p MageFight.exe | tr -d '\r' | awk -v d="$dll" '
-              tolower($0) ~ "dll name: " tolower(d) {in_dll=1; next}
-              /DLL Name:/ {in_dll=0}
-              in_dll && /^[[:space:]]+[0-9a-fA-F]+[[:space:]]+[0-9]+[[:space:]]+/ {print $NF}
+              /^[[:space:]]*$/ {in_dll=0; next}
+              index(tolower($0), "dll name: " tolower(d)) > 0 {in_dll=1; next}
+              /DLL Name:/ {in_dll=0; next}
+              NF == 6 && $1 ~ /^[0-9a-fA-F]+$/ && $2 ~ /^[0-9a-fA-F]+$/ {in_dll=0; next}
+              in_dll && (NF == 3 || NF == 4) && $1 ~ /^[0-9a-fA-F]+$/ && $2 ~ /^[0-9]+$/ && $3 != "<none>" {print $3}
             ' | while read -r sym; do
               if ! grep -Fxq "$sym" "${dll}.exports"; then
                 echo "ERROR: MageFight.exe imports '$sym' from $dll, but $dll does not export it!"
