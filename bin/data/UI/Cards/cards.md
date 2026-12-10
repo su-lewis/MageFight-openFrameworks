@@ -91,7 +91,7 @@
 - **AP Cost:** 2
 - **Class:** 1
 - **Picture:** 
-- **Effect Text:** Deal 2 damage to an adjacent unit. Gain +2 AP next turn. If you played another Shock this turn and this damages Health, apply **Paralysis**.
+- **Effect Text:** Deal 2 damage to an adjacent unit. Gain +2 AP next turn. If you played another Shock this turn, apply **Paralysis**.
 ---
 
 ## 13. Rock Crush
@@ -332,7 +332,7 @@
 - **Targeting:** 2d10 ft
 - **Class:** 2
 - **Picture:** 
-- **Effect Text:** Choose a target. Deal 1d10 damage to the tile hit and all 8 surrounding tiles. If multiple units are hit and it damages Health, apply **Paralysis**. Gain +3 AP next turn.
+- **Effect Text:** Choose a target. Deal 1d10 damage to the tile hit and all 8 surrounding tiles. If multiple units are hit, apply **Paralysis**. Gain +3 AP next turn.
 ---
 
 ## 42. Study

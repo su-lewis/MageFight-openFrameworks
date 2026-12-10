@@ -37,6 +37,19 @@ static void clearTextCaches() {
 	s_uniformCardEffectScale = -1.0f;
 }
 
+static bool hasAdjacentTortoiseSpikeTarget(const std::deque<Player> & players, const Player & caster) {
+	if (!caster.inTortoiseForm) return false;
+	for (const auto & p : players) {
+		if (p.x < 0 || p.health <= 0 || &p == &caster) continue;
+		if (std::abs(p.x - caster.x) + std::abs(p.y - caster.y) == 1) {
+			if (!p.inGhostForm || p.ghostFormCard.formHalfPhysInsteadOfImmune) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static ofColor getTracerColorForDamageType(DamageType dt) {
 	switch (dt) {
 	case DAMAGE_FIRE:
@@ -40693,8 +40706,8 @@ void ofApp::drawActiveCardInteractionUI() {
 
 			glm::vec2 casterPos(caster.x, caster.y);
 
-			// Check if we can heal ourselves
-			if (caster.health < caster.maxHealth) {
+			// Check if we can heal ourselves (or trigger a Tortoise Shell Spike at full HP)
+			if (caster.health < caster.maxHealth || hasAdjacentTortoiseSpikeTarget(players, caster)) {
 				TargetInfo selfHealInfo = isLosTargetValid(casterPos, casterPos, 9999.0f, CARD_BURST_OF_LIGHT);
 				if (selfHealInfo.reason == VALID || selfHealInfo.reason == INVALID_SELF) {
 					healEnabled = true;
@@ -45739,29 +45752,8 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				queueEffect(res);
 			}
 
-			// 2. Check targets in 1d20 ft AoE using exact spell range & LOS rules (walls/units block, gap rule, diagonal pinches)
-			int aoeRadiusFeet = currentEffectSequence.blackboard[2];
-			bool hasAoeTargets = false;
-			glm::vec2 impactTileF((float)impactTile.x, (float)impactTile.y);
-
+			// 2. Always trigger the 1d20 secondary splash after hitting the tile (even if primary hit a unit)
 			if (!isTileWall(impactTile.x, impactTile.y)) {
-				for (size_t i = 0; i < players.size(); ++i) {
-					Player & p = players[i];
-					if (p.x == impactTile.x && p.y == impactTile.y) continue;
-					if (p.health <= 0 || board[p.x][p.y].hasWall) continue;
-
-					glm::vec2 pTileF((float)p.x, (float)p.y);
-					if (getRequiredRollForDistance(impactTileF, pTileF) <= aoeRadiusFeet) {
-						auto los = getClearLosRay(impactTileF, pTileF, CARD_FIREBALL);
-						if (los.hasLos) {
-							hasAoeTargets = true;
-							break;
-						}
-					}
-				}
-			}
-
-			if (hasAoeTargets) {
 				int aoeRoll = currentEffectSequence.blackboard[2];
 				std::vector<int> rawAoe = { currentEffectSequence.blackboard[4] };
 				queueVisualDiceRoll(gridToWorld(impactTile.x, impactTile.y) + glm::vec3(0, 1.5f, 0), 1, 20, rawAoe, aoeRoll, PURPOSE_RANGE, currentPlayerIndex, 1.2f);
@@ -45784,9 +45776,19 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			glm::ivec2 impactTile = currentCardOutcome.primaryTarget;
 			glm::vec2 impactTileF((float)impactTile.x, (float)impactTile.y);
 
+			if (!headless && !isFastForwarding) {
+				ExpandingAOERing ring;
+				ring.centerTile = impactTile;
+				ring.maxRadiusFeet = aoeRadiusFeet;
+				ring.startTime = ofGetElapsedTimef();
+				ring.duration = 1.0f;
+				ring.cardType = CARD_MAGIC_BOLT;
+				activeMagicBoltAOERings.push_back(ring);
+			}
+
 			for (size_t i = 0; i < players.size(); ++i) {
 				Player & p = players[i];
-				if (p.x == impactTile.x && p.y == impactTile.y) continue;
+				if (p.x == impactTile.x && p.y == impactTile.y) continue; // Splash never hits the primary tile
 				if (p.health <= 0 || board[p.x][p.y].hasWall) continue;
 
 				glm::vec2 pTileF((float)p.x, (float)p.y);
@@ -45956,13 +45958,23 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				queueEffect(aoeDmg);
 
 				if (aoeTargets.size() > 1) {
-					EffectOp paraRes = {};
-					paraRes.type = EffectOpType::APPLY_FIRE_HIT_RESOLVE;
-					paraRes.data.damage.targetIndex = pidx;
-					paraRes.data.damage.damageFromSlot = preSlot;
-					paraRes.data.damage.fixedDamage = players[pidx].playerID;
-					paraRes.data.damage.damageType = (DamageType)STATUS_PARALYZED;
-					queueEffect(paraRes);
+					if (g_modifierExperimentalBalancing) {
+						EffectOp paraRes = {};
+						paraRes.type = EffectOpType::APPLY_FIRE_HIT_RESOLVE;
+						paraRes.data.damage.targetIndex = pidx;
+						paraRes.data.damage.damageFromSlot = preSlot;
+						paraRes.data.damage.fixedDamage = players[pidx].playerID;
+						paraRes.data.damage.damageType = (DamageType)STATUS_PARALYZED;
+						queueEffect(paraRes);
+					} else {
+						EffectOp paraOp = {};
+						paraOp.type = EffectOpType::APPLY_STATUS;
+						paraOp.data.status.targetIndex = pidx;
+						paraOp.data.status.statusType = STATUS_PARALYZED;
+						paraOp.data.status.duration = 0;
+						queueEffect(paraOp);
+						queueFloatingTextVisual(gridToWorld(players[pidx].x, players[pidx].y) + glm::vec3(0, 0.6f, 0), "PARALYZED!", ofColor::yellow);
+					}
 				}
 			}
 
@@ -47688,6 +47700,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				auto tIt = s_tracerWillTriggerHealCount.find(target.playerID);
 				if (tIt != s_tracerWillTriggerHealCount.end() && tIt->second > 0) {
 					tIt->second--;
+				}
+				if (target.inTortoiseForm && targetIndex == currentPlayerIndex) {
+					g_pendingShellSpikes += std::max(1, target.tortoiseFormCard.value);
 				}
 				queueFloatingTextVisual(tPos, "Full HP", ofColor::gray);
 			}
@@ -49534,12 +49549,15 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		|| playedCard.draftClassOnPlay > 0 || playedCard.drawByUtilityRoll || playedCard.extraTurnsByUtilityRoll
 		|| playedCard.summonKind > 0 || playedCard.transformForm != FORM_NONE || playedCard.shuffleCardCount > 0);
 
-	// Pure-heal full-HP check
+	// Pure-heal full-HP check (allowed on self in Tortoise Form if an adjacent unit can take a Shell Spike)
 	if (hasHeal && !hasDamage && !hasStatus && !hasDraw && !hasAPGain && !hasStatGains && !hasSpecial) {
 		int targetIdx = resolvedTargetIndex != -1 ? resolvedTargetIndex : currentPlayerIndex;
 		if (targetIdx >= 0 && targetIdx < (int)players.size() && players[targetIdx].health >= players[targetIdx].maxHealth) {
-			queueFloatingTextVisual(gridToWorld(players[targetIdx].x, players[targetIdx].y), "Already Full HP", ofColor::gray);
-			return true;
+			bool allowTortoiseSpike = (targetIdx == currentPlayerIndex && hasAdjacentTortoiseSpikeTarget(players, currentPlayer));
+			if (!allowTortoiseSpike) {
+				queueFloatingTextVisual(gridToWorld(players[targetIdx].x, players[targetIdx].y), "Already Full HP", ofColor::gray);
+				return true;
+			}
 		}
 	}
 
@@ -49774,7 +49792,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	}
 	if (playedCard.restoresToMaxHP) {
 		int missingHP = currentPlayer.maxHealth - currentPlayer.health;
-		if (missingHP > 0) {
+		if (missingHP > 0 || currentPlayer.inTortoiseForm) {
 			EffectOp healOp = {};
 			healOp.type = EffectOpType::HEAL;
 			healOp.data.heal.targetIndex = currentPlayerIndex;
@@ -49983,7 +50001,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 				: (currentPlayer.shocksPlayedThisTurn >= 1 || (playedCard.shockChecksLastTurn && playedShockLastTurn));
 			if (elecCondition) {
 				int targetArmor = players[resolvedTargetIndex].barrier + players[resolvedTargetIndex].ward;
-				if (totalDamage > targetArmor) {
+				if (!g_modifierExperimentalBalancing || totalDamage > targetArmor) {
 					EffectOp paraOp = {};
 					paraOp.type = EffectOpType::APPLY_STATUS;
 					paraOp.data.status.targetIndex = resolvedTargetIndex;
@@ -51965,6 +51983,9 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 									break;
 								}
 							}
+							if (!isWoundedUnit && tx == (int)casterPos.x && ty == (int)casterPos.y && hasAdjacentTortoiseSpikeTarget(players, currentPlayer)) {
+								isWoundedUnit = true;
+							}
 							if (isWoundedUnit) valid = true;
 						} else if (card.type == CARD_MAGIC_BOLT || card.type == CARD_MAGIC_BLAST || card.type == CARD_CHAIN_LIGHTNING || card.type == CARD_BURST_OF_LIGHT) {
 							if (info.isTargetable) valid = true;
@@ -52039,6 +52060,9 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 							isWounded = true;
 							break;
 						}
+					}
+					if (!isWounded && isSelf && hasAdjacentTortoiseSpikeTarget(players, currentPlayer)) {
+						isWounded = true;
 					}
 					if (interactionMenuChoice == "damage") {
 						if (isSelf) valid = false; // Cannot damage self
@@ -52587,7 +52611,8 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 							}
 						}
 
-						if (card.canTargetSelf && isSelfTile && currentPlayer.health < currentPlayer.maxHealth) {
+						bool selfHealAllowed = (currentPlayer.health < currentPlayer.maxHealth) || hasAdjacentTortoiseSpikeTarget(players, currentPlayer);
+						if (card.canTargetSelf && isSelfTile && selfHealAllowed) {
 							isTargetWounded = true;
 						}
 
@@ -52603,7 +52628,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 							if (isTargetWounded) canBeClicked = true;
 						}
 
-						if (card.canTargetSelf && isSelfTile && currentPlayer.health < currentPlayer.maxHealth) {
+						if (card.canTargetSelf && isSelfTile && selfHealAllowed) {
 							canBeClicked = true;
 						} else if (!isPreview) {
 							canBeClicked = false;
@@ -56989,9 +57014,10 @@ TargetInfo ofApp::isLosTargetValid(glm::vec2 casterTile, glm::vec2 targetTile, f
 	if (casterTile == targetTile) {
 		if (card) {
 			if (card->canTargetSelf || card->targeting == TARGET_SELF || card->targeting == TARGET_ADJACENT_OR_SELF_UNIT) {
-				// If it heals or restores, ensure caster is actually wounded
+				// If it heals or restores, ensure caster is actually wounded (unless Tortoise Shell Spike can hit an adjacent unit)
 				if (card->baseHeal > 0 || card->healDiceCount > 0 || card->healDiceNum > 0 || card->healAmount > 0 || card->restoresToMaxHP) {
-					if (casterIdx >= 0 && players[casterIdx].health >= players[casterIdx].maxHealth) {
+					if (casterIdx >= 0 && players[casterIdx].health >= players[casterIdx].maxHealth
+						&& !hasAdjacentTortoiseSpikeTarget(players, players[casterIdx])) {
 						result.reason = INVALID_SELF;
 						return result;
 					}
@@ -64590,9 +64616,11 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			st.players.push_back(m);
 		}
 
-		// Tortoise Shell Spike when healing or gaining defence in Tortoise Form
+		// Tortoise Shell Spike when healing or gaining defence in Tortoise Form (even at full HP)
 		int postMeDef = me.block + me.ward + me.barrier + me.holyBlock + me.fortification;
-		if (wasTortoiseBefore && (me.health > preMeHP || postMeDef > preMeDef)) {
+		bool attemptedSelfHeal = (played.restoresToMaxHP || played.type == CARD_DRAIN_PUNCH || played.type == CARD_VAMPIRE_BITE
+			|| ((played.baseHeal > 0 || played.healAmount > 0 || played.healDiceNum > 0) && step.tx == me.x && step.ty == me.y));
+		if (wasTortoiseBefore && (me.health > preMeHP || postMeDef > preMeDef || attemptedSelfHeal)) {
 			int spikeTarget = -1;
 			int bestHP = 9999;
 			for (size_t ti = 0; ti < st.players.size(); ++ti) {
@@ -64771,6 +64799,10 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 				}
 
 				int hpDmg = std::max(0, dmg - absorbed);
+				if (hitProb >= 0.45f && !g_modifierExperimentalBalancing) {
+					if (played.type == CARD_SHOCK && me.shocksPlayedThisTurn >= 1) tgt.isParalyzed = true;
+					if (played.type == CARD_CHAIN_LIGHTNING) tgt.isParalyzed = true;
+				}
 				if (hitProb >= 0.45f && hpDmg > 0) {
 					if (played.applyStatusOnHealthDamage == STATUS_ON_FIRE || played.type == CARD_FLAME_HIT || played.type == CARD_FIREBALL) {
 						tgt.onFire = true;
