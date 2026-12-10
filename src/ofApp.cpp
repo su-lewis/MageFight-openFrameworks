@@ -825,9 +825,14 @@ static void loadKeyPickupVfx();
 static void loadPoisonBurstVfx();
 static void loadPoisonedVfx();
 static void loadPsionicWaveVfx();
+static void loadFireAnimation();
 static void loadLuckVfx();
 static void loadMagicBlastVfx();
 static void loadMagicBoltVfx();
+static void loadShieldBashVfx();
+static void loadShockVfx();
+static void loadShootArrowVfx();
+static void loadSlashVfx();
 
 static void loadSpellUiAssets() {
 	if (!s_spellRuneSheetsLoaded) {
@@ -1016,9 +1021,14 @@ static void loadSpellUiAssets() {
 	loadPoisonBurstVfx();
 	loadPoisonedVfx();
 	loadPsionicWaveVfx();
+	loadFireAnimation();
 	loadLuckVfx();
 	loadMagicBlastVfx();
 	loadMagicBoltVfx();
+	loadShieldBashVfx();
+	loadShockVfx();
+	loadShootArrowVfx();
+	loadSlashVfx();
 }
 
 static void loadHealthSprites() {
@@ -1697,6 +1707,7 @@ struct TracerVfxMeta {
 	glm::vec3 end = glm::vec3(0.0f);
 	float startTime = 0.0f;
 	glm::ivec2 impactTile = glm::ivec2(-1, -1);
+	CardType arrowOverlayCard = CARD_NONE;
 };
 struct BurstImpactVfx {
 	glm::vec3 worldPos = glm::vec3(0.0f);
@@ -1718,10 +1729,12 @@ static std::deque<CardType> s_pendingVisualTracerTypes;
 static std::deque<bool> s_pendingVisualTracerIsHeal;
 static std::deque<int> s_pendingVisualTracerTargetPlayerIDs;
 static std::deque<glm::ivec2> s_pendingVisualTracerImpactTiles;
+static std::deque<CardType> s_pendingVisualTracerArrowOverlayCards;
 static CardType s_nextQueuedTracerCardType = CARD_NONE;
 static bool s_nextQueuedTracerIsHeal = false;
 static int s_nextQueuedTracerTargetPlayerID = -1;
 static glm::ivec2 s_nextQueuedTracerImpactTile = glm::ivec2(-1, -1);
+static CardType s_nextQueuedTracerArrowOverlayCard = CARD_NONE;
 static bool s_spawningTracerFromQueue = false;
 
 static std::vector<TracerVfxMeta> s_activeTracerMeta;
@@ -2519,6 +2532,123 @@ static void triggerMagicBoltImpactVfx(const glm::vec3 & worldPos, const glm::ive
 	s_magicBoltImpacts.push_back({ worldPos, tile, ofGetElapsedTimef(), 18.0f });
 }
 
+// --- SHIELD BASH VFX (576x104: 8 top + 5 bottom = 13 frames - flat on target) ---
+struct ShieldBashVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	float startTime = 0.0f;
+	float fps = 20.0f;
+};
+
+static ofImage s_shieldBashSheet;
+static bool s_shieldBashVfxLoaded = false;
+static std::vector<ShieldBashVfx> s_shieldBashVfx;
+
+static void loadShieldBashVfx() {
+	if (s_shieldBashVfxLoaded) return;
+	s_shieldBashVfxLoaded = true;
+	loadVfxImageSafe(s_shieldBashSheet, "Board/VFX/Shield Bash/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Shield Bash VFX: " << (s_shieldBashSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerShieldBashVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
+	loadShieldBashVfx();
+	s_shieldBashVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), 20.0f });
+}
+
+// --- SHOCK VFX (1008x120: 8 top + 2 bottom = 10 frames - flat on target) ---
+struct ShockVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static ofImage s_shockSheet;
+static bool s_shockVfxLoaded = false;
+static std::vector<ShockVfx> s_shockVfx;
+
+static void loadShockVfx() {
+	if (s_shockVfxLoaded) return;
+	s_shockVfxLoaded = true;
+	loadVfxImageSafe(s_shockSheet, "Board/VFX/Shock/sprite-sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Shock VFX: " << (s_shockSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerShockVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
+	loadShockVfx();
+	s_shockVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), 18.0f });
+}
+
+// --- SHOOT ARROW PROJECTILE VFX (steel_projectile_00..07 [64x64], right-facing) ---
+static std::vector<ofImage> s_shootArrowProjFrames;
+static bool s_shootArrowVfxLoaded = false;
+
+static void loadShootArrowVfx() {
+	if (s_shootArrowVfxLoaded) return;
+	s_shootArrowVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 7; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Shoot Arrow/steel_projectile_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_shootArrowProjFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Shoot Arrow VFX: proj=" << s_shootArrowProjFrames.size();
+}
+
+// --- SLASH VFX (336x40 sprite-sheet [6 in a line] on targeted tile/unit + frame0000..0007 on up to 3 hit units, right-facing) ---
+struct SlashTargetVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	glm::ivec2 casterTile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	float startTime = 0.0f;
+	float fps = 16.0f;
+};
+
+struct SlashHitVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	glm::ivec2 casterTile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static ofImage s_slashTargetSheet;
+static std::vector<ofImage> s_slashHitFrames;
+static bool s_slashVfxLoaded = false;
+static std::vector<SlashTargetVfx> s_slashTargetVfx;
+static std::vector<SlashHitVfx> s_slashHitVfx;
+
+static void loadSlashVfx() {
+	if (s_slashVfxLoaded) return;
+	s_slashVfxLoaded = true;
+	loadVfxImageSafe(s_slashTargetSheet, "Board/VFX/Slash/sprite-sheet.png", GL_NEAREST);
+	char buf[128];
+	for (int i = 0; i <= 7; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Slash/frame%04d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_slashHitFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Slash VFX: sheet=" << (s_slashTargetSheet.isAllocated() ? "YES" : "NO")
+					   << " hitFrames=" << s_slashHitFrames.size();
+}
+
+static void triggerSlashTargetVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, const glm::ivec2 & casterTile, int targetPlayerID) {
+	loadSlashVfx();
+	s_slashTargetVfx.push_back({ worldPos, tile, casterTile, targetPlayerID, ofGetElapsedTimef(), 16.0f });
+}
+
+static void triggerSlashHitVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, const glm::ivec2 & casterTile, int targetPlayerID) {
+	loadSlashVfx();
+	s_slashHitVfx.push_back({ worldPos, tile, casterTile, targetPlayerID, ofGetElapsedTimef(), 18.0f });
+}
+
 static void clearAllBoardVfx() {
 	s_maxHealthVfx.clear();
 	s_minionDeathVfx.clear();
@@ -2547,6 +2677,10 @@ static void clearAllBoardVfx() {
 	s_luckVfx.clear();
 	s_magicBlastImpacts.clear();
 	s_magicBoltImpacts.clear();
+	s_shieldBashVfx.clear();
+	s_shockVfx.clear();
+	s_slashTargetVfx.clear();
+	s_slashHitVfx.clear();
 	s_waitingForKeyPickupBeforeDraft = false;
 	s_keyPickupWaitEndTime = 0.0f;
 	s_deferredKeyDraft = DeferredKeyDraftData();
@@ -2556,10 +2690,12 @@ static void clearAllBoardVfx() {
 	s_pendingVisualTracerIsHeal.clear();
 	s_pendingVisualTracerTargetPlayerIDs.clear();
 	s_pendingVisualTracerImpactTiles.clear();
+	s_pendingVisualTracerArrowOverlayCards.clear();
 	s_nextQueuedTracerCardType = CARD_NONE;
 	s_nextQueuedTracerIsHeal = false;
 	s_nextQueuedTracerTargetPlayerID = -1;
 	s_nextQueuedTracerImpactTile = glm::ivec2(-1, -1);
+	s_nextQueuedTracerArrowOverlayCard = CARD_NONE;
 	s_spawningTracerFromQueue = false;
 	s_activeTracerMeta.clear();
 	s_burstImpacts.clear();
@@ -4176,7 +4312,7 @@ struct PlayerSkinDef {
 
 static const std::vector<PlayerSkinDef> s_playerSkinDefs = {
 	{ "Wizard", 1, 0 },
-	{ "2D Knight", 1, 0 },
+	{ "2D Knight", 1, -2 }, // -2 = requires all 15 Campaign stages completed (Normal or Challenge)
 	{ "Nutcracker", 1, 0 },
 	{ "Monk", 2, 1 },
 	{ "Knight", 3, 3 },
@@ -4655,12 +4791,28 @@ static void loadCampaignProgress() {
 		}
 		s_selectedCampaignLevel = 15;
 		ofLogNotice("Campaign") << "Dev build detected: unlocked all 15 stages & Level/XP 999.";
-	} else if (!ofFile(path).exists()) {
-		saveCampaignProgress();
+	} else {
+		if (s_equippedPlayerSkin == "2D Knight") {
+			for (int lv = 1; lv <= 15; ++lv) {
+				if (s_campaignCompletedNormal.count(lv) == 0) {
+					s_equippedPlayerSkin = "Wizard";
+					break;
+				}
+			}
+		}
+		if (!ofFile(path).exists()) {
+			saveCampaignProgress();
+		}
 	}
 }
 static bool isPlayerSkinUnlocked(const PlayerSkinDef & def, int localLevel) {
 	if (isDevCampaignBuild()) return true;
+	if (def.requiredChallengeStage == -2) {
+		for (int lv = 1; lv <= 15; ++lv) {
+			if (s_campaignCompletedNormal.count(lv) == 0) return false;
+		}
+		return true;
+	}
 	if (def.requiredChallengeStage == -1) {
 		for (int lv = 1; lv <= 15; ++lv) {
 			if (s_campaignCompletedChallenge.count(lv) == 0) return false;
@@ -9545,7 +9697,9 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 		g_lastDamagerMap[target.playerID] = attackerOwnerID;
 
 		if (type == DAMAGE_PHYSICAL && target.health > 0 && !headless && !isFastForwarding) {
-			triggerPhysicalHitVfx(gridToWorld(target.x, target.y), glm::ivec2(target.x, target.y), target.playerID, remaining >= 3);
+			if (currentCardOutcome.cardType != CARD_ROCK_CRUSH && currentCardOutcome.cardType != CARD_SHIELD_BASH && currentCardOutcome.cardType != CARD_SLASH) {
+				triggerPhysicalHitVfx(gridToWorld(target.x, target.y), glm::ivec2(target.x, target.y), target.playerID, remaining >= 3);
+			}
 		} else if (type == DAMAGE_POISON && target.health > 0 && !headless && !isFastForwarding) {
 			triggerPoisonBurstVfx(target.playerID);
 		}
@@ -9865,7 +10019,7 @@ void ofApp::applyDamageWithMitigationsQueued(Player & target, int baseDamage, Da
 		g_lastDamagerMap[target.playerID] = attackerOwnerID;
 
 		if (type == DAMAGE_PHYSICAL && target.health > 0 && !headless && !isFastForwarding) {
-			if (currentCardOutcome.cardType != CARD_ROCK_CRUSH) {
+			if (currentCardOutcome.cardType != CARD_ROCK_CRUSH && currentCardOutcome.cardType != CARD_SHIELD_BASH && currentCardOutcome.cardType != CARD_SLASH) {
 				triggerPhysicalHitVfx(gridToWorld(target.x, target.y), glm::ivec2(target.x, target.y), target.playerID, remaining >= 3);
 			}
 		} else if (type == DAMAGE_POISON && target.health > 0 && !headless && !isFastForwarding) {
@@ -15080,6 +15234,25 @@ void ofApp::update() {
 										 return (now - mbo.startTime) >= ((float)s_magicBoltImpactFrames.size() / mbo.fps);
 									 }),
 			s_magicBoltImpacts.end());
+
+		s_shieldBashVfx.erase(std::remove_if(s_shieldBashVfx.begin(), s_shieldBashVfx.end(),
+								  [now](const ShieldBashVfx & sb) { return (now - sb.startTime) >= (13.0f / sb.fps); }),
+			s_shieldBashVfx.end());
+
+		s_shockVfx.erase(std::remove_if(s_shockVfx.begin(), s_shockVfx.end(),
+							 [now](const ShockVfx & sh) { return (now - sh.startTime) >= (10.0f / sh.fps); }),
+			s_shockVfx.end());
+
+		s_slashTargetVfx.erase(std::remove_if(s_slashTargetVfx.begin(), s_slashTargetVfx.end(),
+								   [now](const SlashTargetVfx & st) { return (now - st.startTime) >= (6.0f / st.fps); }),
+			s_slashTargetVfx.end());
+
+		s_slashHitVfx.erase(std::remove_if(s_slashHitVfx.begin(), s_slashHitVfx.end(),
+								[now](const SlashHitVfx & sl) {
+									if (s_slashHitFrames.empty()) return true;
+									return (now - sl.startTime) >= ((float)s_slashHitFrames.size() / sl.fps);
+								}),
+			s_slashHitVfx.end());
 	}
 
 	// Update 3D VFX PNGs
@@ -19412,7 +19585,15 @@ void ofApp::drawCustomisationState() {
 	bool unlocked = isPlayerSkinUnlocked(viewedSkin, curLvl);
 	bool equipped = (s_equippedPlayerSkin == viewedSkin.name);
 
-	if (viewedSkin.requiredChallengeStage == -1) {
+	if (viewedSkin.requiredChallengeStage == -2) {
+		int normDone = 0;
+		for (int lv = 1; lv <= 15; ++lv) {
+			if (s_campaignCompletedNormal.count(lv) > 0) normDone++;
+		}
+		std::string reqAll = "- Beat All 15 Campaign Stages (" + std::to_string(normDone) + "/15)";
+		drawPixelTextBaseline(uiFont, reqAll, leftX + 6.0f, lY, 0.90f, unlocked ? ofColor(25, 120, 35) : ofColor(130, 45, 25));
+		lY += 22.0f;
+	} else if (viewedSkin.requiredChallengeStage == -1) {
 		int chalDone = 0;
 		for (int lv = 1; lv <= 15; ++lv) {
 			if (s_campaignCompletedChallenge.count(lv) > 0) chalDone++;
@@ -28124,6 +28305,8 @@ void ofApp::drawGame() {
 				bool isFireballProj = false;
 				bool isMagicBlastProj = false;
 				bool isMagicBoltProj = false;
+				bool isShootArrowProj = false;
+				CardType shootArrowOverlayCard = CARD_NONE;
 				for (const auto & meta : s_activeTracerMeta) {
 					if (meta.startTime == tr.startTime && meta.start == tr.start && meta.end == tr.end) {
 						if (meta.cardType == CARD_BURST_OF_LIGHT || meta.cardType == CARD_HEAL || meta.cardType == CARD_LESSER_HEAL) {
@@ -28147,7 +28330,111 @@ void ofApp::drawGame() {
 						} else if (meta.cardType == CARD_MAGIC_BOLT) {
 							isMagicBoltProj = true;
 							break;
+						} else if (meta.cardType == CARD_SHOOT_ARROW) {
+							isShootArrowProj = true;
+							shootArrowOverlayCard = meta.arrowOverlayCard;
+							break;
 						}
+					}
+				}
+
+				if (isShootArrowProj) {
+					loadShootArrowVfx();
+					if (!s_shootArrowProjFrames.empty()) {
+						glm::vec3 projPos = tr.start + (tr.end - tr.start) * life;
+						projPos.y = 1.4f;
+
+						bool projVisible = true;
+						if (g_modifierFogOfWar && tracerLocalTeam != 255) {
+							glm::vec2 pg = worldToGrid(projPos);
+							int pgx = (int)pg.x;
+							int pgy = (int)pg.y;
+							if (pgx < 0 || pgx >= BOARD_WIDTH || pgy < 0 || pgy >= BOARD_HEIGHT || !g_visibleTiles[pgx][pgy]) {
+								projVisible = false;
+							}
+						}
+
+						if (projVisible) {
+							int fIdx = ((int)((now - tr.startTime) * 18.0f)) % (int)s_shootArrowProjFrames.size();
+							const ofImage & aImg = s_shootArrowProjFrames[fIdx];
+							if (aImg.isAllocated()) {
+								float aspect = (aImg.getHeight() > 0.0f) ? (aImg.getWidth() / aImg.getHeight()) : 1.0f;
+								float h = 2.6f;
+								float w = h * aspect;
+
+								glm::vec3 dir3D = tr.end - tr.start;
+								dir3D.y = 0.0f;
+								float dLen = glm::length(dir3D);
+								if (dLen < 0.001f && tr.impactTile.x >= 0 && tr.impactTile.y >= 0) {
+									dir3D = gridToWorld(tr.impactTile.x, tr.impactTile.y) - tr.start;
+									dir3D.y = 0.0f;
+									dLen = glm::length(dir3D);
+								}
+								float angleDeg = 0.0f;
+								if (dLen > 0.001f) {
+									dir3D /= dLen;
+									float px = glm::dot(dir3D, activeCam.getXAxis());
+									float py = glm::dot(dir3D, activeCam.getYAxis());
+									angleDeg = atan2(py, px) * RAD_TO_DEG;
+								}
+
+								ofPushStyle();
+								safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+								glDepthMask(GL_FALSE);
+								ofSetColor(255, 255, 255, 255);
+
+								ofPushMatrix();
+								ofTranslate(projPos.x, projPos.y, projPos.z);
+								ofMultMatrix(glm::mat4_cast(activeCam.getGlobalOrientation()));
+								ofRotateZDeg(angleDeg);
+								drawVfxBillboardQuad(aImg.getTexture(), w, h);
+								ofPopMatrix();
+
+								// Mini status overlay if Flame Hit, Shock, or Add Poison was discarded
+								glm::vec3 overlayPos = projPos + activeCam.getYAxis() * 0.65f;
+								if (shootArrowOverlayCard == CARD_FLAME_HIT) {
+									loadFireAnimation();
+									if (!s_firePillarFrames.empty()) {
+										int sf = ((int)((now - tr.startTime) * 10.0f)) % (int)s_firePillarFrames.size();
+										const ofImage & sImg = s_firePillarFrames[sf];
+										if (sImg.isAllocated()) {
+											float sAsp = (sImg.getHeight() > 0.0f) ? (sImg.getWidth() / sImg.getHeight()) : 1.0f;
+											float sh = 1.8f;
+											drawCameraFacingVfxBillboard(activeCam, sImg.getTexture(), overlayPos, sh * sAsp, sh);
+										}
+									}
+								} else if (shootArrowOverlayCard == CARD_SHOCK) {
+									loadParalysisVfx();
+									if (s_paralysisSheet.isAllocated() && s_paralysisFrameCount > 0) {
+										int sf = ((int)((now - tr.startTime) * 14.0f)) % s_paralysisFrameCount;
+										int col = sf % 8;
+										int row = sf / 8;
+										float u0 = (float)col / 8.0f;
+										float u1 = (float)(col + 1) / 8.0f;
+										float v0 = (float)row / 2.0f;
+										float v1 = (float)(row + 1) / 2.0f;
+										float sAsp = (s_paralysisSheet.getWidth() / 8.0f) / std::max(1.0f, s_paralysisSheet.getHeight() / 2.0f);
+										float sh = 1.6f;
+										drawCameraFacingVfxBillboard(activeCam, s_paralysisSheet.getTexture(), overlayPos, sh * sAsp, sh, u0, v0, u1, v1);
+									}
+								} else if (shootArrowOverlayCard == CARD_ADD_POISON) {
+									loadPoisonedVfx();
+									if (!s_poisonedFrames.empty()) {
+										int sf = ((int)((now - tr.startTime) * 16.0f)) % (int)s_poisonedFrames.size();
+										const ofImage & sImg = s_poisonedFrames[sf];
+										if (sImg.isAllocated()) {
+											float sAsp = (sImg.getHeight() > 0.0f) ? (sImg.getWidth() / sImg.getHeight()) : 1.0f;
+											float sh = 1.8f;
+											drawCameraFacingVfxBillboard(activeCam, sImg.getTexture(), overlayPos, sh * sAsp, sh);
+										}
+									}
+								}
+
+								glDepthMask(GL_TRUE);
+								safePopStyle();
+							}
+						}
+						continue;
 					}
 				}
 
@@ -28994,6 +29281,186 @@ void ofApp::drawGame() {
 
 				glDepthMask(GL_TRUE);
 				safePopStyle();
+			}
+
+			// Draw Shield Bash flat VFX over targeted unit (576x104: 8 top + 5 bottom = 13 frames)
+			if (!s_shieldBashVfx.empty()) {
+				loadShieldBashVfx();
+				if (s_shieldBashSheet.isAllocated()) {
+					int sbLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_shieldBashSheet.getWidth() / 8.0f) / std::max(1.0f, s_shieldBashSheet.getHeight() / 2.0f);
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & sb : s_shieldBashVfx) {
+						if (g_modifierFogOfWar && sbLocalTeam != 255) {
+							if (sb.tile.x < 0 || sb.tile.x >= BOARD_WIDTH || sb.tile.y < 0 || sb.tile.y >= BOARD_HEIGHT || !g_visibleTiles[sb.tile.x][sb.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - sb.startTime) * sb.fps);
+						if (f < 0 || f >= 13) continue;
+
+						int col = f % 8;
+						int row = f / 8;
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
+
+						float scaleMult = 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(sb.worldPos, sb.tile, sb.targetPlayerID, scaleMult);
+						float h = 6.5f * scaleMult;
+						float w = h * frameAspect;
+
+						drawCameraFacingVfxBillboard(activeCam, s_shieldBashSheet.getTexture(), center, w, h, u0, v0, u1, v1);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			// Draw Shock flat VFX over targeted unit (1008x120: 8 top + 2 bottom = 10 frames)
+			if (!s_shockVfx.empty()) {
+				loadShockVfx();
+				if (s_shockSheet.isAllocated()) {
+					int shLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_shockSheet.getWidth() / 8.0f) / std::max(1.0f, s_shockSheet.getHeight() / 2.0f);
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & sh : s_shockVfx) {
+						if (g_modifierFogOfWar && shLocalTeam != 255) {
+							if (sh.tile.x < 0 || sh.tile.x >= BOARD_WIDTH || sh.tile.y < 0 || sh.tile.y >= BOARD_HEIGHT || !g_visibleTiles[sh.tile.x][sh.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - sh.startTime) * sh.fps);
+						if (f < 0 || f >= 10) continue;
+
+						int col = f % 8;
+						int row = f / 8;
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 2.0f;
+						float v1 = (float)(row + 1) / 2.0f;
+
+						float scaleMult = 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(sh.worldPos, sh.tile, sh.targetPlayerID, scaleMult);
+						float h = 5.5f * scaleMult;
+						float w = h * frameAspect;
+
+						drawCameraFacingVfxBillboard(activeCam, s_shockSheet.getTexture(), center, w, h, u0, v0, u1, v1);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			auto computeRightFacingAngleDeg = [&](const glm::ivec2 & fromTile, const glm::ivec2 & toTile) -> float {
+				if (fromTile.x < 0 || fromTile.y < 0 || toTile.x < 0 || toTile.y < 0) return 0.0f;
+				glm::vec3 dir3D = gridToWorld(toTile.x, toTile.y) - gridToWorld(fromTile.x, fromTile.y);
+				dir3D.y = 0.0f;
+				float dLen = glm::length(dir3D);
+				if (dLen <= 0.001f) return 0.0f;
+				dir3D /= dLen;
+				float px = glm::dot(dir3D, activeCam.getXAxis());
+				float py = glm::dot(dir3D, activeCam.getYAxis());
+				return atan2(py, px) * RAD_TO_DEG;
+			};
+
+			// Draw Slash target sprite-sheet flat over targeted unit or tile (336x40: 6 sprites in a line, right-facing)
+			if (!s_slashTargetVfx.empty()) {
+				loadSlashVfx();
+				if (s_slashTargetSheet.isAllocated()) {
+					int stLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_slashTargetSheet.getWidth() / 6.0f) / std::max(1.0f, (float)s_slashTargetSheet.getHeight());
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & st : s_slashTargetVfx) {
+						if (g_modifierFogOfWar && stLocalTeam != 255) {
+							if (st.tile.x < 0 || st.tile.x >= BOARD_WIDTH || st.tile.y < 0 || st.tile.y >= BOARD_HEIGHT || !g_visibleTiles[st.tile.x][st.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - st.startTime) * st.fps);
+						if (f < 0 || f >= 6) continue;
+
+						float u0 = (float)f / 6.0f;
+						float u1 = (float)(f + 1) / 6.0f;
+
+						float scaleMult = 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(st.worldPos, st.tile, st.targetPlayerID, scaleMult);
+						float h = 6.0f * scaleMult;
+						float w = h * frameAspect;
+						float angleDeg = computeRightFacingAngleDeg(st.casterTile, st.tile);
+
+						ofPushMatrix();
+						ofTranslate(center.x, center.y, center.z);
+						ofMultMatrix(glm::mat4_cast(activeCam.getGlobalOrientation()));
+						ofRotateZDeg(angleDeg);
+						drawVfxBillboardQuad(s_slashTargetSheet.getTexture(), w, h, u0, 0.0f, u1, 1.0f);
+						ofPopMatrix();
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			// Draw Slash hit frames (frame0000..0007, right-facing) over each unit hit by Slash (up to 3)
+			if (!s_slashHitVfx.empty()) {
+				loadSlashVfx();
+				if (!s_slashHitFrames.empty()) {
+					int slLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & sl : s_slashHitVfx) {
+						if (g_modifierFogOfWar && slLocalTeam != 255) {
+							if (sl.tile.x < 0 || sl.tile.x >= BOARD_WIDTH || sl.tile.y < 0 || sl.tile.y >= BOARD_HEIGHT || !g_visibleTiles[sl.tile.x][sl.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - sl.startTime) * sl.fps);
+						if (f < 0 || f >= (int)s_slashHitFrames.size()) continue;
+
+						const ofImage & sImg = s_slashHitFrames[f];
+						if (!sImg.isAllocated()) continue;
+						float aspect = (sImg.getHeight() > 0.0f) ? (sImg.getWidth() / sImg.getHeight()) : 1.0f;
+
+						float scaleMult = 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(sl.worldPos, sl.tile, sl.targetPlayerID, scaleMult);
+						float h = 6.5f * scaleMult;
+						float w = h * aspect;
+						float angleDeg = computeRightFacingAngleDeg(sl.casterTile, sl.tile);
+
+						ofPushMatrix();
+						ofTranslate(center.x, center.y, center.z);
+						ofMultMatrix(glm::mat4_cast(activeCam.getGlobalOrientation()));
+						ofRotateZDeg(angleDeg);
+						drawVfxBillboardQuad(sImg.getTexture(), w, h);
+						ofPopMatrix();
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
 			}
 
 			// Team-colored corner brackets on tiles hit by spells (fade in -> hold -> fade out)
@@ -40096,6 +40563,7 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 				bool adjStatus = false;
 				Player & cPlayer = players[currentPlayerIndex];
 				for (auto & p : players) {
+					if (p.health <= 0) continue;
 					int dist = abs(p.x - cPlayer.x) + abs(p.y - cPlayer.y);
 					if (dist <= 1 && (p.onFire || p.isParalyzed || p.isPoisoned || p.sleepTurnsRemaining > 0)) {
 						adjStatus = true;
@@ -40108,9 +40576,7 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 					interactionMenuChoice = "Purge";
 					calculateTargetHighlights(interactingCardIndex);
 				} else {
-					interactionTargetIndex = currentPlayerIndex;
-					updateCardInteractionState(CARD_INTERACTION_STATE_STATUS, interactingCardIndex, CARD_DISPEL);
-					determineStatusOptions(getPlayer(currentPlayerIndex));
+					queueFloatingTextVisual(gridToWorld(cPlayer.x, cPlayer.y), "Nothing to cleanse!", ofColor::yellow);
 				}
 				return;
 			} else if (parsedChoice == MenuChoiceID::Barrier) {
@@ -40777,6 +41243,7 @@ void ofApp::drawActiveCardInteractionUI() {
 			Player & caster = players[currentPlayerIndex];
 			for (size_t i = 0; i < players.size(); i++) {
 				Player & p = players[i];
+				if (p.health <= 0) continue;
 				int dist = abs(p.x - caster.x) + abs(p.y - caster.y);
 				if (dist <= 1 && (p.onFire || p.isParalyzed || p.isPoisoned || p.sleepTurnsRemaining > 0)) {
 					anyStatus = true;
@@ -46018,7 +46485,12 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			glm::vec2 endPoint = glm::vec2(impactTile.x + 0.5f, impactTile.y + 0.5f);
 			glm::vec3 worldStart, worldEnd;
 			computeTracerEndpoints(casterTile + 0.5f, endPoint, worldStart, worldEnd);
-			queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 2.0f);
+			if (!headless && !isFastForwarding) {
+				s_nextQueuedTracerCardType = CARD_SHOOT_ARROW;
+				s_nextQueuedTracerImpactTile = impactTile;
+				s_nextQueuedTracerArrowOverlayCard = currentCardOutcome.destroyedCardType;
+				queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 0.8f);
+			}
 
 			if (isTileWall(impactTile.x, impactTile.y) && impactTile != glm::ivec2((int)targetTile.x, (int)targetTile.y)) {
 				queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y), "Hit Wall", ofColor::gray);
@@ -46026,10 +46498,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y), "Fell Short", ofColor::white);
 			}
 
-			queueVisualDelay(0.4f);
 			EffectOp wait = {};
 			wait.type = EffectOpType::WAIT_VISUAL;
-			wait.data.damage.fixedDamage = 1;
+			wait.data.damage.fixedDamage = 0;
 			queueEffect(wait);
 			EffectOp next = {};
 			next.type = EffectOpType::APPLY_SHOOT_ARROW;
@@ -46221,6 +46692,14 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				}
 			}
 			if (targetIdx >= 0 && (poppedType == CARD_SHOCK || poppedType == CARD_FLAME_HIT)) {
+				if (!headless && !isFastForwarding) {
+					const Player & aTgt = players[targetIdx];
+					if (poppedType == CARD_SHOCK) {
+						triggerShockVfx(gridToWorld(aTgt.x, aTgt.y), glm::ivec2(aTgt.x, aTgt.y), aTgt.playerID);
+					} else if (poppedType == CARD_FLAME_HIT) {
+						triggerFireburstVfx(gridToWorld(aTgt.x, aTgt.y), glm::ivec2(aTgt.x, aTgt.y), aTgt.playerID);
+					}
+				}
 				const Card * topTmpl = findCardByName(poppedType == CARD_SHOCK ? "Shock" : "Flame Hit");
 				int topDmg = topTmpl ? topTmpl->baseDamage : (poppedType == CARD_SHOCK ? 2 : 1);
 				DamageType topType = (poppedType == CARD_SHOCK) ? DAMAGE_ELECTRIC : DAMAGE_FIRE;
@@ -48483,10 +48962,12 @@ void ofApp::queueVisualTracer(glm::vec3 start, glm::vec3 end, ofColor color, flo
 	s_pendingVisualTracerIsHeal.push_back(s_nextQueuedTracerIsHeal);
 	s_pendingVisualTracerTargetPlayerIDs.push_back(s_nextQueuedTracerTargetPlayerID);
 	s_pendingVisualTracerImpactTiles.push_back(s_nextQueuedTracerImpactTile);
+	s_pendingVisualTracerArrowOverlayCards.push_back(s_nextQueuedTracerArrowOverlayCard);
 	s_nextQueuedTracerCardType = CARD_NONE;
 	s_nextQueuedTracerIsHeal = false;
 	s_nextQueuedTracerTargetPlayerID = -1;
 	s_nextQueuedTracerImpactTile = glm::ivec2(-1, -1);
+	s_nextQueuedTracerArrowOverlayCard = CARD_NONE;
 	queueVisualEvent(ev);
 }
 
@@ -49176,8 +49657,21 @@ void ofApp::processCardStateInput(int mouseX, int mouseY, int button) {
 		case CARD_DISPEL:
 			if (btn1.inside(mouseX, mouseY))
 				handleCardMenuClick("Barrier");
-			else if (btn2.inside(mouseX, mouseY))
-				handleCardMenuClick("Purge");
+			else if (btn2.inside(mouseX, mouseY)) {
+				bool anyStatus = false;
+				Player & caster = players[currentPlayerIndex];
+				for (const auto & p : players) {
+					if (p.health <= 0) continue;
+					int dist = abs(p.x - caster.x) + abs(p.y - caster.y);
+					if (dist <= 1 && (p.onFire || p.isParalyzed || p.isPoisoned || p.sleepTurnsRemaining > 0)) {
+						anyStatus = true;
+						break;
+					}
+				}
+				if (anyStatus) {
+					handleCardMenuClick("Purge");
+				}
+			}
 			break;
 
 		case CARD_TRAIN:
@@ -49966,6 +50460,10 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	}
 	case CARD_SHOCK: {
 		if (resolvedTargetIndex != -1) {
+			if (!headless && !isFastForwarding) {
+				const Player & shTarget = players[resolvedTargetIndex];
+				triggerShockVfx(gridToWorld(shTarget.x, shTarget.y), glm::ivec2(shTarget.x, shTarget.y), shTarget.playerID);
+			}
 			int totalDamage = playedCard.baseDamage;
 			if (playedCard.damageDiceNum > 0 && playedCard.damageDiceSides > 0) {
 				std::vector<int> rawDmg;
@@ -50625,6 +51123,10 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	}
 	case CARD_SHIELD_BASH: {
 		if (resolvedTargetIndex == -1) return true;
+		if (!headless && !isFastForwarding) {
+			const Player & sbTarget = players[resolvedTargetIndex];
+			triggerShieldBashVfx(gridToWorld(sbTarget.x, sbTarget.y), glm::ivec2(sbTarget.x, sbTarget.y), sbTarget.playerID);
+		}
 		int totalBlock = currentPlayer.block + currentPlayer.barrier + currentPlayer.ward + currentPlayer.holyBlock + currentPlayer.fortification;
 		if (totalBlock > 0) {
 			currentEffectSequence.blackboard[0] = totalBlock;
@@ -51035,6 +51537,21 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		if (playedCard.type == CARD_FLAME_HIT && resolvedTargetIndex != -1 && !headless && !isFastForwarding) {
 			const Player & fhTgt = players[resolvedTargetIndex];
 			triggerFireburstVfx(gridToWorld(fhTgt.x, fhTgt.y), glm::ivec2(fhTgt.x, fhTgt.y), fhTgt.playerID);
+		}
+
+		if (playedCard.type == CARD_SLASH && !headless && !isFastForwarding) {
+			glm::ivec2 casterTile(currentPlayer.x, currentPlayer.y);
+			int tgtPid = (resolvedTargetIndex >= 0 && resolvedTargetIndex < (int)players.size()) ? players[resolvedTargetIndex].playerID : -1;
+			triggerSlashTargetVfx(gridToWorld(targetX, targetY), glm::ivec2(targetX, targetY), casterTile, tgtPid);
+			int hitShown = 0;
+			for (int tIdx : targets) {
+				if (hitShown >= 3) break;
+				if (tIdx >= 0 && tIdx < (int)players.size()) {
+					const Player & slTgt = players[tIdx];
+					triggerSlashHitVfx(gridToWorld(slTgt.x, slTgt.y), glm::ivec2(slTgt.x, slTgt.y), casterTile, slTgt.playerID);
+					hitShown++;
+				}
+			}
 		}
 
 		for (size_t i = 0; i < targets.size(); i++) {
@@ -54753,6 +55270,7 @@ void ofApp::spawnTracer(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, o
 	CardType tagType = CARD_NONE;
 	bool isHealTag = false;
 	int tagTargetPlayerID = -1;
+	CardType arrowOverlay = CARD_NONE;
 	if (s_spawningTracerFromQueue && !s_pendingVisualTracerTypes.empty()) {
 		tagType = s_pendingVisualTracerTypes.front();
 		s_pendingVisualTracerTypes.pop_front();
@@ -54764,9 +55282,13 @@ void ofApp::spawnTracer(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, o
 			tagTargetPlayerID = s_pendingVisualTracerTargetPlayerIDs.front();
 			s_pendingVisualTracerTargetPlayerIDs.pop_front();
 		}
+		if (!s_pendingVisualTracerArrowOverlayCards.empty()) {
+			arrowOverlay = s_pendingVisualTracerArrowOverlayCards.front();
+			s_pendingVisualTracerArrowOverlayCards.pop_front();
+		}
 	}
 	if (tagType != CARD_NONE) {
-		s_activeTracerMeta.push_back({ tagType, isHealTag, tagTargetPlayerID, t.start, t.end, t.startTime, t.impactTile });
+		s_activeTracerMeta.push_back({ tagType, isHealTag, tagTargetPlayerID, t.start, t.end, t.startTime, t.impactTile, arrowOverlay });
 	}
 
 	if (impactTile.x >= 0 && impactTile.x < BOARD_WIDTH && impactTile.y >= 0 && impactTile.y < BOARD_HEIGHT) {
@@ -55977,31 +56499,12 @@ void ofApp::determineStatusOptions(Player * target) {
 	if (target->sleepTurnsRemaining > 0) statusSelectLabels.push_back("Sleeping");
 
 	if (statusSelectLabels.empty()) {
-		// Use in-game floating text instead of a system dialog (preserves fullscreen)
 		if (target) {
 			queueFloatingTextVisual(gridToWorld(target->x, target->y), "Target has no status effects!", ofColor::yellow);
 		} else {
 			queueFloatingTextVisual(glm::vec3(ofGetWidth() / 2, ofGetHeight() / 2, 0), "Target has no status effects!", ofColor::yellow);
 		}
-		// Still consume the played Dispel card/AP so behavior matches other cards.
-		if (interactingCardIndex != -1 && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-			// Do NOT resetCardState() here, it wipes the state machine
-			currentCardOutcome.cardType = CARD_DISPEL;
-			currentCardOutcome.cardIndex = interactingCardIndex;
-			currentCardOutcome.casterIndex = currentPlayerIndex;
-			beginEffectSequence();
-			advanceCardState(CARD_PLAY_STATE_EFFECT_SEQUENCE); // <-- FIXED
-		}
-		// Close status/menu UI only. Do not touch `cardPlayState` here.
-		cardInteractionState = CARD_INTERACTION_STATE_IDLE; // <-- FIXED
-		interactingCardType = CARD_NONE;
-		interactingCardIndex = -1;
-		interactionTargetIndex = -1;
-		interactionMenuChoice.clear();
-		statusSelectLabels.clear();
-		statusSelectButtons.clear();
-		statusSelectMenuRect.set(0, 0, 0, 0);
-		dispelMode = 0;
+		cancelDispel();
 		return;
 	}
 
