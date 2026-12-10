@@ -798,10 +798,17 @@ static void loadDrainPunchVfx();
 static void loadFlailVfx();
 static void loadEtherealJoltVfx();
 static void loadFireballVfx();
+static void loadMaxHealthVfx();
+static void loadMinionDeathVfx();
+static void loadMinionSummonVfx();
+static void loadParalysisVfx();
 static void loadFullRestoreVfx();
 static void loadHastenVfx();
 static void loadPhysicalHitVfx();
 static void loadKeyPickupVfx();
+static void loadPoisonBurstVfx();
+static void loadPoisonedVfx();
+static void loadPsionicWaveVfx();
 static void loadLuckVfx();
 static void loadMagicBlastVfx();
 static void loadMagicBoltVfx();
@@ -979,10 +986,17 @@ static void loadSpellUiAssets() {
 	loadFlailVfx();
 	loadEtherealJoltVfx();
 	loadFireballVfx();
+	loadMaxHealthVfx();
+	loadMinionDeathVfx();
+	loadMinionSummonVfx();
+	loadParalysisVfx();
 	loadFullRestoreVfx();
 	loadHastenVfx();
 	loadPhysicalHitVfx();
 	loadKeyPickupVfx();
+	loadPoisonBurstVfx();
+	loadPoisonedVfx();
+	loadPsionicWaveVfx();
 	loadLuckVfx();
 	loadMagicBlastVfx();
 	loadMagicBoltVfx();
@@ -2091,6 +2105,230 @@ static float s_keyPickupWaitEndTime = 0.0f;
 static DeferredKeyDraftData s_deferredKeyDraft;
 static uint32_t s_keyPickupWaitUntilFrame = 0;
 
+// --- MAX HEALTH GAIN VFX (16 frames [128x128] - flat on caster like Barrier & Luck) ---
+static std::vector<ofImage> s_maxHealthFrames;
+static bool s_maxHealthAnimLoaded = false;
+static std::map<int, float> s_maxHealthVfx; // playerID -> startTime
+
+static void loadMaxHealthVfx() {
+	if (s_maxHealthAnimLoaded) return;
+	s_maxHealthAnimLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 15; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Max Health/frame%04d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_maxHealthFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Max Health VFX frames: " << s_maxHealthFrames.size();
+}
+
+static void triggerMaxHealthVfx(int playerID) {
+	loadMaxHealthVfx();
+	s_maxHealthVfx[playerID] = ofGetElapsedTimef();
+}
+
+// --- MINION DEATH VFX (1152x96: 12 frames in a line - facing camera) ---
+struct MinionDeathVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	bool isLarge = false;
+	float startTime = 0.0f;
+	float fps = 14.0f;
+};
+
+static ofImage s_minionDeathSheet;
+static bool s_minionDeathVfxLoaded = false;
+static std::vector<MinionDeathVfx> s_minionDeathVfx;
+
+static void loadMinionDeathVfx() {
+	if (s_minionDeathVfxLoaded) return;
+	s_minionDeathVfxLoaded = true;
+	loadVfxImageSafe(s_minionDeathSheet, "Board/VFX/Minion Death/soul-release-sheet-96px-12f.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Minion Death VFX: " << (s_minionDeathSheet.isAllocated() ? "YES" : "NO");
+}
+
+static void triggerMinionDeathVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, bool isLarge) {
+	loadMinionDeathVfx();
+	s_minionDeathVfx.push_back({ worldPos, tile, isLarge, ofGetElapsedTimef(), 14.0f });
+}
+
+// --- MINION SUMMON VFX (flat on tile underneath spawned minion: 8 windup + 12 ring + 7 fade) ---
+struct MinionSummonVfx {
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	float startTime = 0.0f;
+	float fps = 16.0f;
+};
+
+static std::vector<ofImage> s_minionSummonWindupFrames; // arcane_windup_00..07 (8 frames)
+static std::vector<ofImage> s_minionSummonRingFrames; // rune_ring_00..11 (12 frames)
+static std::vector<ofImage> s_minionSummonFadeFrames; // rune_ring_fade_00..06 (7 frames)
+static bool s_minionSummonVfxLoaded = false;
+static std::vector<MinionSummonVfx> s_minionSummonVfx;
+
+static void loadMinionSummonVfx() {
+	if (s_minionSummonVfxLoaded) return;
+	s_minionSummonVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 7; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Minion Summon/arcane_windup_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_minionSummonWindupFrames.push_back(std::move(img));
+	}
+	for (int i = 0; i <= 11; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Minion Summon/rune_ring_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_minionSummonRingFrames.push_back(std::move(img));
+	}
+	for (int i = 0; i <= 6; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Minion Summon/rune_ring_fade_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_minionSummonFadeFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Minion Summon VFX: windup=" << s_minionSummonWindupFrames.size()
+					   << " ring=" << s_minionSummonRingFrames.size()
+					   << " fade=" << s_minionSummonFadeFrames.size();
+}
+
+static void triggerMinionSummonVfx(int tileX, int tileY) {
+	loadMinionSummonVfx();
+	s_minionSummonVfx.push_back({ glm::ivec2(tileX, tileY), ofGetElapsedTimef(), 16.0f });
+}
+
+// --- PARALYSIS VFX (400x104: 2 rows of 8 sprites - facing camera, drawn on top) ---
+static ofImage s_paralysisSheet;
+static bool s_paralysisVfxLoaded = false;
+static int s_paralysisFrameCount = 16;
+
+static void loadParalysisVfx() {
+	if (s_paralysisVfxLoaded) return;
+	s_paralysisVfxLoaded = true;
+	loadVfxImageSafe(s_paralysisSheet, "Board/VFX/Paralysis/sprite-sheet.png", GL_NEAREST);
+	if (s_paralysisSheet.isAllocated() && s_paralysisSheet.getWidth() >= 8 && s_paralysisSheet.getHeight() >= 2) {
+		const ofPixels & pix = s_paralysisSheet.getPixels();
+		int cellW = (int)pix.getWidth() / 8;
+		int cellH = (int)pix.getHeight() / 2;
+		int lastValid = 0;
+		for (int f = 0; f < 16; ++f) {
+			int col = f % 8;
+			int row = f / 8;
+			int x0 = col * cellW;
+			int y0 = row * cellH;
+			bool hasOpaque = false;
+			for (int y = y0; y < y0 + cellH && !hasOpaque; ++y) {
+				for (int x = x0; x < x0 + cellW; ++x) {
+					if (pix.getColor(x, y).a > 10) {
+						hasOpaque = true;
+						break;
+					}
+				}
+			}
+			if (hasOpaque) lastValid = f + 1;
+		}
+		s_paralysisFrameCount = std::max(1, lastValid);
+	}
+	ofLogNotice("VFX") << "Loaded Paralysis VFX: " << (s_paralysisSheet.isAllocated() ? "YES" : "NO")
+					   << " frames=" << s_paralysisFrameCount;
+}
+// --- POISON BURST VFX (17 frames [128x128] - facing camera on Add Poison cast & poison damage) ---
+static std::vector<ofImage> s_poisonBurstFrames;
+static bool s_poisonBurstVfxLoaded = false;
+static std::map<int, float> s_poisonBurstVfx; // playerID -> startTime
+
+static void loadPoisonBurstVfx() {
+	if (s_poisonBurstVfxLoaded) return;
+	s_poisonBurstVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 16; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Poison/frame%04d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_poisonBurstFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Poison Burst VFX frames: " << s_poisonBurstFrames.size();
+}
+
+static void triggerPoisonBurstVfx(int playerID) {
+	loadPoisonBurstVfx();
+	s_poisonBurstVfx[playerID] = ofGetElapsedTimef();
+}
+
+// --- POISONED STATUS VFX (24 frames [96x96] - looping flat on poisoned unit like Barrier) ---
+static std::vector<ofImage> s_poisonedFrames;
+static bool s_poisonedVfxLoaded = false;
+
+static void loadPoisonedVfx() {
+	if (s_poisonedVfxLoaded) return;
+	s_poisonedVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 23; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Poisoned/frame%04d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_poisonedFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Poisoned VFX frames: " << s_poisonedFrames.size();
+}
+
+// --- PSIONIC WAVE VFX (upright cast sheet 8+8+5 -> dark_proj x8 -> flat storm_ring x12) ---
+struct PsionicCastTarget {
+	int playerID = -1;
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	bool isLarge = false;
+};
+
+struct PsionicCastVfx {
+	glm::ivec2 casterTile = glm::ivec2(-1, -1);
+	glm::vec3 casterWorld = glm::vec3(0.0f);
+	float startTime = 0.0f;
+	float fps = 24.0f;
+	bool projectilesSpawned = false;
+	std::vector<PsionicCastTarget> targets;
+};
+
+struct PsionicProjVfx {
+	glm::vec3 startWorld = glm::vec3(0.0f);
+	glm::vec3 endWorld = glm::vec3(0.0f);
+	glm::ivec2 targetTile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	bool isLarge = false;
+	float startTime = 0.0f;
+	float duration = 0.65f;
+	float fps = 18.0f;
+};
+
+struct PsionicStormRingVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	int targetPlayerID = -1;
+	bool isLarge = false;
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static ofImage s_psionicCastSheet; // 864x384 (8 cols x 3 rows: 8 + 8 + 5 = 21 frames)
+static ofImage s_psionicProjSheet; // 768x96 (8 cols x 1 row, right-facing)
+static ofImage s_psionicStormSheet; // 768x64 (12 cols x 1 row)
+static bool s_psionicWaveVfxLoaded = false;
+static std::vector<PsionicCastVfx> s_psionicCastVfx;
+static std::vector<PsionicProjVfx> s_psionicProjVfx;
+static std::vector<PsionicStormRingVfx> s_psionicStormRings;
+
+static void loadPsionicWaveVfx() {
+	if (s_psionicWaveVfxLoaded) return;
+	s_psionicWaveVfxLoaded = true;
+	loadVfxImageSafe(s_psionicCastSheet, "Board/VFX/Psionic Wave/sprite-sheet.png", GL_NEAREST);
+	loadVfxImageSafe(s_psionicProjSheet, "Board/VFX/Psionic Wave/dark_proj.png", GL_NEAREST);
+	loadVfxImageSafe(s_psionicStormSheet, "Board/VFX/Psionic Wave/storm_ring_64x64_sheet.png", GL_NEAREST);
+	ofLogNotice("VFX") << "Loaded Psionic Wave VFX: cast=" << (s_psionicCastSheet.isAllocated() ? "YES" : "NO")
+					   << " proj=" << (s_psionicProjSheet.isAllocated() ? "YES" : "NO")
+					   << " storm=" << (s_psionicStormSheet.isAllocated() ? "YES" : "NO");
+}
+
 static void loadKeyPickupVfx() {
 	if (s_keyPickupVfxLoaded) return;
 	s_keyPickupVfxLoaded = true;
@@ -2204,6 +2442,13 @@ static void triggerMagicBoltImpactVfx(const glm::vec3 & worldPos, const glm::ive
 }
 
 static void clearAllBoardVfx() {
+	s_maxHealthVfx.clear();
+	s_minionDeathVfx.clear();
+	s_minionSummonVfx.clear();
+	s_poisonBurstVfx.clear();
+	s_psionicCastVfx.clear();
+	s_psionicProjVfx.clear();
+	s_psionicStormRings.clear();
 	s_fireVisuals.clear();
 	s_barrierVfx.clear();
 	s_healVfx.clear();
@@ -9216,6 +9461,8 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 
 		if (type == DAMAGE_PHYSICAL && target.health > 0 && !headless && !isFastForwarding) {
 			triggerPhysicalHitVfx(gridToWorld(target.x, target.y), glm::ivec2(target.x, target.y), target.playerID, remaining >= 3);
+		} else if (type == DAMAGE_POISON && target.health > 0 && !headless && !isFastForwarding) {
+			triggerPoisonBurstVfx(target.playerID);
 		}
 
 		if (targetIndex >= 0) {
@@ -9534,6 +9781,8 @@ void ofApp::applyDamageWithMitigationsQueued(Player & target, int baseDamage, Da
 
 		if (type == DAMAGE_PHYSICAL && target.health > 0 && !headless && !isFastForwarding) {
 			triggerPhysicalHitVfx(gridToWorld(target.x, target.y), glm::ivec2(target.x, target.y), target.playerID, remaining >= 3);
+		} else if (type == DAMAGE_POISON && target.health > 0 && !headless && !isFastForwarding) {
+			triggerPoisonBurstVfx(target.playerID);
 		}
 
 		if (targetIndex >= 0) {
@@ -14664,12 +14913,60 @@ void ofApp::update() {
 									[now](const EtherealImpactVfx & e) { return (now - e.startTime) >= (12.0f / e.fps); }),
 			s_etherealImpacts.end());
 
+		s_minionDeathVfx.erase(std::remove_if(s_minionDeathVfx.begin(), s_minionDeathVfx.end(),
+								   [now](const MinionDeathVfx & md) { return (now - md.startTime) >= (12.0f / md.fps); }),
+			s_minionDeathVfx.end());
+
+		s_minionSummonVfx.erase(std::remove_if(s_minionSummonVfx.begin(), s_minionSummonVfx.end(),
+									[now](const MinionSummonVfx & ms) {
+										int totalFrames = (int)(s_minionSummonWindupFrames.size() + s_minionSummonRingFrames.size() + s_minionSummonFadeFrames.size());
+										if (totalFrames <= 0) return true;
+										return (now - ms.startTime) >= ((float)totalFrames / ms.fps);
+									}),
+			s_minionSummonVfx.end());
+
 		s_fireburstVfx.erase(std::remove_if(s_fireburstVfx.begin(), s_fireburstVfx.end(),
 								 [now](const FireburstVfx & fb) {
 									 if (s_fireburstFrames.empty()) return true;
 									 return (now - fb.startTime) >= ((float)s_fireburstFrames.size() / fb.fps);
 								 }),
 			s_fireburstVfx.end());
+
+		for (auto it = s_psionicCastVfx.begin(); it != s_psionicCastVfx.end();) {
+			float castDur = 21.0f / it->fps;
+			if ((now - it->startTime) >= castDur) {
+				if (!it->projectilesSpawned) {
+					it->projectilesSpawned = true;
+					for (const auto & tgt : it->targets) {
+						glm::vec3 wStart, wEnd;
+						computeTracerEndpoints(
+							glm::vec2(it->casterTile.x + 0.5f, it->casterTile.y + 0.5f),
+							glm::vec2(tgt.tile.x + 0.5f, tgt.tile.y + 0.5f),
+							wStart, wEnd);
+						s_psionicProjVfx.push_back({ wStart, wEnd, tgt.tile, tgt.playerID, tgt.isLarge, now, 0.65f, 18.0f });
+					}
+				}
+				it = s_psionicCastVfx.erase(it);
+			} else {
+				++it;
+			}
+		}
+
+		for (auto it = s_psionicProjVfx.begin(); it != s_psionicProjVfx.end();) {
+			if ((now - it->startTime) >= it->duration) {
+				glm::vec3 impactWorld = (it->targetTile.x >= 0 && it->targetTile.y >= 0)
+					? gridToWorld(it->targetTile.x, it->targetTile.y)
+					: it->endWorld;
+				s_psionicStormRings.push_back({ impactWorld, it->targetTile, it->targetPlayerID, it->isLarge, now, 18.0f });
+				it = s_psionicProjVfx.erase(it);
+			} else {
+				++it;
+			}
+		}
+
+		s_psionicStormRings.erase(std::remove_if(s_psionicStormRings.begin(), s_psionicStormRings.end(),
+									  [now](const PsionicStormRingVfx & sr) { return (now - sr.startTime) >= (12.0f / sr.fps); }),
+			s_psionicStormRings.end());
 
 		s_physicalHitVfx.erase(std::remove_if(s_physicalHitVfx.begin(), s_physicalHitVfx.end(),
 								   [now](const PhysicalHitVfx & ph) {
@@ -24854,6 +25151,60 @@ void ofApp::drawGame() {
 		// Render keys after Fog of War so they float visibly above the darkened floor tiles
 		renderKeys3D();
 
+		// Draw Minion Summon rune ring flat on the tile underneath the spawned minion
+		if (!s_minionSummonVfx.empty()) {
+			loadMinionSummonVfx();
+			int nWindup = (int)s_minionSummonWindupFrames.size();
+			int nRing = (int)s_minionSummonRingFrames.size();
+			int nFade = (int)s_minionSummonFadeFrames.size();
+			int totalSummonFrames = nWindup + nRing + nFade;
+			if (totalSummonFrames > 0) {
+				float nowSummon = ofGetElapsedTimef();
+				int summonLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+
+				ofPushStyle();
+				ofDisableLighting();
+				ofEnableDepthTest();
+				glDepthMask(GL_FALSE);
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+				ofSetColor(255, 255, 255, 255);
+
+				const float summonTileSize = TILE_SIZE * 1.05f;
+				for (const auto & ms : s_minionSummonVfx) {
+					if (ms.tile.x < 0 || ms.tile.x >= BOARD_WIDTH || ms.tile.y < 0 || ms.tile.y >= BOARD_HEIGHT) continue;
+					if (g_modifierFogOfWar && summonLocalTeam != 255 && !g_visibleTiles[ms.tile.x][ms.tile.y]) continue;
+
+					int f = (int)((nowSummon - ms.startTime) * ms.fps);
+					if (f < 0 || f >= totalSummonFrames) continue;
+
+					const ofImage * frameImg = nullptr;
+					if (f < nWindup) {
+						frameImg = &s_minionSummonWindupFrames[f];
+					} else if (f < nWindup + nRing) {
+						frameImg = &s_minionSummonRingFrames[f - nWindup];
+					} else {
+						frameImg = &s_minionSummonFadeFrames[f - nWindup - nRing];
+					}
+					if (!frameImg || !frameImg->isAllocated()) continue;
+
+					glm::vec3 wp = gridToWorld(ms.tile.x, ms.tile.y);
+					float groundY = getVfxGroundY(ms.tile.x, ms.tile.y, board, TILE_SIZE);
+
+					ofPushMatrix();
+					ofTranslate(wp.x, groundY + 0.02f, wp.z);
+					ofRotateXDeg(90.0f);
+					frameImg->draw(-summonTileSize * 0.5f, -summonTileSize * 0.5f, summonTileSize, summonTileSize);
+					ofPopMatrix();
+				}
+
+				glDepthMask(GL_TRUE);
+				safeDisableBlendMode();
+				ofEnableLighting();
+				safePopStyle();
+				ofSetColor(255, 255, 255, 255);
+			}
+		}
+
 		// Run this diagnostic once every 300 frames to prevent console spam
 		if (ofGetFrameNum() % 300 == 0) {
 			ofLogNotice("AttachmentDebug") << "=== SENSOR DIAGNOSTIC ===";
@@ -25756,6 +26107,35 @@ void ofApp::drawGame() {
 				}
 			}
 
+			// 4b-2. DRAW MAX HEALTH GAIN VFX (16 frames - flat on unit like Barrier & Luck)
+			{
+				auto mhIt = s_maxHealthVfx.find(player.playerID);
+				if (mhIt != s_maxHealthVfx.end()) {
+					loadMaxHealthVfx();
+					const float mhFps = 18.0f;
+					int frame = (int)((nowVfx - mhIt->second) * mhFps);
+					if (frame >= (int)s_maxHealthFrames.size()) {
+						s_maxHealthVfx.erase(mhIt);
+					} else if (frame >= 0 && s_maxHealthFrames[frame].isAllocated()) {
+						const ofImage & mhImg = s_maxHealthFrames[frame];
+						float aspect = (mhImg.getHeight() > 0.0f) ? (mhImg.getWidth() / mhImg.getHeight()) : 1.0f;
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 8.0f * scaleMult;
+						float w = h * aspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 mhCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, mhImg.getTexture(), mhCenter, w, h);
+
+						safePopStyle();
+					}
+				}
+			}
+
 			// 4c. DRAW HEAL GAIN VFX (10 frames - faces player/camera directly over unit, like Dispel/Barrier)
 			{
 				auto healIt = s_healVfx.find(player.playerID);
@@ -25781,6 +26161,35 @@ void ofApp::drawGame() {
 
 						glm::vec3 healCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
 						drawCameraFacingVfxBillboard(activeCam, s_healImpactSheet.getTexture(), healCenter, w, h, u0, 0.0f, u1, 1.0f);
+
+						safePopStyle();
+					}
+				}
+			}
+
+			// 4c-2. DRAW POISON BURST VFX (17 frames [128x128] - facing camera on Add Poison & poison damage)
+			{
+				auto pbIt = s_poisonBurstVfx.find(player.playerID);
+				if (pbIt != s_poisonBurstVfx.end()) {
+					loadPoisonBurstVfx();
+					const float pbFps = 18.0f;
+					int frame = (int)((nowVfx - pbIt->second) * pbFps);
+					if (frame >= (int)s_poisonBurstFrames.size()) {
+						s_poisonBurstVfx.erase(pbIt);
+					} else if (frame >= 0 && s_poisonBurstFrames[frame].isAllocated()) {
+						const ofImage & pbImg = s_poisonBurstFrames[frame];
+						float aspect = (pbImg.getHeight() > 0.0f) ? (pbImg.getWidth() / pbImg.getHeight()) : 1.0f;
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 7.5f * scaleMult;
+						float w = h * aspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 pbCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, pbImg.getTexture(), pbCenter, w, h);
 
 						safePopStyle();
 					}
@@ -26084,48 +26493,91 @@ void ofApp::drawGame() {
 				ofPopMatrix();
 			}
 
-			// 6. DRAW PARALYSIS (Swirl)
-			if (player.isParalyzed) {
-				ofPushMatrix();
-				ofTranslate(pos.x, 0.1f, pos.z); // Start near feet
-				ofMesh swirlMesh;
-				swirlMesh.setMode(OF_PRIMITIVE_TRIANGLE_STRIP);
-				float time = ofGetElapsedTimef();
-				float swirlSpeed = time * 3.0f;
-				float swirlThick = 0.05f; // Vertical ribbon thickness
-				for (int i = 0; i < 40; i++) {
-					float t = i / 40.0f;
-					float angle = (t * TWO_PI * 2.0f) + swirlSpeed;
-					float radius = 0.5f + sin(t * PI) * 0.3f;
-					float swirlH = t * headHeight;
-					glm::vec3 center(cos(angle) * radius, swirlH, sin(angle) * radius);
-					swirlMesh.addVertex(center - glm::vec3(0, swirlThick, 0));
-					swirlMesh.addVertex(center + glm::vec3(0, swirlThick, 0));
+			// 6. DRAW PARALYSIS (400x104: 2 rows of 8 sprites - facing camera, dynamically above unit's head)
+			if (player.isParalyzed && player.health > 0) {
+				loadParalysisVfx();
+				if (s_paralysisSheet.isAllocated() && s_paralysisFrameCount > 0) {
+					int f = ((int)(nowVfx * 14.0f) + (player.playerID * 3)) % s_paralysisFrameCount;
+					if (f < 0) f += s_paralysisFrameCount;
+					int col = f % 8;
+					int row = f / 8;
+					float u0 = (float)col / 8.0f;
+					float u1 = (float)(col + 1) / 8.0f;
+					float v0 = (float)row / 2.0f;
+					float v1 = (float)(row + 1) / 2.0f;
+
+					float unitTopY = headHeight;
+					if (isPlayer2DKnight(player)) {
+						unitTopY = 7.5f;
+					} else {
+						ofxAssimpModelLoader * mdl = getModelForPlayer(player);
+						if (mdl && mdl->getMeshCount() > 0) {
+							const CachedModelRenderData & mc = getOrBuildModelRenderCache(mdl, mdl == &golemModel);
+							glm::vec3 ext = mc.hasVerts ? (mc.meshMax - mc.meshMin) : (mdl->getSceneMax(false) - mdl->getSceneMin(false));
+							float refDim = std::max(ext.x, std::max(ext.y, ext.z));
+							if (!isCustomSkinModelPtr(mdl) && playerModel.getMeshCount() > 0) {
+								const CachedModelRenderData & wizMc = getOrBuildModelRenderCache(&playerModel);
+								if (wizMc.hasVerts) {
+									glm::vec3 wizExt = wizMc.meshMax - wizMc.meshMin;
+									float wizMax = std::max(wizExt.x, std::max(wizExt.y, wizExt.z));
+									if (wizMax > 0.0001f) refDim = wizMax;
+								}
+							}
+							float mdlScale = (refDim > 0.0001f) ? (7.5f / refDim) : 1.0f;
+							if (mc.hasVerts && ext.y > 0.0001f) {
+								unitTopY = ext.y * mdlScale;
+							}
+						}
+					}
+
+					float ghostOffset = 0.0f;
+					if (player.inGhostForm) {
+						ghostOffset = (0.5f + 0.5f * std::sin(nowVfx * 2.0f)) * 0.48f;
+						if (player.x >= 0 && player.x < BOARD_WIDTH && player.y >= 0 && player.y < BOARD_HEIGHT && board[player.x][player.y].hasWall) {
+							ghostOffset += TILE_SIZE * 0.5f;
+						}
+					}
+
+					float frameAspect = (s_paralysisSheet.getWidth() / 8.0f) / std::max(1.0f, s_paralysisSheet.getHeight() / 2.0f);
+					float h = 2.8f;
+					float w = h * frameAspect;
+
+					ofPushStyle();
+					ofDisableLighting();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					ofSetColor(255, 255, 255, 255);
+
+					glm::vec3 paraCenter(pos.x, pos.y + ghostOffset + unitTopY + (h * 0.45f), pos.z);
+					drawCameraFacingVfxBillboard(activeCam, s_paralysisSheet.getTexture(), paraCenter, w, h, u0, v0, u1, v1);
+
+					safePopStyle();
 				}
-				ofSetColor(255, 255, 0);
-				swirlMesh.draw();
-				ofPopMatrix();
 			}
 
-			// 7. DRAW POISON (Skull Icon)
-			if (player.isPoisoned) {
-				spawnVfx(pos + glm::vec3(0, 0.5f, 0), 1, 1); // Spawn Poison Particles
+			// 7. DRAW POISONED (24 frames [96x96] - looping flat on poisoned unit like Barrier)
+			if (player.isPoisoned && player.health > 0) {
+				loadPoisonedVfx();
+				if (!s_poisonedFrames.empty()) {
+					int f = ((int)(nowVfx * 16.0f) + (player.playerID * 5)) % (int)s_poisonedFrames.size();
+					if (f < 0) f += (int)s_poisonedFrames.size();
+					const ofImage & pImg = s_poisonedFrames[f];
+					if (pImg.isAllocated()) {
+						float aspect = (pImg.getHeight() > 0.0f) ? (pImg.getWidth() / pImg.getHeight()) : 1.0f;
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 7.5f * scaleMult;
+						float w = h * aspect;
 
-				ofPushMatrix();
-				ofTranslate(pos.x, currentOverheadY + 0.3f, pos.z);
-				currentOverheadY += 1.0f;
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
 
-				glm::vec3 camPos = activeCam.getPosition();
-				float angle = atan2(camPos.x - pos.x, camPos.z - pos.z) * RAD_TO_DEG;
-				ofRotateYDeg(angle);
+						glm::vec3 poisonedCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, pImg.getTexture(), poisonedCenter, w, h);
 
-				// Draw a simple poison bottle icon using text
-				float time = ofGetElapsedTimef();
-				float pulse = 0.8f + 0.2f * sin(time * 3.0f);
-				ofScale(0.015f * pulse, 0.015f * pulse, 0.015f * pulse);
-				ofSetColor(0, 200, 0); // Green for poison
-				SafeDrawText(uiFont, "[X]", -20, 0); // Simple skull representation
-				ofPopMatrix();
+						safePopStyle();
+					}
+				}
 			}
 
 			// 7b. DRAW POISON READY (Add Poison)
@@ -27441,6 +27893,44 @@ void ofApp::drawGame() {
 			ofDisableDepthTest();
 		}
 
+		auto getImpactCenterAndScale = [&](const glm::vec3 & fallbackWorld, const glm::ivec2 & tile, int playerID, float & outScaleMult) -> glm::vec3 {
+			outScaleMult = 1.0f;
+			int foundIdx = (playerID != -1) ? findPlayerIndexByID(playerID) : -1;
+			if (foundIdx < 0 && tile.x >= 0 && tile.x < BOARD_WIDTH && tile.y >= 0 && tile.y < BOARD_HEIGHT) {
+				for (size_t pi = 0; pi < players.size(); ++pi) {
+					if (players[pi].health > 0 && players[pi].x == tile.x && players[pi].y == tile.y) {
+						foundIdx = (int)pi;
+						break;
+					}
+				}
+			}
+			if (foundIdx >= 0 && foundIdx < (int)players.size()) {
+				const Player & tp = players[foundIdx];
+				float hY = 5.0f;
+				if (isPlayer2DKnight(tp))
+					hY = 7.5f;
+				else if (tp.inTortoiseForm)
+					hY = 4.0f;
+				else if (tp.inGhostForm)
+					hY = 5.0f;
+				else if (tp.isGolem || tp.isDemon || tp.isWallUnit || tp.isMagicWallUnit) {
+					hY = 8.0f;
+					outScaleMult = 1.45f;
+				} else if (tp.isWolf)
+					hY = 8.0f;
+				else if (tp.isHellhound || tp.isFaerie)
+					hY = 4.5f;
+				else if (tp.isKobold || tp.isKoboldKing)
+					hY = 4.0f;
+				else if (tp.isSkeleton || tp.isAssistant)
+					hY = 5.5f;
+
+				float baseY = tp.inGhostForm ? std::max(getVfxGroundY(tp.x, tp.y, board, TILE_SIZE), tp.visualPos.y) : getVfxGroundY(tp.x, tp.y, board, TILE_SIZE);
+				return glm::vec3(fallbackWorld.x, baseY + (hY * 0.45f), fallbackWorld.z);
+			}
+			return glm::vec3(fallbackWorld.x, getVfxGroundY(tile.x, tile.y, board, TILE_SIZE) + 2.25f, fallbackWorld.z);
+		};
+
 		// Draw active tracers (ranged spell visuals) on top of units, walls, and tiles
 		{
 			float now = ofGetElapsedTimef();
@@ -27767,6 +28257,142 @@ void ofApp::drawGame() {
 				}
 			}
 
+			// Draw Psionic Wave upright cast spritesheet on caster's tile (864x384: 8+8+5 = 21 frames)
+			if (!s_psionicCastVfx.empty()) {
+				loadPsionicWaveVfx();
+				if (s_psionicCastSheet.isAllocated()) {
+					int pwLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_psionicCastSheet.getWidth() / 8.0f) / std::max(1.0f, s_psionicCastSheet.getHeight() / 3.0f);
+					float h = 8.5f;
+					float w = h * frameAspect;
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & pc : s_psionicCastVfx) {
+						if (g_modifierFogOfWar && pwLocalTeam != 255) {
+							if (pc.casterTile.x < 0 || pc.casterTile.x >= BOARD_WIDTH || pc.casterTile.y < 0 || pc.casterTile.y >= BOARD_HEIGHT || !g_visibleTiles[pc.casterTile.x][pc.casterTile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - pc.startTime) * pc.fps);
+						if (f < 0 || f >= 21) continue;
+
+						int col = f % 8;
+						int row = f / 8;
+						float u0 = (float)col / 8.0f;
+						float u1 = (float)(col + 1) / 8.0f;
+						float v0 = (float)row / 3.0f;
+						float v1 = (float)(row + 1) / 3.0f;
+
+						float groundY = getVfxGroundY(pc.casterTile.x, pc.casterTile.y, board, TILE_SIZE);
+						glm::vec3 base(pc.casterWorld.x, groundY, pc.casterWorld.z);
+						drawGroundedVfxBillboard(activeCam, s_psionicCastSheet.getTexture(), base, w, h, u0, v0, u1, v1);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			// Draw Psionic Wave right-facing dark_proj (768x96: 1 row of 8) to every unit in range
+			if (!s_psionicProjVfx.empty()) {
+				loadPsionicWaveVfx();
+				if (s_psionicProjSheet.isAllocated()) {
+					int pwLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_psionicProjSheet.getWidth() / 8.0f) / std::max(1.0f, (float)s_psionicProjSheet.getHeight());
+					float h = 3.2f;
+					float w = h * frameAspect;
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & pr : s_psionicProjVfx) {
+						float life = (now - pr.startTime) / std::max(0.001f, pr.duration);
+						if (life < 0.0f || life > 1.0f) continue;
+
+						glm::vec3 projPos = pr.startWorld + (pr.endWorld - pr.startWorld) * life;
+						projPos.y = 1.6f;
+
+						if (g_modifierFogOfWar && pwLocalTeam != 255) {
+							glm::vec2 pg = worldToGrid(projPos);
+							int pgx = (int)pg.x;
+							int pgy = (int)pg.y;
+							if (pgx < 0 || pgx >= BOARD_WIDTH || pgy < 0 || pgy >= BOARD_HEIGHT || !g_visibleTiles[pgx][pgy]) {
+								continue;
+							}
+						}
+
+						int f = ((int)((now - pr.startTime) * pr.fps)) % 8;
+						if (f < 0) f += 8;
+						float u0 = (float)f / 8.0f;
+						float u1 = (float)(f + 1) / 8.0f;
+
+						glm::vec3 dir3D = pr.endWorld - pr.startWorld;
+						dir3D.y = 0.0f;
+						float dLen = glm::length(dir3D);
+						float angleDeg = 0.0f;
+						if (dLen > 0.001f) {
+							dir3D /= dLen;
+							float px = glm::dot(dir3D, activeCam.getXAxis());
+							float py = glm::dot(dir3D, activeCam.getYAxis());
+							angleDeg = atan2(py, px) * RAD_TO_DEG;
+						}
+
+						ofPushMatrix();
+						ofTranslate(projPos.x, projPos.y, projPos.z);
+						ofMultMatrix(glm::mat4_cast(activeCam.getGlobalOrientation()));
+						ofRotateZDeg(angleDeg);
+						drawVfxBillboardQuad(s_psionicProjSheet.getTexture(), w, h, u0, 0.0f, u1, 1.0f);
+						ofPopMatrix();
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			// Draw Psionic Wave flat storm_ring (768x64: 1 row of 12) over every hit unit
+			if (!s_psionicStormRings.empty()) {
+				loadPsionicWaveVfx();
+				if (s_psionicStormSheet.isAllocated()) {
+					int pwLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_psionicStormSheet.getWidth() / 12.0f) / std::max(1.0f, (float)s_psionicStormSheet.getHeight());
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & sr : s_psionicStormRings) {
+						if (g_modifierFogOfWar && pwLocalTeam != 255) {
+							if (sr.tile.x < 0 || sr.tile.x >= BOARD_WIDTH || sr.tile.y < 0 || sr.tile.y >= BOARD_HEIGHT || !g_visibleTiles[sr.tile.x][sr.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - sr.startTime) * sr.fps);
+						if (f < 0 || f >= 12) continue;
+
+						float u0 = (float)f / 12.0f;
+						float u1 = (float)(f + 1) / 12.0f;
+
+						float scaleMult = sr.isLarge ? 1.45f : 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(sr.worldPos, sr.tile, sr.targetPlayerID, scaleMult);
+						float h = 6.5f * scaleMult;
+						float w = h * frameAspect;
+
+						drawCameraFacingVfxBillboard(activeCam, s_psionicStormSheet.getTexture(), center, w, h, u0, 0.0f, u1, 1.0f);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
 			// Draw Burst of Light damage strike spritesheet (640x240: 8 top + 5 bottom = 13 frames)
 			if (!s_burstImpacts.empty()) {
 				loadBurstOfLightVfx();
@@ -27891,6 +28517,44 @@ void ofApp::drawGame() {
 				safePopStyle();
 			}
 
+			// Draw Minion Death soul release VFX (1152x96: 12 frames in a line - facing camera)
+			if (!s_minionDeathVfx.empty()) {
+				loadMinionDeathVfx();
+				if (s_minionDeathSheet.isAllocated()) {
+					int mdLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+					float frameAspect = (s_minionDeathSheet.getWidth() / 12.0f) / std::max(1.0f, (float)s_minionDeathSheet.getHeight());
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & md : s_minionDeathVfx) {
+						if (g_modifierFogOfWar && mdLocalTeam != 255) {
+							if (md.tile.x < 0 || md.tile.x >= BOARD_WIDTH || md.tile.y < 0 || md.tile.y >= BOARD_HEIGHT || !g_visibleTiles[md.tile.x][md.tile.y]) {
+								continue;
+							}
+						}
+
+						int f = (int)((now - md.startTime) * md.fps);
+						if (f < 0 || f >= 12) continue;
+
+						float scaleMult = md.isLarge ? 1.45f : 1.0f;
+						float h = 7.0f * scaleMult;
+						float w = h * frameAspect;
+						float u0 = (float)f / 12.0f;
+						float u1 = (float)(f + 1) / 12.0f;
+
+						float groundY = getVfxGroundY(md.tile.x, md.tile.y, board, TILE_SIZE);
+						glm::vec3 mdCenter(md.worldPos.x, groundY + (md.isLarge ? 3.5f : 2.25f), md.worldPos.z);
+						drawCameraFacingVfxBillboard(activeCam, s_minionDeathSheet.getTexture(), mdCenter, w, h, u0, 0.0f, u1, 1.0f);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
 			// Draw Drain Punch blood splash VFX (1152x96: 12 frames in a line - on target)
 			if (!s_drainPunchVfx.empty()) {
 				loadDrainPunchVfx();
@@ -27941,44 +28605,6 @@ void ofApp::drawGame() {
 					safePopStyle();
 				}
 			}
-
-			auto getImpactCenterAndScale = [&](const glm::vec3 & fallbackWorld, const glm::ivec2 & tile, int playerID, float & outScaleMult) -> glm::vec3 {
-				outScaleMult = 1.0f;
-				int foundIdx = (playerID != -1) ? findPlayerIndexByID(playerID) : -1;
-				if (foundIdx < 0 && tile.x >= 0 && tile.x < BOARD_WIDTH && tile.y >= 0 && tile.y < BOARD_HEIGHT) {
-					for (size_t pi = 0; pi < players.size(); ++pi) {
-						if (players[pi].health > 0 && players[pi].x == tile.x && players[pi].y == tile.y) {
-							foundIdx = (int)pi;
-							break;
-						}
-					}
-				}
-				if (foundIdx >= 0 && foundIdx < (int)players.size()) {
-					const Player & tp = players[foundIdx];
-					float hY = 5.0f;
-					if (isPlayer2DKnight(tp))
-						hY = 7.5f;
-					else if (tp.inTortoiseForm)
-						hY = 4.0f;
-					else if (tp.inGhostForm)
-						hY = 5.0f;
-					else if (tp.isGolem || tp.isDemon || tp.isWallUnit || tp.isMagicWallUnit) {
-						hY = 8.0f;
-						outScaleMult = 1.45f;
-					} else if (tp.isWolf)
-						hY = 8.0f;
-					else if (tp.isHellhound || tp.isFaerie)
-						hY = 4.5f;
-					else if (tp.isKobold || tp.isKoboldKing)
-						hY = 4.0f;
-					else if (tp.isSkeleton || tp.isAssistant)
-						hY = 5.5f;
-
-					float baseY = tp.inGhostForm ? std::max(getVfxGroundY(tp.x, tp.y, board, TILE_SIZE), tp.visualPos.y) : getVfxGroundY(tp.x, tp.y, board, TILE_SIZE);
-					return glm::vec3(fallbackWorld.x, baseY + (hY * 0.45f), fallbackWorld.z);
-				}
-				return glm::vec3(fallbackWorld.x, getVfxGroundY(tile.x, tile.y, board, TILE_SIZE) + 2.25f, fallbackWorld.z);
-			};
 
 			// Draw Ethereal Jolt flat impact (512x128: 8 top + 4 bottom = 12 frames)
 			if (!s_etherealImpacts.empty()) {
@@ -41371,6 +41997,10 @@ void ofApp::simulationTick() {
 				if (resurrected) {
 					continue; // Bypass death delay and removal
 				} else if (!headless) {
+					if (dying.isMinion && !isFastForwarding) {
+						bool isLarge = (dying.isDemon || dying.isGolem || dying.isWallUnit || dying.isMagicWallUnit);
+						triggerMinionDeathVfx(gridToWorld(dying.x, dying.y), glm::ivec2(dying.x, dying.y), isLarge);
+					}
 					s_playerDeathDelayMap[pID] = 72; // Proceed with normal elimination delay
 					continue;
 				}
@@ -43675,6 +44305,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			Player * spawnedKobold = spawnMinionDeterministically(1, targetX, targetY, ownerID, 1, 0, players[currentPlayerIndex].playerID);
 			if (spawnedKobold) {
 				if (!headless && !isFastForwarding) {
+					triggerMinionSummonVfx(targetX, targetY);
 					s_risingMinions[spawnedKobold->playerID] = { spawnedKobold->playerID, ofGetElapsedTimef(), 0.55f, false, false };
 					spawnDustPuff(gridToWorld(targetX, targetY) + glm::vec3(0.0f, 0.15f, 0.0f), 8, 0.75f, false);
 				}
@@ -43752,6 +44383,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			Player * spawnedWolf = spawnMinionDeterministically(2, targetX, targetY, ownerID, wolfHP, 0, players[currentPlayerIndex].playerID);
 			if (spawnedWolf) {
 				if (!headless && !isFastForwarding) {
+					triggerMinionSummonVfx(targetX, targetY);
 					s_risingMinions[spawnedWolf->playerID] = { spawnedWolf->playerID, ofGetElapsedTimef(), 0.60f, false, false };
 					spawnDustPuff(gridToWorld(targetX, targetY) + glm::vec3(0.0f, 0.15f, 0.0f), 10, 0.85f, false);
 				}
@@ -44720,9 +45352,26 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			ring.cardType = CARD_PSIONIC_WAVE;
 			activeMagicBoltAOERings.push_back(ring);
 
+			if (!headless && !isFastForwarding && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+				loadPsionicWaveVfx();
+				PsionicCastVfx cast;
+				cast.casterTile = { players[currentPlayerIndex].x, players[currentPlayerIndex].y };
+				cast.casterWorld = gridToWorld(cast.casterTile.x, cast.casterTile.y);
+				cast.startTime = ofGetElapsedTimef();
+				cast.fps = 24.0f;
+				for (int tidx : psionicWaveTargetIndices) {
+					if (tidx < 0 || tidx >= (int)players.size()) continue;
+					const Player & tp = players[tidx];
+					if (tp.health <= 0) continue;
+					bool isLarge = (tp.isDemon || tp.isGolem || tp.isWallUnit || tp.isMagicWallUnit);
+					cast.targets.push_back({ tp.playerID, { tp.x, tp.y }, gridToWorld(tp.x, tp.y), isLarge });
+				}
+				s_psionicCastVfx.push_back(std::move(cast));
+			}
+
 			EffectOp wait = {};
 			wait.type = EffectOpType::WAIT_VISUAL;
-			wait.data.damage.fixedDamage = 1; // wait 0.4s
+			wait.data.damage.fixedDamage = 3; // 2.0s for cast sheet -> projectiles -> storm rings
 			queueEffect(wait);
 
 			EffectOp next = {};
@@ -46720,6 +47369,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					}
 
 					if (!headless && !isFastForwarding) {
+						triggerMinionSummonVfx(tx, ty);
 						if ((sk == 10 || sk == 11) && currentCardOutcome.cardType == CARD_TRANSFORM_WALL) {
 							s_risingMinions[spawned->playerID] = { spawned->playerID, ofGetElapsedTimef(), 0.90f, true, (sk == 11) };
 						} else {
@@ -46991,6 +47641,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				if (target.health > target.maxHealth) {
 					target.health = target.maxHealth;
 				}
+				if (delta > 0 && !headless && !isFastForwarding) {
+					triggerMaxHealthVfx(target.playerID);
+				}
 				break;
 			case 3: // AP (current)
 				if (targetIndex == currentPlayerIndex) {
@@ -47165,6 +47818,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				case STATUS_ADD_POISON:
 					target.nextAttackAddPoison = true;
 					target.addPoisonTurnsRemaining = std::max(target.addPoisonTurnsRemaining, (dur > 0) ? dur : 1);
+					if (!headless && !isFastForwarding) {
+						triggerPoisonBurstVfx(target.playerID);
+					}
 					break;
 				case STATUS_REPLICATE_QUEUED:
 					target.replicateQueued = true;
