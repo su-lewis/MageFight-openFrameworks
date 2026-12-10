@@ -802,6 +802,9 @@ static void loadFullRestoreVfx();
 static void loadHastenVfx();
 static void loadPhysicalHitVfx();
 static void loadKeyPickupVfx();
+static void loadLuckVfx();
+static void loadMagicBlastVfx();
+static void loadMagicBoltVfx();
 
 static void loadSpellUiAssets() {
 	if (!s_spellRuneSheetsLoaded) {
@@ -980,6 +983,9 @@ static void loadSpellUiAssets() {
 	loadHastenVfx();
 	loadPhysicalHitVfx();
 	loadKeyPickupVfx();
+	loadLuckVfx();
+	loadMagicBlastVfx();
+	loadMagicBoltVfx();
 }
 
 static void loadHealthSprites() {
@@ -2101,6 +2107,102 @@ static void triggerKeyPickupVfx(int playerID, int classTier) {
 	s_keyPickupVfx[playerID] = { classTier, ofGetElapsedTimef(), 18.0f };
 }
 
+static std::vector<ofImage> s_luckFrames; // 18 frames [64x64]
+static bool s_luckAnimLoaded = false;
+static std::map<int, float> s_luckVfx; // playerID -> startTime
+
+static void loadLuckVfx() {
+	if (s_luckAnimLoaded) return;
+	s_luckAnimLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 17; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Luck/frame%04d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_luckFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Luck VFX frames: " << s_luckFrames.size();
+}
+
+static void triggerLuckVfx(int playerID) {
+	loadLuckVfx();
+	s_luckVfx[playerID] = ofGetElapsedTimef();
+}
+
+struct MagicBlastImpactVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static std::vector<ofImage> s_magicBlastProjFrames; // arcane_charged_00..07 (8 frames)
+static std::vector<ofImage> s_magicBlastImpactFrames; // arcane_impact_00..06 (7 frames)
+static bool s_magicBlastVfxLoaded = false;
+static std::vector<MagicBlastImpactVfx> s_magicBlastImpacts;
+
+static void loadMagicBlastVfx() {
+	if (s_magicBlastVfxLoaded) return;
+	s_magicBlastVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 7; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Magic Blast/arcane_charged_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_magicBlastProjFrames.push_back(std::move(img));
+	}
+	for (int i = 0; i <= 6; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Magic Blast/arcane_impact_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_magicBlastImpactFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Magic Blast VFX: proj=" << s_magicBlastProjFrames.size()
+					   << " impact=" << s_magicBlastImpactFrames.size();
+}
+
+static void triggerMagicBlastImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile) {
+	loadMagicBlastVfx();
+	s_magicBlastImpacts.push_back({ worldPos, tile, ofGetElapsedTimef(), 18.0f });
+}
+
+struct MagicBoltImpactVfx {
+	glm::vec3 worldPos = glm::vec3(0.0f);
+	glm::ivec2 tile = glm::ivec2(-1, -1);
+	float startTime = 0.0f;
+	float fps = 18.0f;
+};
+
+static std::vector<ofImage> s_magicBoltProjFrames; // arcane_missile_00..07 (8 frames)
+static std::vector<ofImage> s_magicBoltImpactFrames; // plasma_impact_00..06 (7 frames)
+static bool s_magicBoltVfxLoaded = false;
+static std::vector<MagicBoltImpactVfx> s_magicBoltImpacts;
+
+static void loadMagicBoltVfx() {
+	if (s_magicBoltVfxLoaded) return;
+	s_magicBoltVfxLoaded = true;
+	char buf[128];
+	for (int i = 0; i <= 7; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Magic Bolt/arcane_missile_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_magicBoltProjFrames.push_back(std::move(img));
+	}
+	for (int i = 0; i <= 6; ++i) {
+		std::snprintf(buf, sizeof(buf), "Board/VFX/Magic Bolt/plasma_impact_%02d.png", i);
+		ofImage img;
+		loadVfxImageSafe(img, buf, GL_NEAREST);
+		if (img.isAllocated()) s_magicBoltImpactFrames.push_back(std::move(img));
+	}
+	ofLogNotice("VFX") << "Loaded Magic Bolt VFX: proj=" << s_magicBoltProjFrames.size()
+					   << " impact=" << s_magicBoltImpactFrames.size();
+}
+
+static void triggerMagicBoltImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile) {
+	loadMagicBoltVfx();
+	s_magicBoltImpacts.push_back({ worldPos, tile, ofGetElapsedTimef(), 18.0f });
+}
+
 static void clearAllBoardVfx() {
 	s_fireVisuals.clear();
 	s_barrierVfx.clear();
@@ -2116,6 +2218,9 @@ static void clearAllBoardVfx() {
 	s_hastenVfx.clear();
 	s_physicalHitVfx.clear();
 	s_keyPickupVfx.clear();
+	s_luckVfx.clear();
+	s_magicBlastImpacts.clear();
+	s_magicBoltImpacts.clear();
 	s_waitingForKeyPickupBeforeDraft = false;
 	s_keyPickupWaitEndTime = 0.0f;
 	s_deferredKeyDraft = DeferredKeyDraftData();
@@ -14510,6 +14615,16 @@ void ofApp::update() {
 								? gridToWorld(it->impactTile.x, it->impactTile.y)
 								: it->end;
 							triggerFireburstVfx(impactCenter, it->impactTile, -1);
+						} else if (mit->cardType == CARD_MAGIC_BLAST) {
+							glm::vec3 impactCenter = (it->impactTile.x >= 0 && it->impactTile.y >= 0)
+								? gridToWorld(it->impactTile.x, it->impactTile.y)
+								: it->end;
+							triggerMagicBlastImpactVfx(impactCenter, it->impactTile);
+						} else if (mit->cardType == CARD_MAGIC_BOLT) {
+							glm::vec3 impactCenter = (it->impactTile.x >= 0 && it->impactTile.y >= 0)
+								? gridToWorld(it->impactTile.x, it->impactTile.y)
+								: it->end;
+							triggerMagicBoltImpactVfx(impactCenter, it->impactTile);
 						}
 						s_activeTracerMeta.erase(mit);
 						break;
@@ -14563,6 +14678,20 @@ void ofApp::update() {
 									   return (now - ph.startTime) >= ((float)frames.size() / ph.fps);
 								   }),
 			s_physicalHitVfx.end());
+
+		s_magicBlastImpacts.erase(std::remove_if(s_magicBlastImpacts.begin(), s_magicBlastImpacts.end(),
+									  [now](const MagicBlastImpactVfx & mb) {
+										  if (s_magicBlastImpactFrames.empty()) return true;
+										  return (now - mb.startTime) >= ((float)s_magicBlastImpactFrames.size() / mb.fps);
+									  }),
+			s_magicBlastImpacts.end());
+
+		s_magicBoltImpacts.erase(std::remove_if(s_magicBoltImpacts.begin(), s_magicBoltImpacts.end(),
+									 [now](const MagicBoltImpactVfx & mbo) {
+										 if (s_magicBoltImpactFrames.empty()) return true;
+										 return (now - mbo.startTime) >= ((float)s_magicBoltImpactFrames.size() / mbo.fps);
+									 }),
+			s_magicBoltImpacts.end());
 	}
 
 	// Update 3D VFX PNGs
@@ -25901,6 +26030,35 @@ void ofApp::drawGame() {
 				}
 			}
 
+			// 4k. DRAW LUCK GAIN VFX (18 frames - flat on caster, like Barrier)
+			{
+				auto luckIt = s_luckVfx.find(player.playerID);
+				if (luckIt != s_luckVfx.end()) {
+					loadLuckVfx();
+					const float luckFps = 18.0f;
+					int frame = (int)((nowVfx - luckIt->second) * luckFps);
+					if (frame >= (int)s_luckFrames.size()) {
+						s_luckVfx.erase(luckIt);
+					} else if (frame >= 0 && s_luckFrames[frame].isAllocated()) {
+						const ofImage & lImg = s_luckFrames[frame];
+						float aspect = (lImg.getHeight() > 0.0f) ? (lImg.getWidth() / lImg.getHeight()) : 1.0f;
+						float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
+						float h = 7.5f * scaleMult;
+						float w = h * aspect;
+
+						ofPushStyle();
+						ofDisableLighting();
+						safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+						ofSetColor(255, 255, 255, 255);
+
+						glm::vec3 luckCenter(pos.x, pos.y + (headHeight * 0.45f), pos.z);
+						drawCameraFacingVfxBillboard(activeCam, lImg.getTexture(), luckCenter, w, h);
+
+						safePopStyle();
+					}
+				}
+			}
+
 			// 5. DRAW SLEEP (Zs)
 			if (player.sleepTurnsRemaining > 0) {
 				ofPushMatrix();
@@ -27315,6 +27473,8 @@ void ofApp::drawGame() {
 				bool isDeathProj = false;
 				bool isEtherealProj = false;
 				bool isFireballProj = false;
+				bool isMagicBlastProj = false;
+				bool isMagicBoltProj = false;
 				for (const auto & meta : s_activeTracerMeta) {
 					if (meta.startTime == tr.startTime && meta.start == tr.start && meta.end == tr.end) {
 						if (meta.cardType == CARD_BURST_OF_LIGHT || meta.cardType == CARD_HEAL || meta.cardType == CARD_LESSER_HEAL) {
@@ -27332,14 +27492,24 @@ void ofApp::drawGame() {
 						} else if (meta.cardType == CARD_FIREBALL) {
 							isFireballProj = true;
 							break;
+						} else if (meta.cardType == CARD_MAGIC_BLAST) {
+							isMagicBlastProj = true;
+							break;
+						} else if (meta.cardType == CARD_MAGIC_BOLT) {
+							isMagicBoltProj = true;
+							break;
 						}
 					}
 				}
 
-				if (isEtherealProj || isFireballProj) {
+				if (isEtherealProj || isFireballProj || isMagicBlastProj || isMagicBoltProj) {
 					if (isEtherealProj) loadEtherealJoltVfx();
 					if (isFireballProj) loadFireballVfx();
-					const std::vector<ofImage> & projFrames = isEtherealProj ? s_etherealProjFrames : s_fireballProjFrames;
+					if (isMagicBlastProj) loadMagicBlastVfx();
+					if (isMagicBoltProj) loadMagicBoltVfx();
+					const std::vector<ofImage> & projFrames = isEtherealProj
+						? s_etherealProjFrames
+						: (isFireballProj ? s_fireballProjFrames : (isMagicBlastProj ? s_magicBlastProjFrames : s_magicBoltProjFrames));
 					if (!projFrames.empty()) {
 						glm::vec3 projPos = tr.start + (tr.end - tr.start) * life;
 						projPos.y = 1.4f;
@@ -27881,6 +28051,80 @@ void ofApp::drawGame() {
 						float w = h * aspect;
 
 						drawCameraFacingVfxBillboard(activeCam, fImg.getTexture(), center, w, h);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			// Draw Magic Blast flat impact on hit tile (arcane_impact_00..06)
+			if (!s_magicBlastImpacts.empty()) {
+				loadMagicBlastVfx();
+				if (!s_magicBlastImpactFrames.empty()) {
+					int mbLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & mb : s_magicBlastImpacts) {
+						if (g_modifierFogOfWar && mbLocalTeam != 255) {
+							if (mb.tile.x < 0 || mb.tile.x >= BOARD_WIDTH || mb.tile.y < 0 || mb.tile.y >= BOARD_HEIGHT || !g_visibleTiles[mb.tile.x][mb.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - mb.startTime) * mb.fps);
+						if (f < 0 || f >= (int)s_magicBlastImpactFrames.size()) continue;
+
+						const ofImage & mImg = s_magicBlastImpactFrames[f];
+						if (!mImg.isAllocated()) continue;
+						float aspect = (mImg.getHeight() > 0.0f) ? (mImg.getWidth() / mImg.getHeight()) : 1.0f;
+
+						float scaleMult = 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(mb.worldPos, mb.tile, -1, scaleMult);
+						float h = 6.5f * scaleMult;
+						float w = h * aspect;
+
+						drawCameraFacingVfxBillboard(activeCam, mImg.getTexture(), center, w, h);
+					}
+
+					glDepthMask(GL_TRUE);
+					safePopStyle();
+				}
+			}
+
+			// Draw Magic Bolt flat impact on hit tile (plasma_impact_00..06)
+			if (!s_magicBoltImpacts.empty()) {
+				loadMagicBoltVfx();
+				if (!s_magicBoltImpactFrames.empty()) {
+					int mboLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					glDepthMask(GL_FALSE);
+					ofSetColor(255, 255, 255, 255);
+
+					for (const auto & mbo : s_magicBoltImpacts) {
+						if (g_modifierFogOfWar && mboLocalTeam != 255) {
+							if (mbo.tile.x < 0 || mbo.tile.x >= BOARD_WIDTH || mbo.tile.y < 0 || mbo.tile.y >= BOARD_HEIGHT || !g_visibleTiles[mbo.tile.x][mbo.tile.y]) {
+								continue;
+							}
+						}
+						int f = (int)((now - mbo.startTime) * mbo.fps);
+						if (f < 0 || f >= (int)s_magicBoltImpactFrames.size()) continue;
+
+						const ofImage & mImg = s_magicBoltImpactFrames[f];
+						if (!mImg.isAllocated()) continue;
+						float aspect = (mImg.getHeight() > 0.0f) ? (mImg.getWidth() / mImg.getHeight()) : 1.0f;
+
+						float scaleMult = 1.0f;
+						glm::vec3 center = getImpactCenterAndScale(mbo.worldPos, mbo.tile, -1, scaleMult);
+						float h = 6.5f * scaleMult;
+						float w = h * aspect;
+
+						drawCameraFacingVfxBillboard(activeCam, mImg.getTexture(), center, w, h);
 					}
 
 					glDepthMask(GL_TRUE);
@@ -44575,7 +44819,11 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			glm::vec2 endPoint = glm::vec2(impactTile.x + 0.5f, impactTile.y + 0.5f);
 			glm::vec3 worldStart, worldEnd;
 			computeTracerEndpoints(casterTile + 0.5f, endPoint, worldStart, worldEnd);
-			queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 2.0f);
+			if (!headless && !isFastForwarding) {
+				s_nextQueuedTracerCardType = CARD_MAGIC_BOLT;
+				s_nextQueuedTracerImpactTile = impactTile;
+				queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 0.8f);
+			}
 
 			if (isTileWall(impactTile.x, impactTile.y) && !board[impactTile.x][impactTile.y].hasPlayer) {
 				queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y), "Hit Wall", ofColor::gray);
@@ -44583,10 +44831,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y), "Fell Short", ofColor::white);
 			}
 
-			queueVisualDelay(0.4f);
 			EffectOp wait = {};
 			wait.type = EffectOpType::WAIT_VISUAL;
-			wait.data.damage.fixedDamage = 1;
+			wait.data.damage.fixedDamage = 0; // 0.8s matching projectile flight
 			queueEffect(wait);
 			EffectOp next = {};
 			next.type = EffectOpType::APPLY_MAGIC_BOLT;
@@ -45213,7 +45460,11 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			glm::vec2 endPoint = glm::vec2(impactTile.x + 0.5f, impactTile.y + 0.5f);
 			glm::vec3 worldStart, worldEnd;
 			computeTracerEndpoints(casterTile + 0.5f, endPoint, worldStart, worldEnd);
-			queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 2.0f);
+			if (!headless && !isFastForwarding) {
+				s_nextQueuedTracerCardType = CARD_MAGIC_BLAST;
+				s_nextQueuedTracerImpactTile = impactTile;
+				queueVisualTracer(worldStart, worldEnd, getActiveTracerColor(), 0.8f);
+			}
 
 			// If it hits a wall, detonate on the wall and stop completely (no splash through walls)
 			if (isTileWall(impactTile.x, impactTile.y)) {
@@ -46846,6 +47097,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			case 10: // Luck
 				target.luck += delta;
 				target.baseLuck += delta;
+				if (delta > 0 && !headless && !isFastForwarding) {
+					triggerLuckVfx(target.playerID);
+				}
 				break;
 			case 13: // Fortification
 				target.fortification += delta;
@@ -47768,6 +48022,9 @@ void ofApp::applyCardOutcomeEffects() {
 			int bonusLuck = mfCard->luckGainOnKill * mult;
 			caster.luck += bonusLuck;
 			caster.baseLuck += bonusLuck;
+			if (!headless && !isFastForwarding) {
+				triggerLuckVfx(caster.playerID);
+			}
 			queueFloatingTextVisual(gridToWorld(caster.x, caster.y), "+" + ofToString(bonusLuck) + " Luck", ofColor::green);
 		}
 	}
