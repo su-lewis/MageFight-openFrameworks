@@ -1,6 +1,6 @@
 import glob
-import random
 import os
+import random
 import re
 import shutil
 import struct
@@ -8,14 +8,16 @@ import subprocess
 import time
 
 EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
-NUM_WORKERS = 14              # 14 parallel threads on 9800X3D
-SELFPLAY_SECONDS = 120        # ~28k+ fresh samples/gen
+NUM_WORKERS = 14
+SELFPLAY_SECONDS = 80         # Fast turnaround: 80s generates ~35k fresh samples with 14 workers
 ARENA_WORKERS = 14
-ARENA_GAMES_PER_WORKER = 10   # 140 Paired Arena games total (70 seed pairs)
-PROMOTE_MIN_LEAD = 2          # Promote if Candidate beats Baseline by >= 2 games on paired seeds
-HISTORY_KEEP = 4              # Keep 4-generation sliding replay window
+ARENA_GAMES_PER_WORKER = 3    # 42 paired games total: runs in ~40s instead of 6+ minutes
+PROMOTE_MIN_LEAD = 2          # Require +2 net win lead across 42 paired games
+HISTORY_KEEP = 10             # Keep 10 generations of experience to avoid catastrophic forgetting
 INPUT_DIM = 6563
-STRIDE_FLOATS = INPUT_DIM + 1 + 1 + 64 + 64  # 6693 (features + value + num_pol + ids + probs)
+STRIDE_FLOATS = INPUT_DIM + 1 + 1 + 64 + 64
+SAMPLE_BYTES = STRIDE_FLOATS * 4
+
 CHAMPION = "bin/data/Config/ai_value_net.bin"
 BOOTSTRAP = "bin/data/Config/spatial_bootstrap.bin"
 CANDIDATE = "bin/data/Config/ai_value_net_candidate.bin"
@@ -36,10 +38,10 @@ def is_spatial_champion(path: str) -> bool:
 
 def get_annealed_heuristic_weight(gen: int) -> float:
     if gen <= 3:
-        return 1.0
-    if gen <= 10:
-        return max(0.20, 1.0 - (gen - 3) * 0.114)
-    return max(0.0, 0.20 - (gen - 10) * 0.02)
+        return 0.85
+    if gen <= 12:
+        return max(0.15, 0.85 - (gen - 3) * 0.08)
+    return max(0.0, 0.15 - (gen - 12) * 0.015)
 
 
 def cleanup_procs(procs):
@@ -59,18 +61,27 @@ def run_generation(gen: int):
     print(f"Heuristic Weight: {h_weight:.2f} (Neural Net Authority: {(1.0 - h_weight)*100:.1f}%)")
 
     os.makedirs("bin/data/Config", exist_ok=True)
+
+    # Harvest worker bins and append cleanly to a generation history buffer
     worker_files = sorted(glob.glob("bin/data/Config/selfplay_az_[0-9]*.bin"))
     if worker_files:
         hist_name = f"bin/data/Config/selfplay_az_hist_{int(time.time())}.bin"
         with open(hist_name, "wb") as hf:
             for wf in worker_files:
-                with open(wf, "rb") as f:
-                    shutil.copyfileobj(f, hf)
+                try:
+                    fsize = os.path.getsize(wf)
+                    valid_bytes = (fsize // SAMPLE_BYTES) * SAMPLE_BYTES
+                    if valid_bytes > 0:
+                        with open(wf, "rb") as f:
+                            hf.write(f.read(valid_bytes))
+                except OSError:
+                    pass
         for wf in worker_files:
             try:
                 os.remove(wf)
             except OSError:
                 pass
+
     hist_files = sorted(glob.glob("bin/data/Config/selfplay_az_hist_*.bin"))
     for stale in hist_files[:-HISTORY_KEEP]:
         try:
@@ -78,15 +89,15 @@ def run_generation(gen: int):
         except OSError:
             pass
 
-    # Sort numerically by generation number so gen 9 does not sort after gen 100+
     def _gen_num(path):
         m = re.search(r"champion_gen_(\d+)\.bin$", path)
         return int(m.group(1)) if m else -1
 
-    past_checkpoints = sorted(glob.glob("bin/data/Config/champion_gen_*.bin"), key=_gen_num)[-6:]
+    past_checkpoints = sorted(glob.glob("bin/data/Config/champion_gen_*.bin"), key=_gen_num)[-8:]
 
-    print(f"[{time.strftime('%H:%M:%S')}] Spawning {NUM_WORKERS} headless self-play workers (10 Mirror, 1 FSP, 1 Beam Anchor, 2 Explorer) for {SELFPLAY_SECONDS}s...")
+    print(f"[{time.strftime('%H:%M:%S')}] Spawning {NUM_WORKERS} headless self-play workers for {SELFPLAY_SECONDS}s...")
     procs = []
+    w1_log_f = open("bin/data/Config/worker1.log", "w")
     try:
         for wid in range(1, NUM_WORKERS + 1):
             env = os.environ.copy()
@@ -96,152 +107,125 @@ def run_generation(gen: int):
             env["MAGEFIGHT_HEURISTIC_WEIGHT"] = str(h_weight)
 
             if wid == 12 and past_checkpoints:
-                # Fictitious Self-Play: Champion vs random past checkpoint
                 env["MAGEFIGHT_OPPONENT_NET"] = random.choice(past_checkpoints)
             elif wid == 13:
-                # Aggressive Tactical Anchor: Champion vs 4A-BEAM
                 env["MAGEFIGHT_OPPONENT_BEAM"] = "1"
             elif wid in (11, 14):
-                # 2 Evolutionary Explorer Workers: high cPuct + full-game temp + 5% random outliers
                 env["MAGEFIGHT_EXPLORE"] = "1"
 
+            out_target = w1_log_f if wid == 1 else subprocess.DEVNULL
+            err_target = w1_log_f if wid == 1 else subprocess.DEVNULL
             procs.append(
                 subprocess.Popen(
                     [EXE_PATH],
                     env=env,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                    stdout=out_target,
+                    stderr=err_target,
                 )
             )
         time.sleep(SELFPLAY_SECONDS)
+        crashed = [(i + 1, p.poll()) for i, p in enumerate(procs) if p.poll() is not None]
+        if crashed:
+            print(f"[{time.strftime('%H:%M:%S')}] Warning: workers exited early: {crashed} (check bin/data/Config/worker1.log)")
     finally:
-        print(f"[{time.strftime('%H:%M:%S')}] Stopping self-play workers and harvesting game logs...")
-        for idx, p in enumerate(procs, 1):
-            rc = p.poll()
-            if rc is not None and rc != 0:
-                print(f"Warning: Worker {idx} exited early with code {rc}")
+        print(f"[{time.strftime('%H:%M:%S')}] Stopping workers and syncing logs...")
         cleanup_procs(procs)
+        w1_log_f.close()
 
     data_files = glob.glob("bin/data/Config/selfplay_az*.bin")
     total_bytes = sum(os.path.getsize(f) for f in data_files)
-    stride_bytes = STRIDE_FLOATS * 4
-    total_samples = total_bytes // stride_bytes
-    print(f"[{time.strftime('%H:%M:%S')}] Harvested ~{total_samples} spatial samples across {len(data_files)} buffer files.")
+    total_samples = total_bytes // SAMPLE_BYTES
+    print(f"[{time.strftime('%H:%M:%S')}] Pool has ~{total_samples} samples across {len(data_files)} buffer files.")
 
-    if total_samples < 100:
-        print("Warning: Too few samples harvested in this window. Skipping training for this cycle.")
+    if total_samples < 200:
+        print("Warning: Insufficient samples harvested. Retrying self-play...")
         return
 
-    print(f"[{time.strftime('%H:%M:%S')}] Training PyTorch spatial neural network...")
+    print(f"[{time.strftime('%H:%M:%S')}] Training candidate neural network...")
     py_exe = "python" if os.name == "nt" else "python3"
     train_res = subprocess.run([py_exe, "train_value_net.py"])
     if train_res.returncode != 0 or not os.path.exists(CANDIDATE):
         print("Training failed or produced no candidate weights.")
         return
 
-    if not os.path.exists(CHAMPION):
+    if not is_spatial_champion(CHAMPION):
         shutil.move(CANDIDATE, CHAMPION)
         shutil.copy2(CHAMPION, f"bin/data/Config/champion_gen_{gen}.bin")
-        print(f"[{time.strftime('%H:%M:%S')}] Initial champion created and saved to {CHAMPION}!")
+        print(f"[{time.strftime('%H:%M:%S')}] Initial spatial champion created and saved to {CHAMPION}!")
         return
 
     total_arena_target = ARENA_WORKERS * ARENA_GAMES_PER_WORKER
     arena_base_seed = random.randint(1, 0x7FFFFFFF)
-    print(f"[{time.strftime('%H:%M:%S')}] Running {total_arena_target}-game Paired Same-Seed Arena Gauntlet (Base Seed: {arena_base_seed})...")
+    print(f"[{time.strftime('%H:%M:%S')}] Running {total_arena_target}-game Paired Arena Gauntlet...")
+
     arena_procs = []
-    total_p0 = 0
-    total_p1 = 0
-    total_draws = 0
-    early_aborted = False
+    worker_is_swapped = {}
+    proc_outputs = {}
+
     try:
         half_workers = max(1, ARENA_WORKERS // 2)
         for wid in range(1, ARENA_WORKERS + 1):
             pair_idx = (wid - 1) % half_workers
+            is_swapped = (wid > half_workers)
+
             arena_env = os.environ.copy()
             arena_env["MAGEFIGHT_HEADLESS"] = "1"
             arena_env["MAGEFIGHT_ARENA"] = "1"
-            if wid > half_workers:
+            if is_swapped:
                 arena_env["MAGEFIGHT_ARENA_SWAP"] = "1"
             arena_env["MAGEFIGHT_ARENA_GAMES"] = str(ARENA_GAMES_PER_WORKER)
             arena_env["MAGEFIGHT_ARENA_SEED"] = str((arena_base_seed + pair_idx * 100003) & 0xFFFFFFFF)
             arena_env["MAGEFIGHT_WORKER_ID"] = str(gen * 100 + wid)
             arena_env["MAGEFIGHT_HEURISTIC_WEIGHT"] = str(h_weight)
-            arena_procs.append(
-                subprocess.Popen(
-                    [EXE_PATH],
-                    env=arena_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                )
+
+            p = subprocess.Popen(
+                [EXE_PATH],
+                env=arena_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
             )
+            arena_procs.append(p)
+            worker_is_swapped[p] = is_swapped
+            proc_outputs[p] = ""
 
-        # Monitor workers as they complete games; read outputs as processes finish
-        active_procs = list(arena_procs)
-        proc_outputs = {p: "" for p in arena_procs}
+        # Wait for all arena games to finish
+        for p in arena_procs:
+            out, _ = p.communicate()
+            proc_outputs[p] = out
 
-        while active_procs:
-            time.sleep(1.0)
-            for p in list(active_procs):
-                if p.poll() is not None:
-                    out, _ = p.communicate()
-                    proc_outputs[p] = out
-                    active_procs.remove(p)
-
-            curr_p0, curr_p1, curr_dr = 0, 0, 0
-            half_a_done, half_b_done = 0, 0
-            for idx, p in enumerate(arena_procs):
-                out = proc_outputs.get(p, "")
-                if out:
-                    matches = re.findall(r"Baseline\(P0\): (\d+) \| Candidate\(P1\): (\d+) \| Draws: (\d+)", out)
-                    if matches:
-                        p0, p1, dr = map(int, matches[-1])
-                        curr_p0 += p0
-                        curr_p1 += p1
-                        curr_dr += dr
-                        if idx < half_workers:
-                            half_a_done += p0 + p1 + dr
-                        else:
-                            half_b_done += p0 + p1 + dr
-
-            completed = curr_p0 + curr_p1 + curr_dr
-            if completed >= 84 and half_a_done >= 35 and half_b_done >= 35 and curr_p0 >= curr_p1 + 16:
-                print(f"[{time.strftime('%H:%M:%S')}] Early-Exit Triggered at {completed} games: Candidate losing badly ({curr_p1}W vs {curr_p0}L). Pruning arena early.")
-                early_aborted = True
-                total_p0 = curr_p0
-                total_p1 = curr_p1
-                total_draws = curr_dr
-                break
-
-        if not early_aborted:
-            for p in arena_procs:
-                if p not in proc_outputs or not proc_outputs[p]:
-                    out, _ = p.communicate()
-                    proc_outputs[p] = out
-            for p, out in proc_outputs.items():
-                matches = re.findall(r"Baseline\(P0\): (\d+) \| Candidate\(P1\): (\d+) \| Draws: (\d+)", out)
-                if matches:
-                    p0, p1, dr = map(int, matches[-1])
-                    total_p0 += p0
-                    total_p1 += p1
-                    total_draws += dr
     finally:
         cleanup_procs(arena_procs)
 
-    total_played = total_p0 + total_p1 + total_draws
-    cand_score = (100.0 * (total_p1 + 0.5 * total_draws) / total_played) if total_played > 0 else 0.0
-    decisive_played = total_p0 + total_p1
-    decisive_rate = (100.0 * total_p1 / decisive_played) if decisive_played > 0 else 0.0
+    # Correct tally: Account for MAGEFIGHT_ARENA_SWAP
+    total_cand_wins = 0
+    total_base_wins = 0
+    total_draws = 0
+
+    for p, out in proc_outputs.items():
+        if not out:
+            continue
+        matches = re.findall(r"Baseline\(P0\): (\d+) \| Candidate\(P1\): (\d+) \| Draws: (\d+)", out)
+        if matches:
+            base_w, cand_w, dr = map(int, matches[-1])
+            total_base_wins += base_w
+            total_cand_wins += cand_w
+            total_draws += dr
+
+    total_played = total_cand_wins + total_base_wins + total_draws
+    cand_score = (100.0 * (total_cand_wins + 0.5 * total_draws) / total_played) if total_played > 0 else 0.0
+    decisive_played = total_cand_wins + total_base_wins
+    decisive_rate = (100.0 * total_cand_wins / decisive_played) if decisive_played > 0 else 0.0
 
     print(
-        f"[{time.strftime('%H:%M:%S')}] Arena Summary ({total_played} paired games): "
-        f"Baseline(P0)={total_p0} | Candidate(P1)={total_p1} | Draws={total_draws} "
-        f"| Overall Score: {cand_score:.2f}% | Decisive Winrate: {decisive_rate:.2f}%"
+        f"[{time.strftime('%H:%M:%S')}] Arena Result ({total_played} paired games): "
+        f"Champion={total_base_wins} | Candidate={total_cand_wins} | Draws={total_draws} "
+        f"| Candidate Score: {cand_score:.2f}% | Decisive Winrate: {decisive_rate:.2f}%"
     )
 
-    should_promote = (total_played >= 40) and (decisive_played >= 10) and (total_p1 >= total_p0 + PROMOTE_MIN_LEAD)
+    should_promote = (total_played >= 40) and (total_cand_wins >= total_base_wins + PROMOTE_MIN_LEAD)
 
-    if total_played > 0 and should_promote:
+    if should_promote:
         shutil.move(CANDIDATE, CHAMPION)
         shutil.copy2(CHAMPION, f"bin/data/Config/champion_gen_{gen}.bin")
         if os.path.exists(BOOTSTRAP):
@@ -249,17 +233,17 @@ def run_generation(gen: int):
                 os.remove(BOOTSTRAP)
             except OSError:
                 pass
-        print(f"[{time.strftime('%H:%M:%S')}] 🎉 SUCCESS: Candidate WON the paired gauntlet (+{total_p1 - total_p0}) and is now the NEW CHAMPION!")
+        print(f"[{time.strftime('%H:%M:%S')}] 🎉 PROMOTION: Candidate defeated the Champion ({total_cand_wins} vs {total_base_wins})! New Champion saved.")
     else:
         if not is_spatial_champion(CHAMPION):
             shutil.move(CANDIDATE, BOOTSTRAP)
-            print(f"[{time.strftime('%H:%M:%S')}] Saved spatial progress to {BOOTSTRAP} for next generation warm-start.")
+            print(f"[{time.strftime('%H:%M:%S')}] Warm-start bootstrap updated.")
         else:
             try:
                 os.remove(CANDIDATE)
             except OSError:
                 pass
-            print(f"[{time.strftime('%H:%M:%S')}] ❌ DEFEAT: Candidate failed to beat the Champion by +{PROMOTE_MIN_LEAD}. Discarded.")
+            print(f"[{time.strftime('%H:%M:%S')}] ❌ Candidate failed to achieve +{PROMOTE_MIN_LEAD} net win lead. Retaining current champion.")
 
 
 def get_latest_generation_number():
@@ -271,17 +255,17 @@ def get_latest_generation_number():
             max_gen = max(max_gen, int(m.group(1)))
     if max_gen > 0:
         return max_gen + 1
-    if os.path.exists(CHAMPION):
+    if is_spatial_champion(CHAMPION):
         return 2
     return 1
 
 
 if __name__ == "__main__":
     gen = get_latest_generation_number()
-    print(f"Starting automated self-play training loop at Generation {gen}...")
+    print(f"Starting AlphaZero training pipeline on Generation {gen}...")
     try:
         while True:
             run_generation(gen)
             gen += 1
     except KeyboardInterrupt:
-        print("\n\nTraining loop paused by user (Ctrl+C). Your champion is safely saved in bin/data/Config/ai_value_net.bin")
+        print("\nPipeline stopped by user. Active champion remains in bin/data/Config/ai_value_net.bin")

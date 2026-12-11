@@ -4601,6 +4601,7 @@ static bool s_sprite2DShaderLoaded = false;
 static void load2DKnightSprites() {
 	if (s_knight2DAssets.attempted) return;
 	s_knight2DAssets.attempted = true;
+	if (std::getenv("MAGEFIGHT_HEADLESS") != nullptr) return;
 
 	if (!s_sprite2DShaderLoaded) {
 		std::string vSrc = R"(#version 150
@@ -4793,6 +4794,7 @@ static bool isCustomSkinModelPtr(const ofxAssimpModelLoader * mdl) {
 
 static ofxAssimpModelLoader * getOrLoadCustomSkinModel(const std::string & modelName, ofApp * appPtr) {
 	if (modelName.empty() || modelName == "Wizard") return nullptr;
+	if ((appPtr && appPtr->headless) || std::getenv("MAGEFIGHT_HEADLESS") != nullptr) return nullptr;
 
 	auto it = s_customSkinModels.find(modelName);
 	if (it != s_customSkinModels.end()) {
@@ -9608,7 +9610,7 @@ void ofApp::updatePlayerAP(Player & player, int newAP) {
 }
 
 void ofApp::completeCardPlayAnimation(const Card & playedCard, int playerIndex) {
-	if (isMultiplayer || isVsAI || isAIvsAI) {
+	if (!headless && (isMultiplayer || isVsAI || isAIvsAI)) {
 		createCardDisplay(playedCard, playerIndex);
 	}
 
@@ -12723,16 +12725,19 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 
 	for (int y = 0; y < BOARD_HEIGHT; ++y) {
 		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			bool blockedTile = g_voidTiles[x][y] || st.board[x][y].hasWall;
 			if (g_voidTiles[x][y]) {
 				setGrid(x, y, 0, 1.0f);
 			} else if (!st.board[x][y].hasWall && !hasKnownUnit[x][y]) {
 				setGrid(x, y, 2, 1.0f);
 			}
-			if (myWiz && fastTileLos(myWiz->x, myWiz->y, x, y)) {
-				setGrid(x, y, 38, 1.0f);
-			}
-			if (enVisible && fastTileLos(enWiz->x, enWiz->y, x, y)) {
-				setGrid(x, y, 39, 1.0f);
+			if (!blockedTile) {
+				if (myWiz && fastTileLos(myWiz->x, myWiz->y, x, y)) {
+					setGrid(x, y, 38, 1.0f);
+				}
+				if (enVisible && fastTileLos(enWiz->x, enWiz->y, x, y)) {
+					setGrid(x, y, 39, 1.0f);
+				}
 			}
 		}
 	}
@@ -13185,15 +13190,18 @@ static void flushSelfPlayEpisode(int winnerID) {
 	std::filesystem::create_directories(std::filesystem::path(outPath).parent_path());
 	std::ofstream ofs(outPath, std::ios::binary | std::ios::app);
 	if (ofs.is_open()) {
-		// Downsample Champion wins vs weak Beam/FSP heavily, but keep losses/draws at full weight
-		const bool championWonVsWeak = wasFspGame && (winnerID != 2) && (winnerID != prevFspOpp);
+		if (workerEnv && std::strcmp(workerEnv, "1") == 0) {
+			static int s_w1Games = 0;
+			std::cout << "[Worker 1] Finished game #" << ++s_w1Games
+					  << " | winner=" << winnerID
+					  << " | samples=" << s_selfPlayBuffer.size() << std::endl;
+		}
+		// Balanced stride across wins and losses so winning moves are preserved in equal proportion
 		size_t stride = 1;
 		if (winnerID == 2) {
-			stride = 3;
-		} else if (g_fspOpponentUseBeam && championWonVsWeak) {
-			stride = 24;
-		} else if (wasFspGame && championWonVsWeak) {
-			stride = 12;
+			stride = 4; // Subsample uninformative draws
+		} else if (wasFspGame) {
+			stride = 2; // Moderate subsampling for sparring matches
 		}
 		// Reward faster wins and punish fast losses while keeping Draw strictly zero-sum (0.0)
 		const float finalTurnNorm = std::clamp(s_selfPlayBuffer.back().features[kGridFlatDim], 0.0f, 1.0f);
@@ -13222,47 +13230,40 @@ void ofApp::setup() {
 #endif
 	const uint32_t k_uSteamAppId = 4329880;
 
-#ifdef _WIN32
-	SetEnvironmentVariableA("SteamAppId", "4329880");
-	SetEnvironmentVariableA("SteamGameId", "4329880");
-	_putenv("SteamAppId=4329880");
-	_putenv("SteamGameId=4329880");
-#else
-	setenv("SteamAppId", "4329880", 1);
-	setenv("SteamGameId", "4329880", 1);
-#endif
-
-	// Initialize Steam SDK (fails gracefully if Steam is not running)
-	steamManager.setup();
-
-	if (steamManager.isConnected()) {
-		ofLogNotice("Steam") << "Steam integration active.";
-		// Verify license if connected
-		if (std::getenv("MAGEFIGHT_HEADLESS") == nullptr && SteamApps() && !SteamAPI_ISteamApps_BIsSubscribed((intptr_t)SteamApps())) {
-			ofLogError("SteamDRM") << "Active Steam account does not own App ID " << k_uSteamAppId;
-#ifdef _WIN32
-			MessageBoxA(nullptr, "Active Steam account does not own App ID 4329880.", "MageFight - Steam License Check", MB_OK | MB_ICONERROR);
-#endif
-			std::exit(1);
-			return;
-		}
-	} else {
-		ofLogWarning("Steam") << "Steam is not running. Running in offline/standalone mode.";
-	}
-	// Headless mode: when `MAGEFIGHT_HEADLESS` is set, skip rendering and texture operations.
+	// Headless mode: when `MAGEFIGHT_HEADLESS` is set, skip rendering, audio, Steam, and texture operations.
 	if (std::getenv("MAGEFIGHT_HEADLESS") != nullptr) {
 		headless = true;
 		ofSetLogLevel(OF_LOG_WARNING);
+	}
 
-		// CRITICAL FIX: Explicitly disable the sound engine in headless mode
-		// to guarantee no audio decoders are initialized and no threads hang!
-		ofSoundStreamSettings nullSettings;
-		nullSettings.numOutputChannels = 0;
-		nullSettings.numInputChannels = 0;
-		ofSoundStreamSetup(nullSettings);
-	} else {
-		// FMOD automatically handles stereo mapping. Calling ofSoundStreamSetup() here
-		// actually breaks the audio context on Linux/Proton and forces mono files to the left ear!
+	if (!headless) {
+#ifdef _WIN32
+		SetEnvironmentVariableA("SteamAppId", "4329880");
+		SetEnvironmentVariableA("SteamGameId", "4329880");
+		_putenv("SteamAppId=4329880");
+		_putenv("SteamGameId=4329880");
+#else
+		setenv("SteamAppId", "4329880", 1);
+		setenv("SteamGameId", "4329880", 1);
+#endif
+
+		// Initialize Steam SDK (fails gracefully if Steam is not running)
+		steamManager.setup();
+
+		if (steamManager.isConnected()) {
+			ofLogNotice("Steam") << "Steam integration active.";
+			// Verify license if connected
+			if (SteamApps() && !SteamAPI_ISteamApps_BIsSubscribed((intptr_t)SteamApps())) {
+				ofLogError("SteamDRM") << "Active Steam account does not own App ID " << k_uSteamAppId;
+#ifdef _WIN32
+				MessageBoxA(nullptr, "Active Steam account does not own App ID 4329880.", "MageFight - Steam License Check", MB_OK | MB_ICONERROR);
+#endif
+				std::exit(1);
+				return;
+			}
+		} else {
+			ofLogWarning("Steam") << "Steam is not running. Running in offline/standalone mode.";
+		}
 	}
 	// Main game directory already exists; no Saves subfolder is created.
 
@@ -13289,11 +13290,13 @@ void ofApp::setup() {
 	draftAnimVanishFrames = std::max(1, (int)(0.05f * (float)turnTimerFramesPerSecond + 0.5f));
 	deckFlashDurationFrames = std::max(1, (int)(0.45f * (float)turnTimerFramesPerSecond + 0.5f));
 
-	ofSetEscapeQuitsApp(false);
-	ofSetVerticalSync(true);
-	ofSetBackgroundColor(22);
-	ofDisableArbTex();
-	ofSetCircleResolution(64);
+	if (!headless) {
+		ofSetEscapeQuitsApp(false);
+		ofSetVerticalSync(true);
+		ofSetBackgroundColor(22);
+		ofDisableArbTex();
+		ofSetCircleResolution(64);
+	}
 
 	// --- 1. UI & CONFIG ---
 	loadH2HStats();
@@ -13301,8 +13304,10 @@ void ofApp::setup() {
 	// Load default language (Can be tied to settings.json later)
 	loadLanguage("en");
 	// Load splash assets for startup screen
-	// Initialize the fonts dynamically based on the language!
-	reloadFonts();
+	// Initialize the fonts dynamically based on the language (requires OpenGL context)!
+	if (!headless) {
+		reloadFonts();
+	}
 
 	// --- SET APP ICON ---
 	if (!headless) {
@@ -16027,6 +16032,7 @@ void ofApp::beginInitiativeDrafting(int winnerIndex) {
 //--------------------------------------------------------------
 // Start a visual shuffle animation for the given player's deck
 void ofApp::startShuffleVisual(int playerIndex, float delaySeconds) {
+	if (headless) return;
 	if (playerIndex < 0 || playerIndex >= (int)players.size()) return;
 
 	ShuffleAnimation anim;
@@ -21629,7 +21635,7 @@ void ofApp::setupGame() {
 
 	g_pendingShellSpikes = 0; // redundant but safe
 	g_actionHistory.clear();
-	turnTimerEnabled = true;
+	turnTimerEnabled = !headless;
 
 	g_opponentDecisionQueue.clear();
 
@@ -22188,12 +22194,14 @@ void ofApp::setupGame() {
 		}
 	}
 
-	for (int i = 0; i < 4; ++i) {
-		if (!g_playerCustomSkins[i].empty() && g_playerCustomSkins[i] != "Wizard") {
-			if (g_playerCustomSkins[i] == "2D Knight") {
-				load2DKnightSprites();
-			} else {
-				getOrLoadCustomSkinModel(g_playerCustomSkins[i], this);
+	if (!headless) {
+		for (int i = 0; i < 4; ++i) {
+			if (!g_playerCustomSkins[i].empty() && g_playerCustomSkins[i] != "Wizard") {
+				if (g_playerCustomSkins[i] == "2D Knight") {
+					load2DKnightSprites();
+				} else {
+					getOrLoadCustomSkinModel(g_playerCustomSkins[i], this);
+				}
 			}
 		}
 	}
@@ -40610,7 +40618,9 @@ void ofApp::handleCardTargetClick(int gridX, int gridY) {
 	if (cardInteractionState != CARD_INTERACTION_STATE_TARGETING && cardInteractionState != CARD_INTERACTION_STATE_PLACING) return;
 	if (gridX < 0 || gridX >= BOARD_WIDTH || gridY < 0 || gridY >= BOARD_HEIGHT) return;
 
-	{
+	if (headless) {
+		if (!board[gridX][gridY].isTargetable) return;
+	} else {
 		ofVec2f clickBoard = mouseToBoard(ofGetMouseX(), ofGetMouseY());
 		int clickGX = (int)floor(clickBoard.x);
 		int clickGY = (int)floor(clickBoard.y);
@@ -42311,41 +42321,43 @@ void ofApp::drawCard(bool sendPacket) {
 		currentPlayer.deck = currentPlayer.discardPile;
 		currentPlayer.discardPile.clear();
 
-		// Add visual animation for the mid-draw shuffle
-		ShuffleAnimation s;
-		s.playerIndex = currentPlayer.playerID;
-		s.duration = 0.9f;
-		s.startTime = ofGetElapsedTimef();
-		s.currentAlpha = 255.0f;
-		s.currentScale = 1.0f;
-		s.rotation = 0.0f;
+		if (!headless) {
+			// Add visual animation for the mid-draw shuffle
+			ShuffleAnimation s;
+			s.playerIndex = currentPlayer.playerID;
+			s.duration = 0.9f;
+			s.startTime = ofGetElapsedTimef();
+			s.currentAlpha = 255.0f;
+			s.currentScale = 1.0f;
+			s.rotation = 0.0f;
 
-		bool assignedRect = false;
-		if (currentPlayer.isMinion) {
-			for (const auto & mui : activeMinionUIs) {
-				if (mui.playerIndex == currentPlayerIndex) {
-					s.deckRect = mui.deckRect;
-					assignedRect = true;
-					break;
+			bool assignedRect = false;
+			if (currentPlayer.isMinion) {
+				for (const auto & mui : activeMinionUIs) {
+					if (mui.playerIndex == currentPlayerIndex) {
+						s.deckRect = mui.deckRect;
+						assignedRect = true;
+						break;
+					}
 				}
-			}
-			if (!assignedRect) {
-				int ownerSlot = findPlayerIndexByID(currentPlayer.ownerID);
-				int ownerID = (ownerSlot >= 0) ? players[ownerSlot].playerID : currentPlayer.ownerID;
-				if (isMultiplayer) {
-					s.deckRect = (ownerID == myLocalPlayerID) ? p0_deckRect : p1_deckRect;
-				} else {
-					s.deckRect = (ownerID == 0) ? p0_deckRect : p1_deckRect;
+				if (!assignedRect) {
+					int ownerSlot = findPlayerIndexByID(currentPlayer.ownerID);
+					int ownerID = (ownerSlot >= 0) ? players[ownerSlot].playerID : currentPlayer.ownerID;
+					if (isMultiplayer) {
+						s.deckRect = (ownerID == myLocalPlayerID) ? p0_deckRect : p1_deckRect;
+					} else {
+						s.deckRect = (ownerID == 0) ? p0_deckRect : p1_deckRect;
+					}
 				}
-			}
-		} else {
-			if (isMultiplayer) {
-				s.deckRect = (currentPlayer.playerID == myLocalPlayerID) ? p0_deckRect : p1_deckRect;
 			} else {
-				s.deckRect = (currentPlayer.playerID == 0) ? p0_deckRect : p1_deckRect;
+				if (isMultiplayer) {
+					s.deckRect = (currentPlayer.playerID == myLocalPlayerID) ? p0_deckRect : p1_deckRect;
+				} else {
+					s.deckRect = (currentPlayer.playerID == 0) ? p0_deckRect : p1_deckRect;
+				}
 			}
+			activeShuffleAnimations.push_back(s);
 		}
-		activeShuffleAnimations.push_back(s);
 
 		shuffleGameVector(currentPlayer.deck, currentPlayerIndex);
 	}
@@ -42372,6 +42384,12 @@ void ofApp::drawCard(bool sendPacket) {
 		newCard.playedThisTurn = false;
 		// Add to hand now so gameplay sees the card immediately
 		currentPlayer.hand.push_back(newCard);
+		if (headless) {
+			currentPlayer.hand.back().currentScale = 1.0f;
+			currentPlayer.hand.back().targetScale = 1.0f;
+			currentPlayer.hand.back().isAnimating = false;
+			return;
+		}
 		// Compute the final hand slot for the newly added card (it's the last one)
 		size_t numCardsNow = currentPlayer.hand.size();
 		HandLayout handLayoutDraw = computeHandLayout(numCardsNow, (float)ofGetWidth(), (float)ofGetHeight());
@@ -49424,6 +49442,7 @@ void ofApp::processVisualEvents() {
 
 // Queue a floating text via the visual event system (non-authoritative visual only)
 void ofApp::queueFloatingTextVisual(glm::vec3 pos, std::string text, ofColor color, float duration) {
+	if (headless) return;
 	// Temporary global filter: only keep damage-number + damage-type texts
 	// like "-5 Fire", "-2 Magic", "-0 Piercing", "-3 ZAP!".
 	auto isDamageNumberWithType = [&](const std::string & s) {
@@ -62841,6 +62860,7 @@ void ofApp::getDraftCardMetrics(bool clampTop, float & outCardW, float & outCard
 }
 
 void ofApp::scheduleDraftPickedMove(const DraftPickedMove & mv) {
+	if (headless) return;
 	activeDraftPickedMoves.push_back(mv);
 }
 
@@ -63052,10 +63072,12 @@ void ofApp::exit() {
 	}
 
 	// 2. Save settings and shutdown Steam
-	saveSettings();
-	steamManager.cleanup();
-	// Ensure the Steam API is fully shut down on app exit
-	steamManager.shutdownAPI();
+	if (!headless) {
+		saveSettings();
+		steamManager.cleanup();
+		// Ensure the Steam API is fully shut down on app exit
+		steamManager.shutdownAPI();
+	}
 }
 // --------------------------------------------------------------
 void ofApp::updateAndSendHover(HoverType type, int gridX, int gridY, int cardIndex) {
@@ -65247,6 +65269,8 @@ static std::vector<CardType> getMinionStandardDeck(int summonKind) {
 		return {};
 	}
 }
+static bool s_skipNetInBeam = false;
+
 static float simEvaluateState(const SimState & st, int aiOwnerID, int actorIdx, const float threatMap[BOARD_WIDTH][BOARD_HEIGHT], const glm::ivec2 & bestKey, const bool visibleTiles[BOARD_WIDTH][BOARD_HEIGHT]) {
 	float score = 0.0f;
 	int myWizardHP = 0, enemyWizardHP = 0;
@@ -65298,7 +65322,7 @@ static float simEvaluateState(const SimState & st, int aiOwnerID, int actorIdx, 
 	float hWeight = getAIHeuristicWeight();
 	const ValueNetwork * activeNet = getActiveValueNetForOwner(aiOwnerID);
 
-	if (activeNet->loaded && g_aiDifficulty >= 1) {
+	if (!s_skipNetInBeam && activeNet->loaded && g_aiDifficulty >= 1) {
 		float v = activeNet->evaluateState(st, aiOwnerID, visibleTiles);
 		// As hWeight -> 0.0, the neural net takes 100% authority
 		float netMultiplier = (g_aiDifficulty == 2) ? (1500.0f + 2500.0f * (1.0f - hWeight)) : (800.0f + 1200.0f * (1.0f - hWeight));
@@ -65315,31 +65339,32 @@ static float simEvaluateState(const SimState & st, int aiOwnerID, int actorIdx, 
 
 static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp * app, int aiOwnerID, int & outEstDamage) {
 	outEstDamage = 0;
-	if (st.currentPlayerIndex < 0 || st.currentPlayerIndex >= (int)st.players.size()) return false;
-	Player & me = st.players[st.currentPlayerIndex];
+	const int meIdx = st.currentPlayerIndex;
+	if (meIdx < 0 || meIdx >= (int)st.players.size()) return false;
+	Player * me = &st.players[meIdx];
 	if (st.currentAP < step.apCost) return false;
 
 	if (step.type == ofApp::AIActionStep::STEP_MOVE) {
 		if (step.tx < 0 || step.tx >= BOARD_WIDTH || step.ty < 0 || step.ty >= BOARD_HEIGHT) return false;
-		if (!me.inGhostForm && (st.board[step.tx][step.ty].hasWall || st.board[step.tx][step.ty].hasPlayer)) return false;
+		if (!me->inGhostForm && (st.board[step.tx][step.ty].hasWall || st.board[step.tx][step.ty].hasPlayer)) return false;
 
-		st.board[me.x][me.y].hasPlayer = false;
-		me.x = step.tx;
-		me.y = step.ty;
-		st.board[me.x][me.y].hasPlayer = true;
+		st.board[me->x][me->y].hasPlayer = false;
+		me->x = step.tx;
+		me->y = step.ty;
+		st.board[me->x][me->y].hasPlayer = true;
 		st.currentAP -= step.apCost;
 
 		// Simulate key pickup on destination tile using a real card from that tier pool
 		for (size_t k = 0; k < st.floatingKeys.size(); ++k) {
-			if (st.floatingKeys[k].pos.x == me.x && st.floatingKeys[k].pos.y == me.y) {
+			if (st.floatingKeys[k].pos.x == me->x && st.floatingKeys[k].pos.y == me->y) {
 				int tier = (st.floatingKeys[k].set == 3) ? 1 : (st.floatingKeys[k].set == 2 ? 2 : 3);
 				if (!s_simClassPools[tier].empty()) {
-					size_t rIdx = (size_t)(st.globalTurnCounter + me.x * 7 + me.y * 13) % s_simClassPools[tier].size();
-					me.deck.push_back(s_simClassPools[tier][rIdx]);
+					size_t rIdx = (size_t)(st.globalTurnCounter + me->x * 7 + me->y * 13) % s_simClassPools[tier].size();
+					me->deck.push_back(s_simClassPools[tier][rIdx]);
 				} else {
 					Card dummy;
 					dummy.cardClass = tier;
-					me.deck.push_back(dummy);
+					me->deck.push_back(dummy);
 				}
 				st.floatingKeys.erase(st.floatingKeys.begin() + k);
 				break;
@@ -65349,62 +65374,62 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 	}
 
 	if (step.type == ofApp::AIActionStep::STEP_PLAY_CARD) {
-		if (step.cardIdx < 0 || step.cardIdx >= (int)me.hand.size()) return false;
-		Card played = me.hand[step.cardIdx];
-		if (played.type == CARD_SHOOT_ARROW && me.deck.empty()) return false;
+		if (step.cardIdx < 0 || step.cardIdx >= (int)me->hand.size()) return false;
+		Card played = me->hand[step.cardIdx];
+		if (played.type == CARD_SHOOT_ARROW && me->deck.empty()) return false;
 
-		const int preMeHP = me.health;
-		const int preMeDef = me.block + me.ward + me.barrier + me.holyBlock + me.fortification;
-		const bool wasTortoiseBefore = me.inTortoiseForm;
+		const int preMeHP = me->health;
+		const int preMeDef = me->block + me->ward + me->barrier + me->holyBlock + me->fortification;
+		const bool wasTortoiseBefore = me->inTortoiseForm;
 
 		st.currentAP -= step.apCost;
 		st.currentAP += played.apGain;
-		me.ap = st.currentAP;
-		me.luck += played.luckGain;
-		me.maxHealth += played.maxHealthGain;
-		me.health = std::min(me.maxHealth, me.health + played.maxHealthGain);
-		me.nextTurnAPBonus += played.apGainNextTurn;
-		if (played.extraDrawNextTurn > 0) me.nextTurnExtraDraw = true;
-		if (played.nextTurnD10AP) me.nextTurnD10AP = true;
-		if (played.type == CARD_REPLICATE) me.replicateQueued = true;
-		if (played.type == CARD_ADD_POISON) me.nextAttackAddPoison = true;
-		if (played.type == CARD_FLURRY_OF_FISTS) me.flurryOfFistsStacks++;
-		if (played.type == CARD_FORM_OF_TORTOISE) me.inTortoiseForm = true;
+		me->ap = st.currentAP;
+		me->luck += played.luckGain;
+		me->maxHealth += played.maxHealthGain;
+		me->health = std::min(me->maxHealth, me->health + played.maxHealthGain);
+		me->nextTurnAPBonus += played.apGainNextTurn;
+		if (played.extraDrawNextTurn > 0) me->nextTurnExtraDraw = true;
+		if (played.nextTurnD10AP) me->nextTurnD10AP = true;
+		if (played.type == CARD_REPLICATE) me->replicateQueued = true;
+		if (played.type == CARD_ADD_POISON) me->nextAttackAddPoison = true;
+		if (played.type == CARD_FLURRY_OF_FISTS) me->flurryOfFistsStacks++;
+		if (played.type == CARD_FORM_OF_TORTOISE) me->inTortoiseForm = true;
 		if (played.type == CARD_FORM_OF_GHOST) {
-			me.inGhostForm = true;
-			me.hasRegeneration = true;
+			me->inGhostForm = true;
+			me->hasRegeneration = true;
 		}
-		if (played.type == CARD_STRENGTHEN_ELEMENTS) me.strengthenElementsTurnsRemaining = 3;
+		if (played.type == CARD_STRENGTHEN_ELEMENTS) me->strengthenElementsTurnsRemaining = 3;
 
 		int blk = played.blockAmount;
-		if (played.isHandRelated && me.flurryOfFistsStacks > 0) blk *= (1 + me.flurryOfFistsStacks);
-		me.block += blk;
-		me.ward += played.wardAmount;
-		me.barrier += played.barrierAmount;
-		me.holyBlock += played.holyBlockAmount;
-		me.fortification += played.fortifyAmount;
+		if (played.isHandRelated && me->flurryOfFistsStacks > 0) blk *= (1 + me->flurryOfFistsStacks);
+		me->block += blk;
+		me->ward += played.wardAmount;
+		me->barrier += played.barrierAmount;
+		me->holyBlock += played.holyBlockAmount;
+		me->fortification += played.fortifyAmount;
 		if (played.type == CARD_DISPEL) {
-			if (me.onFire || me.isPoisoned || me.isParalyzed || me.sleepTurnsRemaining > 0) {
-				me.onFire = me.isPoisoned = me.isParalyzed = false;
-				me.sleepTurnsRemaining = 0;
+			if (me->onFire || me->isPoisoned || me->isParalyzed || me->sleepTurnsRemaining > 0) {
+				me->onFire = me->isPoisoned = me->isParalyzed = false;
+				me->sleepTurnsRemaining = 0;
 			} else {
-				me.barrier += 10;
+				me->barrier += 10;
 			}
 		}
-		if (played.type == CARD_WISDOM_BOON && step.tx == me.x && step.ty == me.y) {
-			me.block += (int)me.deck.size();
+		if (played.type == CARD_WISDOM_BOON && step.tx == me->x && step.ty == me->y) {
+			me->block += (int)me->deck.size();
 		}
-		if (played.type == CARD_TRAIN) me.nextTurnAPBonus += 3;
+		if (played.type == CARD_TRAIN) me->nextTurnAPBonus += 3;
 		if (played.type == CARD_STUDY) {
 			Card c2;
 			c2.cardClass = 2;
-			me.deck.push_back(c2);
+			me->deck.push_back(c2);
 		}
 		if (played.type == CARD_SPARK_OF_GENIUS || played.type == CARD_RENEWED_INSPIRATION) {
-			int drawEst = (played.type == CARD_SPARK_OF_GENIUS) ? 3 : std::max(0, ((int)me.hand.size() - 1) * 2);
-			for (int d = 0; d < drawEst && !me.deck.empty(); ++d) {
-				me.hand.push_back(me.deck.back());
-				me.deck.pop_back();
+			int drawEst = (played.type == CARD_SPARK_OF_GENIUS) ? 3 : std::max(0, ((int)me->hand.size() - 1) * 2);
+			for (int d = 0; d < drawEst && !me->deck.empty(); ++d) {
+				me->hand.push_back(me->deck.back());
+				me->deck.pop_back();
 			}
 		}
 		if (played.type == CARD_DOUBLE_HANDED) {
@@ -65423,32 +65448,32 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			}
 		}
 		if (played.type == CARD_SPRINT) {
-			me.freeKickTurns = 2;
-			me.nextBasicAttackDiscount = 1;
+			me->freeKickTurns = 2;
+			me->nextBasicAttackDiscount = 1;
 		}
 		if (played.type == CARD_HASTEN) {
-			me.nextTurnAPBonus += 5;
-			me.nextTurnD10AP = true;
+			me->nextTurnAPBonus += 5;
+			me->nextTurnD10AP = true;
 		}
 		if (played.type == CARD_TIME_VORTEX) {
-			me.bonusTurns += 2;
+			me->bonusTurns += 2;
 		}
 		if (played.type == CARD_TELEPORT && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT) {
-			if (!st.board[step.tx][step.ty].hasPlayer && (!st.board[step.tx][step.ty].hasWall || me.inGhostForm)) {
-				st.board[me.x][me.y].hasPlayer = false;
-				me.x = step.tx;
-				me.y = step.ty;
-				st.board[me.x][me.y].hasPlayer = true;
+			if (!st.board[step.tx][step.ty].hasPlayer && (!st.board[step.tx][step.ty].hasWall || me->inGhostForm)) {
+				st.board[me->x][me->y].hasPlayer = false;
+				me->x = step.tx;
+				me->y = step.ty;
+				st.board[me->x][me->y].hasPlayer = true;
 				for (size_t k = 0; k < st.floatingKeys.size(); ++k) {
-					if (st.floatingKeys[k].pos.x == me.x && st.floatingKeys[k].pos.y == me.y) {
+					if (st.floatingKeys[k].pos.x == me->x && st.floatingKeys[k].pos.y == me->y) {
 						int tier = (st.floatingKeys[k].set == 3) ? 1 : (st.floatingKeys[k].set == 2 ? 2 : 3);
 						if (!s_simClassPools[tier].empty()) {
-							size_t rIdx = (size_t)(st.globalTurnCounter + me.x * 7 + me.y * 13) % s_simClassPools[tier].size();
-							me.deck.push_back(s_simClassPools[tier][rIdx]);
+							size_t rIdx = (size_t)(st.globalTurnCounter + me->x * 7 + me->y * 13) % s_simClassPools[tier].size();
+							me->deck.push_back(s_simClassPools[tier][rIdx]);
 						} else {
 							Card dummy;
 							dummy.cardClass = tier;
-							me.deck.push_back(dummy);
+							me->deck.push_back(dummy);
 						}
 						st.floatingKeys.erase(st.floatingKeys.begin() + k);
 						break;
@@ -65460,7 +65485,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			int expectedRemove = 4;
 			for (auto & p : st.players) {
 				if (p.health <= 0 || (p.isMinion ? p.ownerID : p.playerID) == aiOwnerID) continue;
-				if (simDistFeet(me.x, me.y, p.x, p.y) <= 22.0f) {
+				if (simDistFeet(me->x, me->y, p.x, p.y) <= 22.0f) {
 					for (int r = 0; r < expectedRemove && !p.deck.empty(); ++r)
 						p.deck.pop_back();
 				}
@@ -65476,7 +65501,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			}
 		}
 		if (played.type == CARD_NECROMANCER_S_BLESSING) {
-			me.necroSkeletonBuffTurns = 3;
+			me->necroSkeletonBuffTurns = 3;
 			int skelCnt = 0;
 			for (auto & p : st.players) {
 				if (p.isSkeleton && p.health > 0 && p.ownerID == aiOwnerID) {
@@ -65484,34 +65509,34 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 					skelCnt++;
 				}
 			}
-			if (skelCnt > 0) me.luck += 1;
+			if (skelCnt > 0) me->luck += 1;
 		}
 		if (played.type == CARD_DARK_SHIELD) {
 			int undeadCnt = 0;
 			for (const auto & p : st.players) {
 				if ((p.isSkeleton || p.isHellhound) && p.health > 0) undeadCnt++;
 			}
-			me.nextTurnAPBonus += std::min(4, undeadCnt) * 2;
+			me->nextTurnAPBonus += std::min(4, undeadCnt) * 2;
 		}
 		if (played.type == CARD_CONSTITUTION_BOON) {
 			int baseHP = g_modifierCustomMaxHP ? g_customStartingMaxHP : 15;
 			int stepHP = g_modifierExperimentalBalancing ? 7 : 5;
-			if (me.maxHealth >= baseHP + stepHP * 3 + 1) {
+			if (me->maxHealth >= baseHP + stepHP * 3 + 1) {
 				for (auto & p : st.players) {
 					if (!p.isMinion && p.playerID != aiOwnerID) p.health = 0;
 				}
-			} else if (me.maxHealth >= baseHP + 1) {
+			} else if (me->maxHealth >= baseHP + 1) {
 				Card drafted;
-				drafted.cardClass = (me.maxHealth > baseHP + stepHP * 2) ? 3 : ((me.maxHealth > baseHP + stepHP) ? 2 : 1);
-				me.deck.push_back(drafted);
+				drafted.cardClass = (me->maxHealth > baseHP + stepHP * 2) ? 3 : ((me->maxHealth > baseHP + stepHP) ? 2 : 1);
+				me->deck.push_back(drafted);
 			}
 		}
 		if (played.type == CARD_BLOCKING_BOON) {
-			int totalDef = me.block + me.fortification + me.ward + me.barrier + me.holyBlock;
+			int totalDef = me->block + me->fortification + me->ward + me->barrier + me->holyBlock;
 			if (totalDef > 0 || played.blockingBoonSingleRoll) {
 				Card drafted;
 				drafted.cardClass = 1;
-				me.deck.push_back(drafted);
+				me->deck.push_back(drafted);
 			}
 		}
 		if ((played.type == CARD_DEMOLITION || (played.type == CARD_ROCK_CRUSH && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT && st.board[step.tx][step.ty].hasWall))
@@ -65537,11 +65562,12 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			m.health = m.maxHealth;
 			st.board[m.x][m.y].hasPlayer = true;
 			st.players.push_back(m);
+			me = &st.players[meIdx];
 		}
 		if (played.type == CARD_GIANT_MAGIC_HAND && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT && st.board[step.tx][step.ty].hasWall) {
-			int dx = step.tx - me.x, dy = step.ty - me.y;
+			int dx = step.tx - me->x, dy = step.ty - me->y;
 			int pushX = step.tx + dx, pushY = step.ty + dy;
-			int pullX = me.x - dx, pullY = me.y - dy;
+			int pullX = me->x - dx, pullY = me->y - dy;
 			bool canPush = (pushX >= 0 && pushX < BOARD_WIDTH && pushY >= 0 && pushY < BOARD_HEIGHT && !st.board[pushX][pushY].hasWall);
 			bool canPull = (pullX >= 0 && pullX < BOARD_WIDTH && pullY >= 0 && pullY < BOARD_HEIGHT && !st.board[pullX][pullY].hasWall && !st.board[pullX][pullY].hasPlayer);
 
@@ -65558,10 +65584,10 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			if (canPush && (enemyBehind || !canPull)) {
 				st.board[step.tx][step.ty].hasWall = false;
 				st.board[pushX][pushY].hasWall = true;
-				st.board[me.x][me.y].hasPlayer = false;
-				me.x = step.tx;
-				me.y = step.ty;
-				st.board[me.x][me.y].hasPlayer = true;
+				st.board[me->x][me->y].hasPlayer = false;
+				me->x = step.tx;
+				me->y = step.ty;
+				st.board[me->x][me->y].hasPlayer = true;
 				for (auto & p : st.players) {
 					if (p.health > 0 && p.x == pushX && p.y == pushY && (p.isMinion ? p.ownerID : p.playerID) != aiOwnerID) {
 						p.health = std::max(0, p.health - 5);
@@ -65570,13 +65596,13 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 					}
 				}
 			} else if (canPull) {
-				int oldMeX = me.x, oldMeY = me.y;
+				int oldMeX = me->x, oldMeY = me->y;
 				st.board[step.tx][step.ty].hasWall = false;
 				st.board[oldMeX][oldMeY].hasWall = true;
 				st.board[oldMeX][oldMeY].hasPlayer = false;
-				me.x = pullX;
-				me.y = pullY;
-				st.board[me.x][me.y].hasPlayer = true;
+				me->x = pullX;
+				me->y = pullY;
+				st.board[me->x][me->y].hasPlayer = true;
 			}
 		}
 		if (played.type == CARD_FORTIFY && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT) {
@@ -65599,7 +65625,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 					}
 				}
 			}
-			me.fortification += (int)linked.size();
+			me->fortification += (int)linked.size();
 			const int odx[4] = { 1, -1, 0, 0 }, ody[4] = { 0, 0, 1, -1 };
 			for (const auto & w : linked) {
 				for (int d = 0; d < 4; ++d) {
@@ -65619,9 +65645,9 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 
 		// Healing
 		if (played.restoresToMaxHP) {
-			me.health = me.maxHealth;
-			me.onFire = me.isPoisoned = me.isParalyzed = false;
-			me.sleepTurnsRemaining = 0;
+			me->health = me->maxHealth;
+			me->onFire = me->isPoisoned = me->isParalyzed = false;
+			me->sleepTurnsRemaining = 0;
 		} else {
 			int heal = played.baseHeal + played.healAmount + (played.healDiceNum * (played.healDieType + 1) / 2);
 			if (heal > 0) {
@@ -65671,11 +65697,11 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 					if (p.isKobold && p.health > 0) kobolds++;
 				calcHP = std::max(1, played.koboldKingBaseHP) + kobolds * std::max(1, played.koboldKingPerKoboldHP);
 			} else if (kind == 8) {
-				bool hadRock = (std::find(me.cardsPlayedThisTurn.begin(), me.cardsPlayedThisTurn.end(), CARD_ROCK_CRUSH) != me.cardsPlayedThisTurn.end());
-				if (me.electricDamageDealtThisTurn) {
+				bool hadRock = (std::find(me->cardsPlayedThisTurn.begin(), me->cardsPlayedThisTurn.end(), CARD_ROCK_CRUSH) != me->cardsPlayedThisTurn.end());
+				if (me->electricDamageDealtThisTurn) {
 					summonDeck = { CARD_SHOCK, CARD_SHOCK, CARD_SHOCK, CARD_HAND_BLOCK, CARD_HAND_BLOCK };
 					calcHP = 3;
-				} else if (me.fireDamageDealtThisTurn) {
+				} else if (me->fireDamageDealtThisTurn) {
 					summonDeck = { CARD_FIREBALL, CARD_FLAME_HIT, CARD_FLAME_HIT, CARD_HAND_BLOCK, CARD_HAND_BLOCK };
 					calcHP = 5;
 				} else if (hadRock) {
@@ -65693,19 +65719,20 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			}
 			st.board[m.x][m.y].hasPlayer = true;
 			st.players.push_back(m);
+			me = &st.players[meIdx];
 		}
 
 		// Tortoise Shell Spike when healing or gaining defence in Tortoise Form (even at full HP)
-		int postMeDef = me.block + me.ward + me.barrier + me.holyBlock + me.fortification;
+		int postMeDef = me->block + me->ward + me->barrier + me->holyBlock + me->fortification;
 		bool attemptedSelfHeal = (played.restoresToMaxHP || played.type == CARD_DRAIN_PUNCH || played.type == CARD_VAMPIRE_BITE
-			|| ((played.baseHeal > 0 || played.healAmount > 0 || played.healDiceNum > 0) && step.tx == me.x && step.ty == me.y));
-		if (wasTortoiseBefore && (me.health > preMeHP || postMeDef > preMeDef || attemptedSelfHeal)) {
+			|| ((played.baseHeal > 0 || played.healAmount > 0 || played.healDiceNum > 0) && step.tx == me->x && step.ty == me->y));
+		if (wasTortoiseBefore && (me->health > preMeHP || postMeDef > preMeDef || attemptedSelfHeal)) {
 			int spikeTarget = -1;
 			int bestHP = 9999;
 			for (size_t ti = 0; ti < st.players.size(); ++ti) {
 				const Player & tp = st.players[ti];
 				if (tp.health <= 0 || (tp.isMinion ? tp.ownerID : tp.playerID) == aiOwnerID) continue;
-				if (std::abs(tp.x - me.x) + std::abs(tp.y - me.y) == 1 && tp.health < bestHP) {
+				if (std::abs(tp.x - me->x) + std::abs(tp.y - me->y) == 1 && tp.health < bestHP) {
 					bestHP = tp.health;
 					spikeTarget = (int)ti;
 				}
@@ -65721,16 +65748,16 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 		}
 
 		// Self-Amnesia deck thinning
-		if (played.type == CARD_AMNESIA && step.tx == me.x && step.ty == me.y && !me.deck.empty()) {
-			for (int rc = 0; rc < 2 && !me.deck.empty(); ++rc)
-				me.deck.pop_back();
+		if (played.type == CARD_AMNESIA && step.tx == me->x && step.ty == me->y && !me->deck.empty()) {
+			for (int rc = 0; rc < 2 && !me->deck.empty(); ++rc)
+				me->deck.pop_back();
 		}
 
 		// Shoot Arrow consumes top deck card for synergy
 		CardType arrowPoppedType = CARD_NONE;
-		if (played.type == CARD_SHOOT_ARROW && !me.deck.empty()) {
-			arrowPoppedType = me.deck.back().type;
-			me.deck.pop_back();
+		if (played.type == CARD_SHOOT_ARROW && !me->deck.empty()) {
+			arrowPoppedType = me->deck.back().type;
+			me->deck.pop_back();
 		}
 
 		auto isNearMagicWall = [&](int x, int y) {
@@ -65747,13 +65774,13 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			}
 			return false;
 		};
-		bool casterNearMagicWall = isNearMagicWall(me.x, me.y);
+		bool casterNearMagicWall = isNearMagicWall(me->x, me->y);
 
 		// Expected Damage on Target / AOE / Cleave / Pierce / Death / Vampire Bite
 		int pierceDx = 0, pierceDy = 0;
 		if (played.targeting == TARGET_LINEAR_PIERCE || played.type == CARD_STAB) {
-			pierceDx = step.tx - me.x;
-			pierceDy = step.ty - me.y;
+			pierceDx = step.tx - me->x;
+			pierceDy = step.ty - me->y;
 			if (std::abs(pierceDx) > std::abs(pierceDy)) {
 				pierceDx = (pierceDx > 0) ? 1 : -1;
 				pierceDy = 0;
@@ -65793,13 +65820,13 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 				if (std::abs(tgt.x - step.tx) + std::abs(tgt.y - step.ty) == 1 && !st.board[tgt.x][tgt.y].hasWall) hit = true;
 			}
 			if (!hit && !isFriendly && (played.targeting == TARGET_CLEAVE_ADJACENT || played.type == CARD_SLASH)) {
-				int cdx = step.tx - me.x, cdy = step.ty - me.y;
+				int cdx = step.tx - me->x, cdy = step.ty - me->y;
 				if (cdy != 0 && tgt.y == step.ty && std::abs(tgt.x - step.tx) <= 1 && !st.board[tgt.x][tgt.y].hasWall) hit = true;
 				if (cdx != 0 && tgt.x == step.tx && std::abs(tgt.y - step.ty) <= 1 && !st.board[tgt.x][tgt.y].hasWall) hit = true;
 			}
 			bool isSecondPierceTarget = false;
 			if (!hit && !isFriendly && (played.targeting == TARGET_LINEAR_PIERCE || played.type == CARD_STAB) && (pierceDx != 0 || pierceDy != 0)) {
-				if (tgt.x == me.x + pierceDx * 2 && tgt.y == me.y + pierceDy * 2 && !st.board[me.x + pierceDx][me.y + pierceDy].hasWall && !st.board[tgt.x][tgt.y].hasWall) {
+				if (tgt.x == me->x + pierceDx * 2 && tgt.y == me->y + pierceDy * 2 && !st.board[me->x + pierceDx][me->y + pierceDy].hasWall && !st.board[tgt.x][tgt.y].hasWall) {
 					hit = true;
 					isSecondPierceTarget = true;
 				}
@@ -65807,7 +65834,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 
 			if (hit) {
 				if (played.type == CARD_DEATH) {
-					float execProb = (tgt.sleepTurnsRemaining > 0) ? 1.0f : std::clamp((20.0f + me.luck - (float)tgt.health) / 20.0f, 0.0f, 1.0f);
+					float execProb = (tgt.sleepTurnsRemaining > 0) ? 1.0f : std::clamp((20.0f + me->luck - (float)tgt.health) / 20.0f, 0.0f, 1.0f);
 					int expDmg = (int)std::round(execProb * (float)tgt.health);
 					tgt.health = std::max(0, tgt.health - expDmg);
 					if (execProb < 0.7f) tgt.sleepTurnsRemaining = 2;
@@ -65820,11 +65847,11 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 				int rN = played.rangeDiceNum > 0 ? played.rangeDiceNum : played.numDice;
 				int rS = played.rangeDiceSides > 0 ? played.rangeDiceSides : played.diceSides;
 				if (rN > 0 && rS > 0 && played.targeting == TARGET_LINE_OF_SIGHT_TILE) {
-					hitProb = simRangeHitChance(st, me.x, me.y, step.tx, step.ty, rN, rS, me.luck);
+					hitProb = simRangeHitChance(st, me->x, me->y, step.tx, step.ty, rN, rS, me->luck);
 				}
 
 				DamageType effType = isMagicBoltSplash ? DAMAGE_ELECTRIC : played.damageType;
-				int rawDmg = isMagicBoltSplash ? 3 : app->getCardEstimatedDamage(played, me, tgt);
+				int rawDmg = isMagicBoltSplash ? 3 : app->getCardEstimatedDamage(played, *me, tgt);
 				if (isSecondPierceTarget) rawDmg /= 2;
 
 				// Magic Wall multipliers
@@ -65833,7 +65860,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 				if (effType == DAMAGE_PHYSICAL && mwCount > 0) rawDmg /= (mwCount == 1 ? 2 : 4);
 
 				int dmg = (int)std::round((float)rawDmg * hitProb);
-				if (me.nextAttackAddPoison && (effType == DAMAGE_PHYSICAL || effType == DAMAGE_PIERCING)) {
+				if (me->nextAttackAddPoison && (effType == DAMAGE_PHYSICAL || effType == DAMAGE_PIERCING)) {
 					dmg += (int)std::round(3.0f * hitProb);
 					if (hitProb >= 0.5f) tgt.isPoisoned = true;
 				}
@@ -65879,7 +65906,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 
 				int hpDmg = std::max(0, dmg - absorbed);
 				if (hitProb >= 0.45f && !g_modifierExperimentalBalancing) {
-					if (played.type == CARD_SHOCK && me.shocksPlayedThisTurn >= 1) tgt.isParalyzed = true;
+					if (played.type == CARD_SHOCK && me->shocksPlayedThisTurn >= 1) tgt.isParalyzed = true;
 					if (played.type == CARD_CHAIN_LIGHTNING) tgt.isParalyzed = true;
 				}
 				if (hitProb >= 0.45f && hpDmg > 0) {
@@ -65889,12 +65916,12 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 					if (played.applyStatusOnHealthDamage == STATUS_PARALYZED) {
 						tgt.isParalyzed = true;
 					} else if (played.type == CARD_SHOCK) {
-						if (me.shocksPlayedThisTurn >= 1) tgt.isParalyzed = true;
+						if (me->shocksPlayedThisTurn >= 1) tgt.isParalyzed = true;
 					} else if (played.type == CARD_CHAIN_LIGHTNING) {
 						tgt.isParalyzed = true;
 					}
 					if (played.type == CARD_VAMPIRE_BITE) {
-						me.health = std::min(me.maxHealth, me.health + 2);
+						me->health = std::min(me->maxHealth, me->health + 2);
 						Card curse;
 						curse.type = CARD_VAMPIRE_BITE;
 						tgt.deck.push_back(curse);
@@ -65908,19 +65935,19 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 							tgt.deck.pop_back();
 					}
 					if (played.type == CARD_MIND_THEFT && !tgt.deck.empty()) {
-						me.deck.push_back(tgt.deck.back());
+						me->deck.push_back(tgt.deck.back());
 						tgt.deck.pop_back();
 					}
-					int millCount = played.discardDeckCount * ((played.isHandRelated && me.flurryOfFistsStacks > 0) ? (1 + me.flurryOfFistsStacks) : 1);
+					int millCount = played.discardDeckCount * ((played.isHandRelated && me->flurryOfFistsStacks > 0) ? (1 + me->flurryOfFistsStacks) : 1);
 					for (int dd = 0; dd < millCount && !tgt.deck.empty(); ++dd) {
 						tgt.deck.pop_back();
 					}
 				}
-				if (played.type == CARD_DRAIN_PUNCH) me.health = std::min(me.maxHealth, me.health + std::min(tgt.health, hpDmg));
+				if (played.type == CARD_DRAIN_PUNCH) me->health = std::min(me->maxHealth, me->health + std::min(tgt.health, hpDmg));
 
-				if (effType == DAMAGE_ELECTRIC) me.electricDamageDealtThisTurn = true;
-				if (effType == DAMAGE_FIRE) me.fireDamageDealtThisTurn = true;
-				if (played.type == CARD_SHOCK) me.shocksPlayedThisTurn++;
+				if (effType == DAMAGE_ELECTRIC) me->electricDamageDealtThisTurn = true;
+				if (effType == DAMAGE_FIRE) me->fireDamageDealtThisTurn = true;
+				if (played.type == CARD_SHOCK) me->shocksPlayedThisTurn++;
 
 				bool wasAlive = (tgt.health > 0);
 				tgt.health = std::max(0, tgt.health - hpDmg);
@@ -65928,19 +65955,19 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 				if (tgt.health <= 0) {
 					st.board[tgt.x][tgt.y].hasPlayer = false;
 					if (wasAlive && !isFriendly && played.luckGainOnKill > 0) {
-						me.luck += played.luckGainOnKill * (1 + me.flurryOfFistsStacks);
+						me->luck += played.luckGainOnKill * (1 + me->flurryOfFistsStacks);
 					}
 				}
 			}
 		}
 
-		if (me.replicateQueued && played.type != CARD_REPLICATE) {
-			me.replicateQueued = false;
+		if (me->replicateQueued && played.type != CARD_REPLICATE) {
+			me->replicateQueued = false;
 		} else {
-			me.discardPile.push_back(played);
-			me.hand.erase(me.hand.begin() + step.cardIdx);
+			me->discardPile.push_back(played);
+			me->hand.erase(me->hand.begin() + step.cardIdx);
 		}
-		me.cardsPlayedThisTurn.push_back(played.type);
+		me->cardsPlayedThisTurn.push_back(played.type);
 		return true;
 	}
 
@@ -66280,7 +66307,7 @@ ofApp::AITurnPlan ofApp::findBestTurnPlan(int actorIdx) {
 
 				std::vector<std::pair<float, glm::ivec2>> moveCandidates;
 				const float hW = getAIHeuristicWeight();
-				const bool pureRLMoves = (hW <= 0.01f && getActiveValueNetForOwner(activeOwner)->loaded);
+				const bool pureRLMoves = (!s_skipNetInBeam && hW <= 0.01f && getActiveValueNetForOwner(activeOwner)->loaded);
 
 				for (int y = 0; y < BOARD_HEIGHT; ++y) {
 					for (int x = 0; x < BOARD_WIDTH; ++x) {
@@ -66381,7 +66408,7 @@ ofApp::AITurnPlan ofApp::findBestTurnPlan(int actorIdx) {
 	// PURE ZERO-KNOWLEDGE 2-PLY MINIMAX (Consistent Scale via simEvaluateState)
 	// =========================================================================
 	const ValueNetwork * activeNet = getActiveValueNetForOwner(activeOwner);
-	if (g_aiDifficulty >= 2 && beam.size() > 1 && activeNet && activeNet->loaded) {
+	if (!s_skipNetInBeam && g_aiDifficulty >= 2 && beam.size() > 1 && activeNet && activeNet->loaded) {
 		float bestMinimaxScore = -999999.0f;
 		int bestCandidateIdx = 0;
 
@@ -66797,7 +66824,7 @@ static void simCollectLegalMctsActions(const SimState & st, int activeOwner, con
 				const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
 				for (int d = 0; d < 4; ++d) {
 					int nx = p.x + dx[d], ny = p.y + dy[d];
-					if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !st.board[nx][ny].hasWall && !st.board[nx][ny].hasPlayer && simDistFeet(me.x, me.y, nx, ny) <= 18.0f) {
+					if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !g_voidTiles[nx][ny] && !st.board[nx][ny].hasWall && !st.board[nx][ny].hasPlayer && simDistFeet(me.x, me.y, nx, ny) <= 18.0f) {
 						targets.push_back({ nx, ny });
 					}
 				}
@@ -66859,6 +66886,7 @@ static void simCollectLegalMctsActions(const SimState & st, int activeOwner, con
 			for (const auto & p : st.players) {
 				if (p.health <= 0) continue;
 				int pOwner = p.isMinion ? p.ownerID : p.playerID;
+				if (card.type == CARD_DISPEL && pOwner != activeOwner) continue;
 				if (pOwner == activeOwner && !isHeal) {
 					bool allowAllyBuff = (card.type == CARD_DOUBLE_HANDED || card.type == CARD_DISPEL);
 					if (!allowAllyBuff && !(card.canTargetSelf && p.playerID == me.playerID)) continue;
@@ -66951,6 +66979,13 @@ void ofApp::thinkRuleBasedAI() {
 	int aiFocusIndex = currentPlayerIndex;
 	if (currentState == STATE_DRAFTING) {
 		aiFocusIndex = draftPlayerIndex;
+	} else if (cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_MAGIC_BLAST && magicBlastTargetPlayerIndex >= 0) {
+		int mbIdx = findPlayerIndexByID(magicBlastTargetPlayerIndex);
+		if (mbIdx >= 0) aiFocusIndex = mbIdx;
+	} else if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == PSEUDO_CARD_GHOST_RELOCATE && ghostRelocateTargetIndex >= 0) {
+		aiFocusIndex = ghostRelocateTargetIndex;
+	} else if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == PSEUDO_CARD_MAGIC_HAND_RELOCATE && magicHandRelocateTargetIndex >= 0) {
+		aiFocusIndex = magicHandRelocateTargetIndex;
 	} else if (opponentDecisionTimerActive && opponentDecisionPlayerIndex >= 0) {
 		aiFocusIndex = opponentDecisionPlayerIndex;
 	}
@@ -68316,7 +68351,9 @@ void ofApp::thinkRuleBasedAI() {
 
 		// 0. Exact Turn Lethal Check (never miss guaranteed win-this-turn combos)
 		if (!isExplorer) {
+			s_skipNetInBeam = true;
 			AITurnPlan lethalPlan = findBestTurnPlan(aiFocusIndex);
+			s_skipNetInBeam = false;
 			if (lethalPlan.finalScore >= 85000.0f && !lethalPlan.steps.empty()) {
 				const AIActionStep & lStep = lethalPlan.steps.front();
 				auto recordLethalPolicy = [&](int chosenPid) {
@@ -68558,9 +68595,10 @@ void ofApp::thinkRuleBasedAI() {
 
 		if (!rootActions.empty()) {
 			const bool singleForcedAction = (rootActions.size() <= 1);
-			const int numTrees = singleForcedAction ? 0 : (isArenaMatch ? 4 : (headless ? 2 : 4));
-			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 64 : (headless ? 56 : 72));
-			const int maxPlies = 32;
+			// Arena uses 1 tree of 40 sims (runs ~6x faster than 4x64=256 sims per move)
+			const int numTrees = singleForcedAction ? 0 : (isArenaMatch ? 1 : (headless ? 2 : 2));
+			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 40 : (headless ? 36 : 48));
+			const int maxPlies = 24;
 			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.50f : 1.25f);
 
 			std::vector<int> totalRootVisits(rootActions.size(), 0);

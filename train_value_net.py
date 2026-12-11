@@ -25,12 +25,12 @@ POL_CARDS = 70
 NUM_TILES = GRID_W * GRID_H  # 117
 MAX_POL_STORED = 64
 
-# Sample layout: features[6563] + value[1] + num_pol[1] + pol_ids[64] + pol_probs[64]
 STRIDE_FLOATS = INPUT_DIM + 1 + 1 + MAX_POL_STORED + MAX_POL_STORED  # 6693
+SAMPLE_BYTES = STRIDE_FLOATS * 4
 
 MFSV_MAGIC = 0x4D465356
 MFAZ_MAGIC = 0x4D46415A
-MAX_SAMPLES = 100_000
+MAX_SAMPLES = 120_000
 
 DATA_GLOB = "bin/data/Config/selfplay_az*.bin"
 CHAMPION = "bin/data/Config/ai_value_net.bin"
@@ -39,7 +39,7 @@ WEIGHTS_OUT = "bin/data/Config/ai_value_net_candidate.bin"
 
 
 class SpatialPolicyValueNet(nn.Module):
-    def __init__(self, drop=0.25):
+    def __init__(self, drop=0.15):
         super().__init__()
         self.proj = nn.Conv2d(GRID_C, CONV_CH, kernel_size=1, padding=0, bias=True)
         self.ln_proj = nn.LayerNorm(CONV_CH)
@@ -86,7 +86,7 @@ class SpatialPolicyValueNet(nn.Module):
 
         feat = torch.cat([red, mean_pool, max_pool, x_glob], dim=1)
         f1 = self.drop(torch.relu(self.ln_fc1(self.fc1(feat))))
-        f2 = F.dropout(torch.relu(self.ln_fc2(self.fc2(f1))), p=0.15, training=self.training)
+        f2 = F.dropout(torch.relu(self.ln_fc2(self.fc2(f1))), p=0.10, training=self.training)
         val = torch.tanh(self.out(f2))
 
         tile_vec = self.pol_tile(h2_nchw)  # (B, K, 9, 13)
@@ -177,20 +177,52 @@ def try_load_weights(model, path):
 
 
 def compute_policy_ce(pol_logits, num_pol, pol_ids, pol_probs, sample_weights=None):
-    # Gather logits for the stored legal actions and mask padded slots
+    # Filter out empty action entries to avoid -inf/NaN in softmax
+    valid_any = num_pol > 0
+    if not valid_any.any():
+        return torch.tensor(0.0, device=pol_logits.device), torch.tensor(0.0, device=pol_logits.device)
+
     gathered = torch.gather(pol_logits, 1, pol_ids)
     slot_range = torch.arange(MAX_POL_STORED, device=pol_logits.device).unsqueeze(0)
-    valid_mask = slot_range < num_pol.unsqueeze(1)
-    masked_logits = gathered.masked_fill(~valid_mask, -1e9)
+    valid_mask = (slot_range < num_pol.unsqueeze(1)) & valid_any.unsqueeze(1)
+
+    masked_logits = gathered.masked_fill(~valid_mask, -1e4)
     log_probs = F.log_softmax(masked_logits, dim=1)
     safe_log_probs = log_probs.masked_fill(~valid_mask, 0.0)
     probs = log_probs.exp() * valid_mask.float()
+
     ce = -(pol_probs * safe_log_probs * valid_mask.float()).sum(dim=1)
     entropy = -(probs * safe_log_probs).sum(dim=1)
+
     if sample_weights is not None:
-        w = sample_weights.squeeze(1)
-        return (ce * w).sum() / w.sum().clamp_min(1e-6), entropy.mean()
-    return ce.mean(), entropy.mean()
+        w = sample_weights.squeeze(1) * valid_any.float()
+        norm = w.sum().clamp_min(1e-6)
+        return (ce * w).sum() / norm, (entropy * w).sum() / norm
+    norm = valid_any.float().sum().clamp_min(1e-6)
+    return (ce * valid_any.float()).sum() / norm, (entropy * valid_any.float()).sum() / norm
+
+
+def read_aligned_tail_chunks(file_list, total_budget):
+    out = []
+    if not file_list or total_budget <= 0:
+        return out
+    cap = max(256, total_budget // len(file_list))
+    for p in file_list:
+        try:
+            fsize = os.path.getsize(p)
+            n_avail = fsize // SAMPLE_BYTES
+            if n_avail <= 0:
+                continue
+            n_read = min(n_avail, cap)
+            offset = (n_avail - n_read) * SAMPLE_BYTES
+            with open(p, "rb") as f:
+                f.seek(offset, os.SEEK_SET)
+                arr = np.fromfile(f, dtype=np.float32, count=n_read * STRIDE_FLOATS)
+            if len(arr) == n_read * STRIDE_FLOATS:
+                out.append(arr.reshape(n_read, STRIDE_FLOATS))
+        except OSError:
+            continue
+    return out
 
 
 def main():
@@ -201,37 +233,18 @@ def main():
         print("No training files matched:", DATA_GLOB)
         sys.exit(1)
 
-    sample_bytes = STRIDE_FLOATS * 4
-    valid_files = [p for p in files if os.path.getsize(p) >= sample_bytes and (os.path.getsize(p) % sample_bytes) == 0]
+    valid_files = [p for p in files if os.path.exists(p) and os.path.getsize(p) >= SAMPLE_BYTES]
     if not valid_files:
-        print("No valid samples found matching stride", STRIDE_FLOATS)
+        print("No valid sample files found.")
         sys.exit(1)
 
     fresh_files = [p for p in valid_files if "selfplay_az_hist_" not in os.path.basename(p)]
     hist_files = [p for p in valid_files if "selfplay_az_hist_" in os.path.basename(p)]
 
-    def read_tail_chunks(file_list, total_budget):
-        out = []
-        if not file_list or total_budget <= 0:
-            return out
-        cap = max(256, total_budget // len(file_list))
-        for p in file_list:
-            fsize = os.path.getsize(p)
-            n_avail = fsize // sample_bytes
-            n_read = min(n_avail, cap)
-            bytes_to_read = n_read * sample_bytes
-            with open(p, "rb") as f:
-                f.seek(fsize - bytes_to_read, os.SEEK_SET)
-                arr = np.fromfile(f, dtype=np.float32, count=n_read * STRIDE_FLOATS)
-            if len(arr) == n_read * STRIDE_FLOATS:
-                out.append(arr.reshape(n_read, STRIDE_FLOATS))
-        return out
-
-    # Give fresh data priority: fresh samples get up to 50k, and history is capped at 2x fresh count
-    fresh_chunks = read_tail_chunks(fresh_files, MAX_SAMPLES // 2)
+    fresh_chunks = read_aligned_tail_chunks(fresh_files, MAX_SAMPLES // 2)
     fresh_count = sum(len(c) for c in fresh_chunks)
-    hist_budget = min(MAX_SAMPLES - fresh_count, max(fresh_count * 2, 10_000))
-    hist_chunks = read_tail_chunks(hist_files, hist_budget)
+    hist_budget = min(MAX_SAMPLES - fresh_count, max(fresh_count * 2, 20_000))
+    hist_chunks = read_aligned_tail_chunks(hist_files, hist_budget)
     chunks = fresh_chunks + hist_chunks
 
     if not chunks:
@@ -240,9 +253,8 @@ def main():
 
     train_parts, val_parts = [], []
     block_rng = np.random.default_rng(42)
-    # Split by large contiguous segments (4,000 samples) so whole matches stay in either train or val
     for c in chunks:
-        segment_size = 4000
+        segment_size = 2000
         segments = [c[i : i + segment_size] for i in range(0, len(c), segment_size)]
         if len(segments) >= 4:
             perm_s = block_rng.permutation(len(segments))
@@ -255,48 +267,41 @@ def main():
                     train_parts.append(seg)
         else:
             nv = max(1, int(len(c) * 0.12))
+            train_parts.append(c[:-nv] if len(c) > nv else c)
             if len(c) > nv:
-                train_parts.append(c[:-nv])
                 val_parts.append(c[-nv:])
-            else:
-                train_parts.append(c)
 
     train_data = np.concatenate(train_parts, axis=0)
     val_data = np.concatenate(val_parts, axis=0) if val_parts else train_data[-max(1, len(train_data) // 10):]
+
     if len(train_data) > MAX_SAMPLES:
         train_data = train_data[-MAX_SAMPLES:]
-    if len(val_data) > MAX_SAMPLES // 9:
-        val_data = val_data[-(MAX_SAMPLES // 9):]
 
     n_total = len(train_data) + len(val_data)
-    if n_total < 10:
-        print(f"Too few samples ({n_total}) to train meaningfully.")
+    if n_total < 100:
+        print(f"Too few samples ({n_total}) to train.")
         sys.exit(1)
 
-    rng = np.random.default_rng()
-    rng.shuffle(train_data)
-
+    np.random.default_rng().shuffle(train_data)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     def unpack_split(arr):
-        X = torch.from_numpy(arr[:, :INPUT_DIM]).to(device)
-        y = torch.from_numpy(arr[:, INPUT_DIM : INPUT_DIM + 1].copy()).to(device)
-        # Convert legacy -0.95 draw labels from old hist files to 0.0 (strictly zero-sum)
+        X = torch.from_numpy(np.ascontiguousarray(arr[:, :INPUT_DIM])).to(device)
+        y = torch.from_numpy(np.ascontiguousarray(arr[:, INPUT_DIM : INPUT_DIM + 1])).to(device)
         legacy_draws = torch.isclose(y, torch.tensor(-0.95, device=device), atol=1e-4)
         y[legacy_draws] = 0.0
-        n_pol = torch.from_numpy(arr[:, INPUT_DIM + 1].astype(np.int64)).to(device)
-        p_ids = torch.from_numpy(arr[:, INPUT_DIM + 2 : INPUT_DIM + 2 + MAX_POL_STORED].astype(np.int64)).clamp(0, 8379).to(device)
-        p_probs = torch.from_numpy(arr[:, INPUT_DIM + 2 + MAX_POL_STORED : STRIDE_FLOATS]).to(device)
+        n_pol = torch.from_numpy(np.ascontiguousarray(arr[:, INPUT_DIM + 1], dtype=np.int64)).to(device)
+        p_ids = torch.from_numpy(np.ascontiguousarray(arr[:, INPUT_DIM + 2 : INPUT_DIM + 2 + MAX_POL_STORED], dtype=np.int64)).clamp(0, 8379).to(device)
+        p_probs = torch.from_numpy(np.ascontiguousarray(arr[:, INPUT_DIM + 2 + MAX_POL_STORED : STRIDE_FLOATS])).to(device)
         return X, y, n_pol, p_ids, p_probs
 
     X_train, y_train, npol_train, pids_train, pprobs_train = unpack_split(train_data)
     X_val, y_val, npol_val, pids_val, pprobs_val = unpack_split(val_data)
 
     y_train_np = y_train.squeeze(1).cpu().numpy()
-    draw_mask_np = (y_train_np == 0.0)
     print(
         f"Loaded {n_total} AlphaZero samples ({len(valid_files)} file(s), {fresh_count} fresh) on {device} | Train: {len(X_train)} | Val: {len(X_val)} "
-        f"| Wins: {(y_train_np > 0).mean():.1%}, Losses: {(y_train_np < 0).mean():.1%}, Draws(0.0): {draw_mask_np.mean():.1%}"
+        f"| Wins: {(y_train_np > 0).mean():.1%}, Losses: {(y_train_np < 0).mean():.1%}, Draws(0.0): {(y_train_np == 0.0).mean():.1%}"
     )
 
     model = SpatialPolicyValueNet(drop=0.10).to(device)
@@ -310,23 +315,23 @@ def main():
 
     def make_sample_weights(y_tensor):
         yf = y_tensor.squeeze(1)
-        is_d = (yf == 0.0)
         is_p = yf > 0.0
         is_n = yf < 0.0
+        is_d = yf == 0.0
         np_cnt = max(1, int(is_p.sum().item()))
         nn_cnt = max(1, int(is_n.sum().item()))
         nd_cnt = max(1, int(is_d.sum().item()))
-        ndec_cnt = max(1, np_cnt + nn_cnt)
+        total = float(len(yf))
 
         w = torch.ones_like(yf)
-        w[is_p] = min(4.0, max(0.25, ndec_cnt / (2.0 * np_cnt)))
-        w[is_n] = min(4.0, max(0.25, ndec_cnt / (2.0 * nn_cnt)))
-        w[is_d] = min(0.50, max(0.15, (0.30 * ndec_cnt) / float(nd_cnt)))
+        w[is_p] = min(3.0, total / (3.0 * np_cnt))
+        w[is_n] = min(3.0, total / (3.0 * nn_cnt))
+        w[is_d] = min(1.0, total / (3.0 * nd_cnt))
 
         pw = torch.ones_like(yf)
-        pw[is_p] = 1.20
-        pw[is_n] = 0.70
-        pw[is_d] = 0.25
+        pw[is_p] = 1.25   # Heavily prioritize policy actions from winning games
+        pw[is_n] = 0.35   # Suppress copying actions from losing trajectories
+        pw[is_d] = 0.20
         return w.unsqueeze(1), pw.unsqueeze(1)
 
     w_train, pw_train = make_sample_weights(y_train)
@@ -334,28 +339,28 @@ def main():
 
     base_params = [p for n, p in model.named_parameters() if not n.startswith("pol_")]
     pol_params = [p for n, p in model.named_parameters() if n.startswith("pol_")]
+    # Higher weight decay (0.01) and calibrated learning rates prevent Value memorization
     opt = torch.optim.AdamW([
-        {"params": base_params, "lr": 1.0e-4 if resumed else 4.0e-4},
-        {"params": pol_params, "lr": 8.0e-4},
-    ], weight_decay=8e-3)
+        {"params": base_params, "lr": 8.0e-5 if resumed else 2.5e-4},
+        {"params": pol_params, "lr": 2.5e-4 if resumed else 5.0e-4},
+    ], weight_decay=1e-2)
 
-    epochs = 12 if resumed else 16
+    # 3-4 epochs prevents train MSE collapse and validation loss degradation
+    epochs = 4 if resumed else 5
     batch_size = 256
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=2e-5)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=2.0e-5)
 
     n_train = len(X_train)
     best_val = float("inf")
     best_state = None
     no_improve = 0
-    pol_weight = 1.20
-    ent_coef = 0.001
+    pol_weight = 1.0
+    ent_coef = 0.005
 
     for epoch in range(epochs):
         model.train()
         perm = torch.randperm(n_train, device=device)
-        train_v_loss = 0.0
-        train_p_loss = 0.0
-        train_ent = 0.0
+        train_v_loss, train_p_loss, train_ent = 0.0, 0.0, 0.0
         for start in range(0, n_train, batch_size):
             idx = perm[start : start + batch_size]
             bx, by, bw, bpw = X_train[idx], y_train[idx], w_train[idx], pw_train[idx]
@@ -365,7 +370,9 @@ def main():
             v_pred, p_logits = model(bx)
             v_loss = (bw * (v_pred - by) ** 2).sum() / bw.sum().clamp_min(1e-6)
             p_loss, p_ent = compute_policy_ce(p_logits, bn, bi, bp, bpw)
-            loss = v_loss + pol_weight * (p_loss - ent_coef * p_ent)
+            # Regularize ungathered action logits so unselected logits do not drift to infinity
+            logit_l2 = 1e-4 * (p_logits ** 2).mean()
+            loss = v_loss + pol_weight * (p_loss - ent_coef * p_ent) + logit_l2
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
@@ -400,7 +407,7 @@ def main():
 
         print(
             f"Epoch {epoch+1:02d}/{epochs} | Train V:{train_v_loss / n_train:.4f} P:{train_p_loss / n_train:.4f} Ent:{train_ent / n_train:.3f} "
-            f"| Val V:{val_v_loss:.4f} P:{val_p_loss:.4f} | Sign Acc: {sign_acc:.1%}"
+            f"| Val V:{val_v_loss:.4f} P:{val_p_loss:.4f} Total:{val_total:.4f} | Sign Acc: {sign_acc:.1%}"
         )
         if val_total < best_val:
             best_val = val_total
@@ -408,7 +415,7 @@ def main():
             no_improve = 0
         else:
             no_improve += 1
-            if no_improve >= 6:
+            if no_improve >= 5:
                 print("Early stopping.")
                 break
 
