@@ -1639,6 +1639,7 @@ static void drawCameraFacingVfxBillboard(const ofCamera & cam, const ofTexture &
 }
 
 static constexpr float kBoardVfxFps = 9.0f;
+static constexpr float kKeyPickupVfxFps = 22.0f;
 
 static void loadVfxImageSafe(ofImage & img, const std::string & relPath, GLint filterMode = GL_NEAREST) {
 	std::vector<std::string> paths = { relPath, "data/" + relPath, "bin/data/" + relPath };
@@ -2474,7 +2475,7 @@ static void loadKeyPickupVfx() {
 
 static void triggerKeyPickupVfx(int playerID, int classTier) {
 	loadKeyPickupVfx();
-	s_keyPickupVfx[playerID] = { classTier, ofGetElapsedTimef(), kBoardVfxFps };
+	s_keyPickupVfx[playerID] = { classTier, ofGetElapsedTimef(), kKeyPickupVfxFps };
 	if (classTier >= 3)
 		playSfx(s_sfx.keyGold, 0.70f, 0.98f, 1.02f);
 	else if (classTier == 2)
@@ -9658,7 +9659,7 @@ void ofApp::checkKeyPickupAndDraftAfterSummon(int x, int y, int minionOwnerID, i
 				}
 				if (!headless && !isFastForwarding) {
 					triggerKeyPickupVfx(players[targetIndex].playerID, classToDraft);
-					s_keyPickupWaitUntilFrame = simulationFrame + (uint32_t)std::round((14.0f / kBoardVfxFps) * (float)turnTimerFramesPerSecond);
+					s_keyPickupWaitUntilFrame = simulationFrame + (uint32_t)std::round((14.0f / kKeyPickupVfxFps) * (float)turnTimerFramesPerSecond);
 				}
 				// Queue the draft safely so it doesn't interrupt ongoing Effect Sequences (like Earthquakes/Spawns)
 				networkPending.draftQueue.push_back((targetIndex << 16) | classToDraft);
@@ -21702,7 +21703,7 @@ void ofApp::prepareGameVisualState() {
 								if (!headless && !isFastForwarding) {
 									triggerKeyPickupVfx(players[animatingPlayerIndex].playerID, s_deferredKeyDraft.classTier);
 									s_waitingForKeyPickupBeforeDraft = true;
-									s_keyPickupWaitEndTime = ofGetElapsedTimef() + (14.0f / kBoardVfxFps);
+									s_keyPickupWaitEndTime = ofGetElapsedTimef() + (14.0f / kKeyPickupVfxFps);
 									return;
 								} else {
 									openInGameKeyDraftNow(s_deferredKeyDraft);
