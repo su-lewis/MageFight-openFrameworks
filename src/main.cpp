@@ -25,6 +25,13 @@ static LONG WINAPI mageFightUnhandledException(EXCEPTION_POINTERS * ep) {
 			modPath,
 			(unsigned long long)offset);
 		std::fclose(f);
+
+		std::fprintf(stderr, "Exception 0x%08lX at %p (module: %s + 0x%llX)\n",
+			ep->ExceptionRecord->ExceptionCode,
+			ep->ExceptionRecord->ExceptionAddress,
+			modPath,
+			(unsigned long long)offset);
+		std::fflush(stderr);
 	}
 	return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -48,6 +55,11 @@ int main(int argc, char * argv[]) {
 		freopen("CONOUT$", "w", stdout);
 		freopen("CONOUT$", "w", stderr);
 	}
+	std::setvbuf(stdout, nullptr, _IONBF, 0);
+	std::setvbuf(stderr, nullptr, _IONBF, 0);
+#else
+	std::setvbuf(stdout, nullptr, _IONBF, 0);
+	std::setvbuf(stderr, nullptr, _IONBF, 0);
 #endif
 
 	// 1. Check if we are running in Headless Mode
@@ -60,7 +72,8 @@ int main(int argc, char * argv[]) {
 		return 0;
 	}
 
-	ofLogToFile("startup.log", false);
+	ofLogToConsole();
+	ofSetLogLevel(OF_LOG_NOTICE);
 
 	// 2. Window Initialization (OpenGL 3.2+ Programmable Renderer for GLSL #version 150 shaders)
 	ofGLFWWindowSettings settings;
