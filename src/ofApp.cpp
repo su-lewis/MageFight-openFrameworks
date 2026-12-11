@@ -3209,6 +3209,8 @@ extern "C" {
 // CRITICAL FIX: Flat C API to prevent MinGW C++ VTable crashes
 bool S_CALLTYPE SteamAPI_ISteamUserStats_GetStatInt32(intptr_t instancePtr, const char * pchName, int32_t * pData);
 bool S_CALLTYPE SteamAPI_ISteamUserStats_SetStatInt32(intptr_t instancePtr, const char * pchName, int32_t nData);
+bool S_CALLTYPE SteamAPI_ISteamUserStats_GetAchievement(intptr_t instancePtr, const char * pchName, bool * pbAchieved);
+bool S_CALLTYPE SteamAPI_ISteamUserStats_SetAchievement(intptr_t instancePtr, const char * pchName);
 bool S_CALLTYPE SteamAPI_ISteamUserStats_StoreStats(intptr_t instancePtr);
 bool S_CALLTYPE SteamAPI_ISteamApps_BIsSubscribed(intptr_t instancePtr);
 }
@@ -5556,6 +5558,233 @@ static std::string getUserDataDirPath() {
 	ofDirectory d(dir);
 	if (!d.exists()) d.create(true);
 	return dir;
+}
+
+// --- ACHIEVEMENTS SYSTEM ---
+static constexpr uint64_t kDevSteamID = 0ULL; // TODO: Replace 0ULL with your Steam64 ID
+
+struct AchievementDef {
+	std::string id;
+	std::string title;
+	std::string desc;
+};
+
+static const std::vector<AchievementDef> kAchievementDefs = {
+	// Wins & Online / Dev / Modes
+	{ "ACH_FIRST_WIN", "First Victory", "Win a match." },
+	{ "ACH_FIRST_ONLINE_WIN", "Apprentice Duelist", "Win an Online match." },
+	{ "ACH_PLAY_DEV", "Play the Creator", "Play against the developer in an Online match." },
+	{ "ACH_CUSTOM_MAP_PLAYED", "Custom Realm", "Finish a match on a custom map." },
+	{ "ACH_REBALANCED_MODE_PLAYED", "The Game has Changed", "Finish a match in Rebalanced mode." },
+
+	// Campaign & Challenges
+	{ "ACH_CAMPAIGN_ACT1", "Act I Cleared", "Defeat the Act I Boss in Campaign." },
+	{ "ACH_CAMPAIGN_ACT2", "Act II Cleared", "Defeat the Act II Boss in Campaign." },
+	{ "ACH_CAMPAIGN_ACT3", "Archmage", "Defeat the Act III Boss in Campaign." },
+	{ "ACH_CAMPAIGN_ALL_CHALLENGES", "Perfectionist", "Complete all Campaign Challenge stages." },
+
+	// Win Conditions & Signature Plays
+	{ "ACH_CONSTITUTION_WIN", "Transcendent", "Win a match with Constitution Boon." },
+	{ "ACH_EXHAUSTION_WIN", "Mind Break", "Win a match by exhausting an enemy wizard's deck and discard pile." },
+	{ "ACH_DEATH_EXECUTE", "Grim Reaper", "Execute an enemy unit with Death." },
+	{ "ACH_FAERIE_REVIVE", "Second Wind", "Have a Faerie resurrect your wizard or an ally." },
+	{ "ACH_SHIELD_BASH_KILL", "Aegis Finisher", "Defeat an enemy wizard with Shield Bash." },
+
+	// Summons & Transformations
+	{ "ACH_SUMMON_DEMON", "Void Summoner", "Summon a Demon unit onto the board." },
+	{ "ACH_GOLEM_EVOLVE", "Elemental Forged", "Summon an evolved Golem (Electric, Fire, or Rock)." },
+	{ "ACH_ALL_MINIONS", "Master Summoner", "Summon every minion type." },
+	{ "ACH_TRANSFORM_WALL", "Living Fortress", "Transform a wall into a Wall Unit or Magic Wall Unit." },
+	{ "ACH_FORM_GHOST", "Phantasm", "Transform into a Ghost." },
+	{ "ACH_FORM_TORTOISE", "Iron Shell", "Transform into a Tortoise." },
+
+	// Extra Card & Stat Highlights
+	{ "ACH_LUCK_PLUS_5", "This Old Lep", "Reach +5 Luck in a single match." },
+	{ "ACH_BIG_HIT_15", "Earth & Lore", "Deal 15+ damage with Rock Crush or Wisdom Boon." },
+	{ "ACH_CLASS3_DECK_STRIP", "Arcane Sabotage", "Steal an opponent's Class 3 card with Mind Theft, or destroy one with Amnesia, Psionic Wave, or Magic Blast." },
+	{ "ACH_FLURRY_HAND_CHAIN", "Rapid Combo", "Play Flurry of Fists and trigger a Hand-related card that was also played." },
+	{ "ACH_TIME_VORTEX", "Chronomancer", "Cast Time Vortex." },
+	{ "ACH_WALL_CRUSH_EXEC", "Crushed to Nothing", "Use Giant Magic Hand to execute a unit with no space to move." }
+};
+
+static const std::vector<std::string> kAllMinionAchievementKeys = {
+	"kobold", "wolf", "hellhound", "demon", "kobold_king",
+	"assistant", "faerie", "skeleton", "wall_unit", "magic_wall_unit",
+	"golem_base", "golem_rock", "golem_fire", "golem_electric"
+};
+
+static std::set<std::string> s_unlockedAchievements;
+static std::set<std::string> s_summonedMinionKeys;
+static bool s_achievementsLoaded = false;
+static bool s_enemyExhaustedThisMatch = false;
+
+static bool isLocalHumanOwnerForAchievements(
+	int ownerID,
+	bool isHeadless,
+	bool isReplay,
+	bool isMp,
+	bool isSimMp,
+	bool isVsAi,
+	bool isAiVsAi,
+	int localPlayerId) {
+	if (isHeadless || isReplay || g_isSpectator || localPlayerId == 255 || isAiVsAi) return false;
+	if (ownerID < 0 || ownerID > 3) return false;
+	if (!g_lobbyPlayers.empty()) {
+		for (const auto & lp : g_lobbyPlayers) {
+			if ((int)lp.playerID == ownerID && lp.isBot) return false;
+		}
+	} else if (isVsAi && ownerID == 1) {
+		return false;
+	}
+	if (isMp || isSimMp) {
+		return ownerID == localPlayerId;
+	}
+	return true;
+}
+
+static std::string getAchievementsSavePath() {
+	return getUserDataDirPath() + "/achievements.json";
+}
+
+static void saveAchievements() {
+	ofJson j;
+	ofJson unlockedArr = ofJson::array();
+	for (const auto & id : s_unlockedAchievements)
+		unlockedArr.push_back(id);
+	j["unlocked"] = unlockedArr;
+
+	ofJson minionArr = ofJson::array();
+	for (const auto & mk : s_summonedMinionKeys)
+		minionArr.push_back(mk);
+	j["summonedMinions"] = minionArr;
+
+	try {
+		ofSaveJson(getAchievementsSavePath(), j);
+	} catch (...) {
+		ofLogError("Achievements") << "Failed to save achievements.json";
+	}
+}
+
+static void loadAchievements() {
+	if (s_achievementsLoaded) return;
+	s_achievementsLoaded = true;
+	s_unlockedAchievements.clear();
+	s_summonedMinionKeys.clear();
+
+	std::string path = getAchievementsSavePath();
+	if (ofFile(path).exists()) {
+		try {
+			ofJson j = ofLoadJson(path);
+			if (j.contains("unlocked") && j["unlocked"].is_array()) {
+				for (const auto & v : j["unlocked"])
+					s_unlockedAchievements.insert(v.get<std::string>());
+			}
+			if (j.contains("summonedMinions") && j["summonedMinions"].is_array()) {
+				for (const auto & v : j["summonedMinions"])
+					s_summonedMinionKeys.insert(v.get<std::string>());
+			}
+		} catch (...) {
+			ofLogError("Achievements") << "Failed to parse achievements.json";
+		}
+	}
+
+	if (SteamUserStats()) {
+		bool steamChanged = false;
+		for (const auto & def : kAchievementDefs) {
+			bool achieved = false;
+			if (SteamAPI_ISteamUserStats_GetAchievement((intptr_t)SteamUserStats(), def.id.c_str(), &achieved)) {
+				if (achieved) {
+					s_unlockedAchievements.insert(def.id);
+				} else if (s_unlockedAchievements.count(def.id) > 0) {
+					SteamAPI_ISteamUserStats_SetAchievement((intptr_t)SteamUserStats(), def.id.c_str());
+					steamChanged = true;
+				}
+			}
+		}
+		if (steamChanged) {
+			SteamAPI_ISteamUserStats_StoreStats((intptr_t)SteamUserStats());
+		}
+	}
+}
+
+static void unlockAchievement(const std::string & achId, bool isHeadless, bool isReplay) {
+	if (isHeadless || isReplay) return;
+	loadAchievements();
+	if (s_unlockedAchievements.count(achId) > 0) return;
+
+	s_unlockedAchievements.insert(achId);
+	saveAchievements();
+
+	if (SteamUserStats()) {
+		SteamAPI_ISteamUserStats_SetAchievement((intptr_t)SteamUserStats(), achId.c_str());
+		SteamAPI_ISteamUserStats_StoreStats((intptr_t)SteamUserStats());
+	}
+	ofLogNotice("Achievements") << "Unlocked: " << achId;
+}
+
+static void recordSummonedMinionForAchievements(int summonKind, int variant, bool isHeadless, bool isReplay) {
+	if (isHeadless || isReplay) return;
+	loadAchievements();
+
+	std::string key;
+	switch (summonKind) {
+	case 1:
+		key = "kobold";
+		break;
+	case 2:
+		key = "wolf";
+		break;
+	case 3:
+		key = "hellhound";
+		break;
+	case 4:
+		key = "demon";
+		break;
+	case 5:
+		key = "kobold_king";
+		break;
+	case 6:
+		key = "assistant";
+		break;
+	case 7:
+		key = "faerie";
+		break;
+	case 8:
+		if (variant == 3)
+			key = "golem_electric";
+		else if (variant == 2)
+			key = "golem_fire";
+		else if (variant == 1)
+			key = "golem_rock";
+		else
+			key = "golem_base";
+		break;
+	case 9:
+		key = "skeleton";
+		break;
+	case 10:
+		key = "wall_unit";
+		break;
+	case 11:
+		key = "magic_wall_unit";
+		break;
+	default:
+		return;
+	}
+
+	if (s_summonedMinionKeys.insert(key).second) {
+		saveAchievements();
+		bool allSummoned = true;
+		for (const auto & reqKey : kAllMinionAchievementKeys) {
+			if (s_summonedMinionKeys.count(reqKey) == 0) {
+				allSummoned = false;
+				break;
+			}
+		}
+		if (allSummoned) {
+			unlockAchievement("ACH_ALL_MINIONS", isHeadless, isReplay);
+		}
+	}
 }
 
 void ofApp::playHandFeedbackSfx(float speed, float volumeMul) {
@@ -9657,6 +9886,9 @@ void ofApp::checkKeyPickupAndDraftAfterSummon(int x, int y, int minionOwnerID, i
 			if (targetIndex != -1) {
 				if (isMultiplayer) {
 				}
+				if (classToDraft == 3 && isLocalHumanOwnerForAchievements(minionOwnerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+					unlockAchievement("ACH_GOLD_KEY", headless, isReplayMode);
+				}
 				if (!headless && !isFastForwarding) {
 					triggerKeyPickupVfx(players[targetIndex].playerID, classToDraft);
 					s_keyPickupWaitUntilFrame = simulationFrame + (uint32_t)std::round((14.0f / kKeyPickupVfxFps) * (float)turnTimerFramesPerSecond);
@@ -13113,6 +13345,7 @@ void ofApp::setup() {
 	loadCampaignData();
 	loadCampaignProgress();
 	loadMatchHistory();
+	loadAchievements();
 	{
 		const char * wEnv = std::getenv("MAGEFIGHT_WORKER_ID");
 		uint32_t wHash = wEnv ? (uint32_t)(std::atoi(wEnv) * 2654435761u) : 0u;
@@ -13877,6 +14110,17 @@ void ofApp::update() {
 				s_campaignCompletedChallenge.insert(s_currentCampaignLevel);
 			}
 			s_campaignHighestUnlocked = std::max(s_campaignHighestUnlocked, std::min(15, s_currentCampaignLevel + 1));
+			if (s_campaignCompletedNormal.count(5) > 0) {
+				unlockAchievement("ACH_CAMPAIGN_ACT1", headless, isReplayMode);
+			}
+			bool allNormDone = true;
+			bool allChalDone = true;
+			for (int lvIdx = 1; lvIdx <= 15; ++lvIdx) {
+				if (s_campaignCompletedNormal.count(lvIdx) == 0) allNormDone = false;
+				if (s_campaignCompletedChallenge.count(lvIdx) == 0) allChalDone = false;
+			}
+			if (allNormDone) unlockAchievement("ACH_CAMPAIGN_COMPLETE", headless, isReplayMode);
+			if (allChalDone) unlockAchievement("ACH_CAMPAIGN_ALL_CHALLENGES", headless, isReplayMode);
 
 			// Trigger 3x draft from Boss's deck on first clear of this level
 			if (s_campaignRewardClaimedLevels.count(s_currentCampaignLevel) == 0) {
@@ -13922,6 +14166,28 @@ void ofApp::update() {
 
 		int localID = myLocalPlayerID;
 		if (localID < 0 || localID > 3) localID = 0;
+
+		if (!g_isDraw && g_winnerID == localID && isLocalHumanOwnerForAchievements(localID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+			if (s_enemyExhaustedThisMatch) {
+				unlockAchievement("ACH_EXHAUSTION_WIN", headless, isReplayMode);
+			}
+			if (isMultiplayer && !g_isSimulatedMultiplayer) {
+				bool hasHumanOpp = false;
+				for (const auto & lp : g_lobbyPlayers) {
+					if (!lp.isBot && (int)lp.playerID != localID) {
+						hasHumanOpp = true;
+						break;
+					}
+				}
+				if (hasHumanOpp) {
+					unlockAchievement("ACH_FIRST_ONLINE_WIN", headless, isReplayMode);
+				}
+				if (kDevSteamID != 0ULL && steamManager.isConnected() && steamManager.hasOpponent()
+					&& steamManager.getOpponentSteamID().ConvertToUint64() == kDevSteamID) {
+					unlockAchievement("ACH_BEAT_DEV", headless, isReplayMode);
+				}
+			}
+		}
 
 		// 1. TF2 Casual Base Outcome
 		int earnedXP = 100; // Match Completion: 100 XP (win or lose)
@@ -20145,6 +20411,7 @@ void ofApp::setupGame() {
 	g_isDraw = false;
 	g_isGameOver = false;
 	g_winnerID = -1;
+	s_enemyExhaustedThisMatch = false;
 	g_drawOfferPlayerID = -1;
 	initialDraftComplete = false;
 	g_seenOpponentCards.clear();
@@ -33101,6 +33368,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 			// 2. Return to Lobby Button
 			if (gameOverReturnLobbyBtn.inside(x, y)) {
 				g_isGameOver = false;
+				s_enemyExhaustedThisMatch = false;
 				isReplayMode = false;
 				s_localRematchOffered = false;
 				s_remoteRematchOffered = false;
@@ -41242,6 +41510,12 @@ void ofApp::simulationTick() {
 					ofLogNotice("Exhaustion") << "Unit " << players[i].playerID << " has no cards left! Exhaustion death.";
 					players[i].health = 0; // Force HP to 0 so Faerie/Death mechanics trigger normally
 					shouldDie = true;
+					if (!players[i].isMinion) {
+						int localChk = (myLocalPlayerID >= 0 && myLocalPlayerID <= 3) ? myLocalPlayerID : 0;
+						if (players[i].playerID != localChk) {
+							s_enemyExhaustedThisMatch = true;
+						}
+					}
 					queueFloatingTextVisual(gridToWorld(players[i].x, players[i].y), "Out of Cards!", ofColor::purple);
 				}
 			}
@@ -41382,6 +41656,9 @@ void ofApp::simulationTick() {
 												p.health = 0;
 											}
 											resurrected = true;
+											if (isLocalHumanOwnerForAchievements(p.isMinion ? p.ownerID : p.playerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+												unlockAchievement("ACH_FAERIE_REVIVE", headless, isReplayMode);
+											}
 											if (!headless && !isFastForwarding) {
 												triggerResurrectVfx(dying.playerID);
 											}
@@ -42155,6 +42432,9 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 							int targetIndex = resolveKeyDraftTargetIndex(stepX, stepY, ownerID, unitIndex);
 							if (targetIndex != -1) {
 								enqueueVisualKeyDraft(stepX, stepY, keySet, targetIndex);
+								if (keySet == 1 && isLocalHumanOwnerForAchievements(ownerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+									unlockAchievement("ACH_GOLD_KEY", headless, isReplayMode);
+								}
 							}
 							stepPickedKey = true;
 							break;
@@ -42171,12 +42451,14 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 						int targetIndex = resolveKeyDraftTargetIndex(toX, toY, ownerID, unitIndex);
 						if (targetIndex != -1) {
 							enqueueVisualKeyDraft(toX, toY, keySet, targetIndex);
+							if (keySet == 1 && isLocalHumanOwnerForAchievements(ownerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+								unlockAchievement("ACH_GOLD_KEY", headless, isReplayMode);
+							}
 						}
 						break;
 					}
 				}
 			}
-
 			players[unitIndex].x = originalX;
 			players[unitIndex].y = originalY;
 		}
@@ -43711,6 +43993,9 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			int ownerID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
 			Player * spawnedKobold = spawnMinionDeterministically(1, targetX, targetY, ownerID, 1, 0, players[currentPlayerIndex].playerID);
 			if (spawnedKobold) {
+				if (isLocalHumanOwnerForAchievements(ownerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+					recordSummonedMinionForAchievements(1, 0, headless, isReplayMode);
+				}
 				if (!headless && !isFastForwarding) {
 					triggerMinionSummonVfx(targetX, targetY);
 					s_risingMinions[spawnedKobold->playerID] = { spawnedKobold->playerID, ofGetElapsedTimef(), 0.55f, false, false };
@@ -43789,6 +44074,9 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			int wolfHP = minionTemplates.count(2) ? minionTemplates[2].flatHP : 4;
 			Player * spawnedWolf = spawnMinionDeterministically(2, targetX, targetY, ownerID, wolfHP, 0, players[currentPlayerIndex].playerID);
 			if (spawnedWolf) {
+				if (isLocalHumanOwnerForAchievements(ownerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+					recordSummonedMinionForAchievements(2, 0, headless, isReplayMode);
+				}
 				if (!headless && !isFastForwarding) {
 					triggerMinionSummonVfx(targetX, targetY);
 					s_risingMinions[spawnedWolf->playerID] = { spawnedWolf->playerID, ofGetElapsedTimef(), 0.60f, false, false };
@@ -45941,8 +46229,16 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				queueFloatingTextVisual(gridToWorld(target->x, target->y), "Executed!", ofColor::red);
 				spawnVfx(gridToWorld(target->x, target->y) + glm::vec3(0, 1.0f, 0), 3, 30); // Souls erupting from body
 
-				int casterOwnerID = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) ? players[currentPlayerIndex].playerID : -1;
-				g_lastDamagerMap[target->playerID] = casterOwnerID;
+				int casterUnitID = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) ? players[currentPlayerIndex].playerID : -1;
+				g_lastDamagerMap[target->playerID] = casterUnitID;
+
+				int casterOwnerID = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
+					? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID)
+					: -1;
+				int tgtOwner = target->isMinion ? target->ownerID : target->playerID;
+				if (casterOwnerID != tgtOwner && isLocalHumanOwnerForAchievements(casterOwnerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+					unlockAchievement("ACH_DEATH_EXECUTE", headless, isReplayMode);
+				}
 
 				target->health = 0;
 			} else {
@@ -46802,6 +47098,12 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					// TRACK STATS: Minions Spawned
 					int owner = op.data.spawnUnit.ownerPlayerID;
 					if (owner >= 0 && owner <= 3) matchStats[owner].minionsSpawned++;
+					if (isLocalHumanOwnerForAchievements(owner, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+						if (sk == 4) {
+							unlockAchievement("ACH_SUMMON_DEMON", headless, isReplayMode);
+						}
+						recordSummonedMinionForAchievements(sk, op.data.spawnUnit.variant, headless, isReplayMode);
+					}
 					int newIdx = findPlayerIndexByID(spawned->playerID);
 
 					// Deterministic key pickup check for spawn-on-key scenarios
@@ -49506,6 +49808,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			g_isDraw = false;
 			g_isGameOver = true;
 			g_winnerID = winOwner;
+			if (isLocalHumanOwnerForAchievements(winOwner, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+				unlockAchievement("ACH_CONSTITUTION_WIN", headless, isReplayMode);
+			}
 			playedSuccessfully = true;
 			advanceCardState(CARD_PLAY_STATE_EFFECT_SEQUENCE);
 			return true;
