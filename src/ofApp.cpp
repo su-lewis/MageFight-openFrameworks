@@ -3453,12 +3453,11 @@ static std::string getAlphaTaggedName(std::string name, uint64_t steamID) {
 
 	// Add your Alpha Testers' Steam64 IDs here! (Find them via steamid.io)
 	static const std::vector<uint64_t> alphaIDs = {
-		76561197960287930, // Example ID
-		76561198000000000 // Replace these with your testers!
+		76561198261715869ULL // Developer
 	};
 
 	if (std::find(alphaIDs.begin(), alphaIDs.end(), steamID) != alphaIDs.end()) {
-		return "[Alpha] " + name;
+		return "[Developer] " + name;
 	}
 	return name;
 }
@@ -5561,7 +5560,7 @@ static std::string getUserDataDirPath() {
 }
 
 // --- ACHIEVEMENTS SYSTEM ---
-static constexpr uint64_t kDevSteamID = 0ULL; // TODO: Replace 0ULL with your Steam64 ID
+static constexpr uint64_t kDevSteamID = 76561198261715869ULL;
 
 struct AchievementDef {
 	std::string id;
@@ -8842,6 +8841,14 @@ void ofApp::finishPlayCard(Player & caster, const Card & playedCard, int handInd
 		caster.nextBasicAttackDiscount = 0;
 	}
 
+	// Achievement: Flurry of Fists and a Hand-related card played in the same turn
+	if (playedCard.isHandRelated && isLocalHumanOwnerForAchievements(caster.isMinion ? caster.ownerID : caster.playerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+		bool hadFlurryPlayed = (std::find(caster.cardsPlayedThisTurn.begin(), caster.cardsPlayedThisTurn.end(), CARD_FLURRY_OF_FISTS) != caster.cardsPlayedThisTurn.end());
+		if (caster.flurryOfFistsStacks > 0 || hadFlurryPlayed) {
+			unlockAchievement("ACH_FLURRY_HAND_CHAIN", headless, isReplayMode);
+		}
+	}
+
 	// Set the per-card `playedThisTurn` flag on the specific instance and move it to the limbo played pile.
 	bool movedToDiscard = false;
 	bool shouldDiscard = (playedCard.transformForm == FORM_NONE);
@@ -9213,6 +9220,22 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 			}
 		} else if (type == DAMAGE_POISON && target.health > 0 && !headless && !isFastForwarding) {
 			triggerPoisonBurstVfx(target.playerID);
+		}
+
+		// --- ACHIEVEMENTS: SHIELD BASH FINISHER & 15+ BIG HIT ---
+		if (attackerIndex >= 0 && attackerIndex < (int)players.size()) {
+			int attackerOwner = players[attackerIndex].isMinion ? players[attackerIndex].ownerID : players[attackerIndex].playerID;
+			int targetOwner = target.isMinion ? target.ownerID : target.playerID;
+			if (attackerOwner != targetOwner && isLocalHumanOwnerForAchievements(attackerOwner, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+				// Shield Bash defeating an enemy wizard
+				if (currentCardOutcome.cardType == CARD_SHIELD_BASH && !target.isMinion && target.health <= remaining) {
+					unlockAchievement("ACH_SHIELD_BASH_KILL", headless, isReplayMode);
+				}
+				// 15+ damage hit with Rock Crush or Wisdom Boon
+				if ((currentCardOutcome.cardType == CARD_ROCK_CRUSH || currentCardOutcome.cardType == CARD_WISDOM_BOON) && remaining >= 15) {
+					unlockAchievement("ACH_BIG_HIT_15", headless, isReplayMode);
+				}
+			}
 		}
 
 		if (targetIndex >= 0) {
@@ -9885,9 +9908,6 @@ void ofApp::checkKeyPickupAndDraftAfterSummon(int x, int y, int minionOwnerID, i
 
 			if (targetIndex != -1) {
 				if (isMultiplayer) {
-				}
-				if (classToDraft == 3 && isLocalHumanOwnerForAchievements(minionOwnerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
-					unlockAchievement("ACH_GOLD_KEY", headless, isReplayMode);
 				}
 				if (!headless && !isFastForwarding) {
 					triggerKeyPickupVfx(players[targetIndex].playerID, classToDraft);
@@ -14113,13 +14133,16 @@ void ofApp::update() {
 			if (s_campaignCompletedNormal.count(5) > 0) {
 				unlockAchievement("ACH_CAMPAIGN_ACT1", headless, isReplayMode);
 			}
-			bool allNormDone = true;
+			if (s_campaignCompletedNormal.count(10) > 0) {
+				unlockAchievement("ACH_CAMPAIGN_ACT2", headless, isReplayMode);
+			}
+			if (s_campaignCompletedNormal.count(15) > 0) {
+				unlockAchievement("ACH_CAMPAIGN_ACT3", headless, isReplayMode);
+			}
 			bool allChalDone = true;
 			for (int lvIdx = 1; lvIdx <= 15; ++lvIdx) {
-				if (s_campaignCompletedNormal.count(lvIdx) == 0) allNormDone = false;
 				if (s_campaignCompletedChallenge.count(lvIdx) == 0) allChalDone = false;
 			}
-			if (allNormDone) unlockAchievement("ACH_CAMPAIGN_COMPLETE", headless, isReplayMode);
 			if (allChalDone) unlockAchievement("ACH_CAMPAIGN_ALL_CHALLENGES", headless, isReplayMode);
 
 			// Trigger 3x draft from Boss's deck on first clear of this level
@@ -14167,7 +14190,22 @@ void ofApp::update() {
 		int localID = myLocalPlayerID;
 		if (localID < 0 || localID > 3) localID = 0;
 
+		// Mode match completion achievements
+		if (isLocalHumanOwnerForAchievements(localID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+			if (!s_activeCustomMapEncoding.empty() && s_activeCustomMapEncoding.size() >= BOARD_WIDTH * BOARD_HEIGHT) {
+				unlockAchievement("ACH_CUSTOM_MAP_PLAYED", headless, isReplayMode);
+			}
+			if (g_modifierExperimentalBalancing) {
+				unlockAchievement("ACH_REBALANCED_MODE_PLAYED", headless, isReplayMode);
+			}
+			if (isMultiplayer && !g_isSimulatedMultiplayer && kDevSteamID != 0ULL && steamManager.isConnected() && steamManager.hasOpponent()
+				&& steamManager.getOpponentSteamID().ConvertToUint64() == kDevSteamID) {
+				unlockAchievement("ACH_PLAY_DEV", headless, isReplayMode);
+			}
+		}
+
 		if (!g_isDraw && g_winnerID == localID && isLocalHumanOwnerForAchievements(localID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+			unlockAchievement("ACH_FIRST_WIN", headless, isReplayMode);
 			if (s_enemyExhaustedThisMatch) {
 				unlockAchievement("ACH_EXHAUSTION_WIN", headless, isReplayMode);
 			}
@@ -14181,10 +14219,6 @@ void ofApp::update() {
 				}
 				if (hasHumanOpp) {
 					unlockAchievement("ACH_FIRST_ONLINE_WIN", headless, isReplayMode);
-				}
-				if (kDevSteamID != 0ULL && steamManager.isConnected() && steamManager.hasOpponent()
-					&& steamManager.getOpponentSteamID().ConvertToUint64() == kDevSteamID) {
-					unlockAchievement("ACH_BEAT_DEV", headless, isReplayMode);
 				}
 			}
 		}
@@ -42605,6 +42639,14 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 							Card destroyed = target.deck[idx];
 							target.deck.erase(target.deck.begin() + idx);
 
+							if (destroyed.cardClass == 3 && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+								int casterOwner = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
+								int targetOwner = target.isMinion ? target.ownerID : target.playerID;
+								if (casterOwner != targetOwner && isLocalHumanOwnerForAchievements(casterOwner, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+									unlockAchievement("ACH_CLASS3_DECK_STRIP", headless, isReplayMode);
+								}
+							}
+
 							if (amnesiaIsDraftStyle && !chosenUISlots.empty()) {
 								RemovedCardAnimation rem;
 								rem.card = destroyed;
@@ -44906,6 +44948,12 @@ bool ofApp::processEffectOp(EffectOp & op) {
 						if (magicHandRelocateChoices.empty()) {
 							// No valid escape tiles = CRUSHED!
 							queueFloatingTextVisual(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y), "CRUSHED!", ofColor::darkRed);
+							if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+								int casterOwner = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
+								if (isLocalHumanOwnerForAchievements(casterOwner, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+									unlockAchievement("ACH_WALL_CRUSH_EXEC", headless, isReplayMode);
+								}
+							}
 							EffectOp kill = {};
 							kill.type = EffectOpType::MODIFY_STAT;
 							kill.data.modifyStat.targetIndex = magicHandPushedUnitIndex;
@@ -45104,6 +45152,13 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					if (!target->deck.empty()) {
 						Card c = target->deck.back();
 						target->deck.pop_back();
+
+						if (c.cardClass == 3 && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+							int casterOwner = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
+							if (casterOwner != targetOwner && isLocalHumanOwnerForAchievements(casterOwner, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+								unlockAchievement("ACH_CLASS3_DECK_STRIP", headless, isReplayMode);
+							}
+						}
 
 						if (!hideBurnedCard && !headless) {
 							bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
@@ -46879,6 +46934,12 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.deck.pop_back();
 
 				int targetOwner = target.isMinion ? target.ownerID : target.playerID;
+				if (destroyed.cardClass == 3 && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+					int casterOwner = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
+					if (casterOwner != targetOwner && isLocalHumanOwnerForAchievements(casterOwner, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+						unlockAchievement("ACH_CLASS3_DECK_STRIP", headless, isReplayMode);
+					}
+				}
 				int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 				bool hideDestroyedCard = g_modifierFogOfWar && localTeam != 255 && targetOwner != localTeam;
 
@@ -47101,6 +47162,9 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					if (isLocalHumanOwnerForAchievements(owner, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
 						if (sk == 4) {
 							unlockAchievement("ACH_SUMMON_DEMON", headless, isReplayMode);
+						}
+						if (sk == 8 && op.data.spawnUnit.variant > 0) {
+							unlockAchievement("ACH_GOLEM_EVOLVE", headless, isReplayMode);
 						}
 						recordSummonedMinionForAchievements(sk, op.data.spawnUnit.variant, headless, isReplayMode);
 					}
@@ -47482,6 +47546,12 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.baseLuck += delta;
 				if (delta > 0 && !headless && !isFastForwarding) {
 					triggerLuckVfx(target.playerID);
+				}
+				if (target.luck >= 5) {
+					int targetOwner = target.isMinion ? target.ownerID : target.playerID;
+					if (isLocalHumanOwnerForAchievements(targetOwner, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+						unlockAchievement("ACH_LUCK_PLUS_5", headless, isReplayMode);
+					}
 				}
 				break;
 			case 13: // Fortification
@@ -49918,6 +49988,13 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	}
 	case CARD_FORM_OF_TORTOISE:
 	case CARD_FORM_OF_GHOST: {
+		if (isLocalHumanOwnerForAchievements(currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+			if (playedCard.transformForm == FORM_TORTOISE || playedCard.type == CARD_FORM_OF_TORTOISE) {
+				unlockAchievement("ACH_FORM_TORTOISE", headless, isReplayMode);
+			} else {
+				unlockAchievement("ACH_FORM_GHOST", headless, isReplayMode);
+			}
+		}
 		if (currentPlayer.isMagicWallUnit)
 			currentPlayer.originalModelType = "magic_wall_unit";
 		else if (currentPlayer.isWallUnit)
@@ -49972,6 +50049,9 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		return true;
 	}
 	case CARD_TRANSFORM_WALL: {
+		if (isLocalHumanOwnerForAchievements(currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+			unlockAchievement("ACH_TRANSFORM_WALL", headless, isReplayMode);
+		}
 		bool isMagic = board[targetX][targetY].isMagicWall;
 		EffectOp removeWall = {};
 		removeWall.type = EffectOpType::MODIFY_TILE;
@@ -50657,8 +50737,13 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		queueEffect(sparkOp);
 	}
 	if (playedCard.extraTurnsByUtilityRoll && playedCard.utilityDiceNum > 0) {
-		if (playedCard.type == CARD_TIME_VORTEX && !headless && !isFastForwarding) {
-			triggerTimeVortexVfx(currentPlayer.playerID);
+		if (playedCard.type == CARD_TIME_VORTEX) {
+			if (!headless && !isFastForwarding) {
+				triggerTimeVortexVfx(currentPlayer.playerID);
+			}
+			if (isLocalHumanOwnerForAchievements(currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID, headless, isReplayMode, isMultiplayer, g_isSimulatedMultiplayer, isVsAI, isAIvsAI, myLocalPlayerID)) {
+				unlockAchievement("ACH_TIME_VORTEX", headless, isReplayMode);
+			}
 		}
 		std::vector<int> raw;
 		int turns = applyLuckToDiceRoll(resolveDiceRollDetailed(playedCard.utilityDiceNum, playedCard.utilityDiceSides, raw), playedCard.utilityDiceNum, playedCard.utilityDiceSides, luckBonus);
