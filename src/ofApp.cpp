@@ -21530,6 +21530,7 @@ void ofApp::setupGame() {
 	// Reset simulation time so replays start from frame 0!
 	simulationFrame = 0;
 	simulationAccumulator = 0.0f;
+	s_headlessGameStartTime = ofGetElapsedTimef();
 
 	// Reset Stats, Progression & Replays
 	for (int i = 0; i < 4; i++) {
@@ -42771,6 +42772,8 @@ void ofApp::processCommandQueue() {
 	}
 }
 
+static float s_headlessGameStartTime = 0.0f;
+
 void ofApp::simulationTick() {
 	if (g_isGameOver) return; // FIX: Freeze simulation logic completely when match ends
 	if (headless && isAIvsAI) {
@@ -42798,11 +42801,12 @@ void ofApp::simulationTick() {
 					if (board[wx][wy].hasWall) wallCount++;
 				}
 			}
-			// Only count breaking walls (not infinitely creating walls) as stalemate-breaking progress
 			bool wallBroken = (wallCount < s_minWalls);
 			if (wallBroken) s_minWalls = wallCount;
 
-			if (globalTurnCounter >= 60) {
+			// Stalemate cap reduced from 60 to 35 turns; 25s real-time timeout prevents runaway minion loops
+			float realTimeElapsed = (s_headlessGameStartTime > 0.0f) ? (ofGetElapsedTimef() - s_headlessGameStartTime) : 0.0f;
+			if (globalTurnCounter >= 35 || realTimeElapsed > 25.0f) {
 				g_isDraw = true;
 				g_isGameOver = true;
 				g_winnerID = 2; // Stalemate = Draw
@@ -68595,10 +68599,9 @@ void ofApp::thinkRuleBasedAI() {
 
 		if (!rootActions.empty()) {
 			const bool singleForcedAction = (rootActions.size() <= 1);
-			// Arena uses 1 tree of 40 sims (runs ~6x faster than 4x64=256 sims per move)
 			const int numTrees = singleForcedAction ? 0 : (isArenaMatch ? 1 : (headless ? 2 : 2));
-			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 40 : (headless ? 36 : 48));
-			const int maxPlies = 24;
+			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 36 : (headless ? 32 : 44));
+			const int maxPlies = 14; // 14 plies (7 full turns) provides strong tactical depth without tree explosion
 			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.50f : 1.25f);
 
 			std::vector<int> totalRootVisits(rootActions.size(), 0);

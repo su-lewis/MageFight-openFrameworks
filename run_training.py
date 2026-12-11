@@ -189,10 +189,21 @@ def run_generation(gen: int):
             worker_is_swapped[p] = is_swapped
             proc_outputs[p] = ""
 
-        # Wait for all arena games to finish
+        # Wait for all arena games to finish with a hard 65-second total timeout
+        arena_deadline = time.time() + 65.0
         for p in arena_procs:
-            out, _ = p.communicate()
-            proc_outputs[p] = out
+            remaining_time = max(1.0, arena_deadline - time.time())
+            try:
+                out, _ = p.communicate(timeout=remaining_time)
+                proc_outputs[p] = out
+            except subprocess.TimeoutExpired:
+                p.terminate()
+                try:
+                    out, _ = p.communicate(timeout=2.0)
+                    proc_outputs[p] = out or ""
+                except Exception:
+                    p.kill()
+                    proc_outputs[p] = ""
 
     finally:
         cleanup_procs(arena_procs)
