@@ -125,6 +125,11 @@ jobs:
         SteamAPI_ISteamUserStats_DownloadLeaderboardEntries
         SteamAPI_ISteamUserStats_GetDownloadedLeaderboardEntry
         SteamAPI_ISteamUserStats_UploadLeaderboardScore
+        SteamAPI_ISteamUserStats_GetStatInt32
+        SteamAPI_ISteamUserStats_SetStatInt32
+        SteamAPI_ISteamUserStats_GetAchievement
+        SteamAPI_ISteamUserStats_SetAchievement
+        SteamAPI_ISteamUserStats_StoreStats
         SteamAPI_ISteamApps_BIsSubscribed
         SteamAPI_ISteamApps_GetLaunchCommandLine
         SteamAPI_ISteamMatchmaking_CreateLobby
@@ -158,6 +163,7 @@ jobs:
         SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog
         SteamAPI_ISteamUtils_GetImageSize
         SteamAPI_ISteamUtils_GetImageRGBA
+        
         EOF
         dlltool -d steam_api64.def -D steam_api64.dll -l libsteam_api64.a
 
