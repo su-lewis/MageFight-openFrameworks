@@ -9,8 +9,7 @@
 	#include <windows.h>
 
 static LONG WINAPI mageFightUnhandledException(EXCEPTION_POINTERS * ep) {
-	FILE * f = std::fopen("crash.log", "w");
-	if (f && ep && ep->ExceptionRecord) {
+	if (ep && ep->ExceptionRecord) {
 		HMODULE mod = nullptr;
 		char modPath[MAX_PATH] = "unknown";
 		if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -19,12 +18,15 @@ static LONG WINAPI mageFightUnhandledException(EXCEPTION_POINTERS * ep) {
 			GetModuleFileNameA(mod, modPath, MAX_PATH);
 		}
 		uintptr_t offset = mod ? ((uintptr_t)ep->ExceptionRecord->ExceptionAddress - (uintptr_t)mod) : 0;
-		std::fprintf(f, "Exception 0x%08lX at %p (module: %s + 0x%llX)\n",
-			ep->ExceptionRecord->ExceptionCode,
-			ep->ExceptionRecord->ExceptionAddress,
-			modPath,
-			(unsigned long long)offset);
-		std::fclose(f);
+
+		if (FILE * f = std::fopen("crash.log", "w")) {
+			std::fprintf(f, "Exception 0x%08lX at %p (module: %s + 0x%llX)\n",
+				ep->ExceptionRecord->ExceptionCode,
+				ep->ExceptionRecord->ExceptionAddress,
+				modPath,
+				(unsigned long long)offset);
+			std::fclose(f);
+		}
 
 		std::fprintf(stderr, "Exception 0x%08lX at %p (module: %s + 0x%llX)\n",
 			ep->ExceptionRecord->ExceptionCode,
