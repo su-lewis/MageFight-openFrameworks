@@ -152,7 +152,6 @@ enum BookMenuState {
 	BOOK_IDLE_OPEN, // Fully open, bookmarks active
 	BOOK_TURNING_RIGHT,
 	BOOK_TURNING_LEFT,
-	BOOK_CLOSING // New: Playing closing animation (reverse Open)
 };
 
 static BookMenuState s_bookState = BOOK_CLOSED;
@@ -3183,13 +3182,11 @@ static void drawAnimatedWallBox(const ofTexture & topTex, const ofTexture & side
 	do {                                                                                                                                                   \
 		robust_deterministic_shuffle((deck), gameplayRNG);                                                                                                 \
 		if ((int)(pidx) >= 0 && (int)(pidx) < (int)players.size()) players[(int)(pidx)].deckNeedsShuffle = false;                                          \
-		if (isMultiplayer) writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "SHUFFLE: Unit " + std::to_string(pidx) + " | RNG state updated"); \
 	} while (0)
 
 #define deterministic_shuffle_gameplay(deck)                                                                                          \
 	do {                                                                                                                              \
 		robust_deterministic_shuffle((deck), gameplayRNG);                                                                            \
-		if (isMultiplayer) writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "SHUFFLE: Unknown unit | RNG state updated"); \
 	} while (0)
 // ------------------------------------------------
 
@@ -3219,7 +3216,6 @@ bool S_CALLTYPE SteamAPI_ISteamApps_BIsSubscribed(intptr_t instancePtr);
 // --- BROWSER FLAGS ---
 static bool g_saveBrowserIsReplayMode = false;
 // --- ALPHA TESTER SYSTEM ---
-static bool g_hasAvailableReplays = false;
 static int s_draftNextPlayerIndex = -1;
 static int s_draftNextStage = -1;
 static bool g_isSimulatedMultiplayer = false;
@@ -3232,9 +3228,7 @@ static ofRectangle s_draftHideButtonRect;
 static std::set<int> s_aiFailedCards;
 
 // --- SETTINGS SLIDER SELECTION FOCUS ---
-static int s_activeSettingsSlider = 1;
 static int settingsInWorldHPMode = 0; // 0 = Always, 1 = On Hover, 2 = Off
-static ofRectangle settingsInWorldHPBtn;
 static ofRectangle settingsInWorldHPLeftBtn;
 static ofRectangle settingsInWorldHPRightBtn;
 static bool s_settingsOneTileMove = true;
@@ -3270,12 +3264,6 @@ static ofColor getPlayerThemeColor(int playerID) {
 }
 
 // --- SPLASH SCREEN SYSTEM (DISABLED) ---
-static bool s_showingSplashScreen = false;
-static float s_splashStartTime = -1.0f;
-static ofImage s_splashBg;
-static ofImage s_splashLogo;
-static bool s_splashLoaded = false;
-
 // --- BOOK INTRO STATE ---
 static float s_bookClosedTimer = 0.0f;
 static const float s_bookOpenDelay = 0.4f; // Seconds the book rests closed before opening
@@ -3620,23 +3608,8 @@ static std::pair<std::string, ofColor> getMageRank(int elo) {
 	return { "Architect of Fate", ofColor(0, 255, 255) }; // Blinding Cyan
 }
 
-static void writeLockstepTrace(bool isHost, int turn, const std::string & eventStr) {
-	// Use a fixed filename so it overwrites every match and prevents folder bloat
-	/*
-	std::string role = isHost ? "host" : "client";
-	std::string filename = "lockstep_trace_" + role + ".log";
-
-	std::string timeStr = ofGetTimestampString("%H:%M:%S");
-	std::string logLine = "[" + timeStr + "] T:" + std::to_string(turn) + " | " + eventStr + "\n";
-
-	ofFile file(filename, ofFile::Append);
-	file << logLine;
-	*/
-}
 
 // Forward declaration for helper used by persistCrashReason
-static std::string makeSavePath(const std::string & p);
-
 static void persistCrashReason(const std::string & tag, const std::string & reason) {
 	ofLogNotice(tag) << reason;
 }
@@ -3978,7 +3951,6 @@ static std::vector<std::string> s_ambienceTracks = {
 	"Sounds/Music/Ramen_Numeral.mp3"
 };
 static std::vector<int> s_ambiencePlaylist;
-static float savedGameMusicVolume = 0.0f;
 static ofSoundPlayer s_sfxD6Roll;
 static ofSoundPlayer s_sfxCoinflip;
 static ofSoundPlayer s_sfxPotion;
@@ -3991,7 +3963,6 @@ static std::vector<ofSoundPlayer> s_footstepMedSounds;
 static std::vector<ofSoundPlayer> s_footstepHeavySounds;
 
 // Replaced by ProceduralSfx::SoundBank in src/ProceduralSfx.h
-static std::string g_hoveredButtonId = "";
 bool g_isHostingLobby = false;
 bool g_isConnectingToLobby = false;
 static float g_lastLobbyRefreshTime = 0.0f;
@@ -4000,21 +3971,10 @@ static float g_desyncStartTime = 0.0f;
 static bool isFastForwarding = false;
 static ofRectangle replayProgressBarRect;
 static uint32_t replayMaxFrame = 100;
-
-static float g_uniformEffectScale = 1.0f;
-static float g_uniformNameScale = 1.0f;
-static float g_effectLineSpacing = 0.88f;
-static ofRectangle g_effectTextRect(96, 940, 864, 360);
 static float g_templateWidth = 1056.0f;
 static float g_templateHeight = 1448.0f;
 static ofImage g_cardTextSpriteSheet;
-static float g_uniformAPCostScale = 1.0f;
-static float g_uniformBottomTextScale = 1.55f;
-
 // New Cost Coords: Top-Left (64, 48), Bottom-Right (191, 207) -> w = 127, h = 159 (Center: 127.5, 127.5)
-static ofRectangle g_costRect(64, 48, 127, 159);
-static ofRectangle gCardOpaqueBoundsNormalized(0.042f, 0.033f, 0.916f, 0.950f);
-
 // g_cardLayout initialized with template coordinate space (1056 x 1448)
 static CardTemplateLayout g_cardLayout = []() {
 	CardTemplateLayout l;
@@ -4073,14 +4033,8 @@ static void drawCenteredTextScaledOutlined(const ofTrueTypeFont & font, const st
 static void drawArcCenteredTextScaledOutlined(const ofTrueTypeFont & font, const std::string & text, const ofRectangle & rect, float scale, float endDropPx, float clampXMin, float clampXMax, float clampBottomY, const ofColor & fillColor, const ofColor & outlineColor, int outlinePx);
 static int getEffectiveBaseCardCost(const Card & card);
 static int getEffectiveCardCostForPlayer(const Player & player, const Card & card);
-static std::vector<unsigned char> gCardAlphaMask;
-static int gCardAlphaMaskWidth = 0;
-static int gCardAlphaMaskHeight = 0;
-static std::vector<ofVec2f> gCardEdgeOutlineNormalized;
 static float g_p0_apBoxAlpha = 0.0f;
 static float g_p1_apBoxAlpha = 0.0f;
-static std::string g_p0_apText_cache = "0 AP";
-static std::string g_p1_apText_cache = "0 AP";
 static int g_p0_minionScrollIndex = 0;
 static int g_p1_minionScrollIndex = 0;
 static int g_drawOfferPlayerID = -1;
@@ -5768,68 +5722,6 @@ static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & 
 // Forward declaration so computeUniformBottomTextScale can parse markdown if needed
 static bool parseCardTemplateMarkdown(const std::string & markdownPath, std::unordered_map<std::string, CardTemplateRecord> & out);
 
-static float computeUniformBottomTextScale(const ofTrueTypeFont & font, const CardTemplateLayout & layout) {
-	if (!font.isLoaded()) return 1.55f;
-
-	if (g_cardTemplateRecords.empty()) {
-		std::string mdPath = ofToDataPath("UI/Cards/cards.md", true);
-		if (ofFile(mdPath).exists()) {
-			parseCardTemplateMarkdown(mdPath, g_cardTemplateRecords);
-		}
-	}
-
-	float fitTargetW = layout.targetingRect.width - 36.0f;
-	float fitTargetH = layout.targetingRect.height - 20.0f;
-
-	float fitApW = layout.summonAPRect.width - 24.0f;
-	float fitApH = layout.summonAPRect.height - 18.0f;
-
-	float fitHpW = layout.summonHPRect.width - 24.0f;
-	float fitHpH = layout.summonHPRect.height - 18.0f;
-
-	float minScale = 2.4f;
-
-	for (const auto & kv : g_cardTemplateRecords) {
-		const auto & rec = kv.second;
-
-		// 1. Check targeting string across all cards
-		if (!rec.targeting.empty()) {
-			ofRectangle b = font.getStringBoundingBox(rec.targeting, 0, 0);
-			if (b.width > 0 && b.height > 0) {
-				float sX = fitTargetW / b.width;
-				float sY = fitTargetH / b.height;
-				minScale = std::min(minScale, std::min(sX, sY));
-			}
-		}
-
-		// 2. Check AP & HP strings
-		bool hasAP = !rec.summonAP.empty();
-		bool hasHP = !rec.summonHP.empty();
-
-		if (hasAP && hasHP) {
-			ofRectangle bAP = font.getStringBoundingBox(rec.summonAP, 0, 0);
-			if (bAP.width > 0 && bAP.height > 0) {
-				float s = std::min(fitApW / bAP.width, fitApH / bAP.height);
-				minScale = std::min(minScale, s);
-			}
-
-			ofRectangle bHP = font.getStringBoundingBox(rec.summonHP, 0, 0);
-			if (bHP.width > 0 && bHP.height > 0) {
-				float s = std::min(fitHpW / bHP.width, fitHpH / bHP.height);
-				minScale = std::min(minScale, s);
-			}
-		} else if (hasAP || hasHP) {
-			std::string singleText = hasAP ? rec.summonAP : rec.summonHP;
-			ofRectangle bSingle = font.getStringBoundingBox(singleText, 0, 0);
-			if (bSingle.width > 0 && bSingle.height > 0) {
-				float s = std::min(fitTargetW / bSingle.width, fitTargetH / bSingle.height);
-				minScale = std::min(minScale, s);
-			}
-		}
-	}
-
-	return std::clamp(minScale, 0.5f, 2.2f);
-}
 
 static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, const ofTrueTypeFont & titleFont, const Card & card, float drawX, float drawY, float w, float h, const Player * owner, bool isPlayable = false) {
 	ofPushStyle();
@@ -7077,11 +6969,6 @@ void ofApp::spendCurrentAP(int amount) {
 
 // Centralized damage dice resolver for migrated cards.
 // Uses damageDice* first, then legacy numDice/diceSides.
-static std::pair<int, int> getCardDamageDice(const Card & card, int fallbackNum = 0, int fallbackSides = 0) {
-	if (card.damageDiceNum > 0 && card.damageDiceSides > 0) return { card.damageDiceNum, card.damageDiceSides };
-	if (card.numDice > 0 && card.diceSides > 0) return { card.numDice, card.diceSides };
-	return { fallbackNum, fallbackSides };
-}
 
 // Centralized range dice resolver.
 // Range remains on legacy numDice/diceSides for now.
@@ -7099,11 +6986,6 @@ static std::pair<int, int> getCardUtilityDice(const Card & card, int fallbackNum
 }
 
 // Centralized summon dice resolver for HP/count rolls.
-[[maybe_unused]] static std::pair<int, int> getCardSummonDice(const Card & card, int fallbackNum = 0, int fallbackSides = 0) {
-	if (card.summonDiceNum > 0 && card.summonDiceSides > 0) return { card.summonDiceNum, card.summonDiceSides };
-	if (card.numDice > 0 && card.diceSides > 0) return { card.numDice, card.diceSides };
-	return { fallbackNum, fallbackSides };
-}
 
 // Earthquake direction resolver removed; handled via EffectOp pipeline.
 
@@ -7222,122 +7104,10 @@ static std::string findCardTemplatePath() {
 	}
 	return "UI/Cards/Templates/Class1Bronze.PNG";
 }
-static ofRectangle computeOpaqueBoundsNormalized(const ofImage & image, unsigned char alphaThreshold = 0, int paddingPx = 2) {
-	if (!image.isAllocated() || image.getWidth() <= 0 || image.getHeight() <= 0) {
-		return ofRectangle(0.0f, 0.0f, 1.0f, 1.0f);
-	}
 
-	const ofPixels & pixels = image.getPixels();
-	int width = (int)image.getWidth();
-	int height = (int)image.getHeight();
-	int minX = width;
-	int minY = height;
-	int maxX = -1;
-	int maxY = -1;
-
-	for (int y = 0; y < height; ++y) {
-		for (int x = 0; x < width; ++x) {
-			if (pixels.getColor(x, y).a <= alphaThreshold) continue;
-			minX = std::min(minX, x);
-			minY = std::min(minY, y);
-			maxX = std::max(maxX, x);
-			maxY = std::max(maxY, y);
-		}
-	}
-
-	if (maxX < minX || maxY < minY) {
-		return ofRectangle(0.0f, 0.0f, 1.0f, 1.0f);
-	}
-
-	minX = std::max(0, minX - paddingPx);
-	minY = std::max(0, minY - paddingPx);
-	maxX = std::min(width - 1, maxX + paddingPx);
-	maxY = std::min(height - 1, maxY + paddingPx);
-
-	return ofRectangle(
-		(float)minX / (float)width,
-		(float)minY / (float)height,
-		(float)(maxX - minX + 1) / (float)width,
-		(float)(maxY - minY + 1) / (float)height);
-}
-
-static ofRectangle getOpaqueCardBounds(float x, float y, float w, float h) {
-	return ofRectangle(
-		x + gCardOpaqueBoundsNormalized.x * w,
-		y + gCardOpaqueBoundsNormalized.y * h,
-		gCardOpaqueBoundsNormalized.width * w,
-		gCardOpaqueBoundsNormalized.height * h);
-}
 
 /* getTightCardBounds removed — unused helper. */
 
-static void rebuildCardAlphaMaskAndOutline(const ofImage & image, unsigned char alphaThreshold = 8, const std::vector<ofRectangle> & extraOpaqueRectsNormalized = {}) {
-	gCardAlphaMask.clear();
-	gCardEdgeOutlineNormalized.clear();
-	gCardAlphaMaskWidth = (int)image.getWidth();
-	gCardAlphaMaskHeight = (int)image.getHeight();
-
-	if (!image.isAllocated() || gCardAlphaMaskWidth <= 0 || gCardAlphaMaskHeight <= 0) return;
-
-	const ofPixels & pixels = image.getPixels();
-	gCardAlphaMask.resize((size_t)gCardAlphaMaskWidth * (size_t)gCardAlphaMaskHeight, 0);
-
-	std::vector<ofVec2f> leftEdge;
-	std::vector<ofVec2f> rightEdge;
-	leftEdge.reserve(gCardAlphaMaskHeight);
-	rightEdge.reserve(gCardAlphaMaskHeight);
-
-	for (int y = 0; y < gCardAlphaMaskHeight; ++y) {
-		int leftX = -1;
-		int rightX = -1;
-		for (int x = 0; x < gCardAlphaMaskWidth; ++x) {
-			unsigned char a = pixels.getColor(x, y).a;
-			if (a <= alphaThreshold && !extraOpaqueRectsNormalized.empty()) {
-				float nx = ((float)x + 0.5f) / (float)gCardAlphaMaskWidth;
-				float ny = ((float)y + 0.5f) / (float)gCardAlphaMaskHeight;
-				for (const auto & r : extraOpaqueRectsNormalized) {
-					if (r.inside(nx, ny)) {
-						a = 255;
-						break;
-					}
-				}
-			}
-			gCardAlphaMask[(size_t)y * (size_t)gCardAlphaMaskWidth + (size_t)x] = a;
-			if (a <= alphaThreshold) continue;
-			if (leftX < 0) leftX = x;
-			rightX = x;
-		}
-
-		if (leftX >= 0 && rightX >= 0) {
-			float ny = ((float)y + 0.5f) / (float)gCardAlphaMaskHeight;
-			leftEdge.emplace_back(((float)leftX - 0.5f) / (float)gCardAlphaMaskWidth, ny);
-			rightEdge.emplace_back(((float)rightX + 0.5f) / (float)gCardAlphaMaskWidth, ny);
-		}
-	}
-
-	if (!leftEdge.empty() && !rightEdge.empty()) {
-		// 120 samples per side creates a smooth 16px contour around all curves, gems, and banners
-		int step = std::max(1, gCardAlphaMaskHeight / 120);
-
-		gCardEdgeOutlineNormalized.reserve((leftEdge.size() / step) + (rightEdge.size() / step) + 4);
-
-		for (size_t i = 0; i < leftEdge.size(); i += step) {
-			gCardEdgeOutlineNormalized.push_back(leftEdge[i]);
-		}
-		// Ensure the exact bottom-left corner is included to close gaps
-		if ((leftEdge.size() - 1) % step != 0) {
-			gCardEdgeOutlineNormalized.push_back(leftEdge.back());
-		}
-
-		for (int i = (int)rightEdge.size() - 1; i >= 0; i -= step) {
-			gCardEdgeOutlineNormalized.push_back(rightEdge[i]);
-		}
-		// Ensure the exact top-right corner is included to close gaps
-		if (rightEdge.size() > 0 && ((rightEdge.size() - 1) % step != 0)) {
-			gCardEdgeOutlineNormalized.push_back(rightEdge.front());
-		}
-	}
-}
 
 // Pixel-precise card hover test removed; simpler bounding checks are used instead.
 static inline bool startsWith(const std::string & s, const std::string & prefix) {
@@ -7505,11 +7275,6 @@ static void drawCardPixelGlow(float drawX, float drawY, float w, float h, ofColo
 	safePopStyle();
 }
 
-static void drawCardEdgeOutline(float x, float y, float w, float h, float thicknessPx = 15.0f) {
-	if (g_isSecondPass) return;
-	ofColor curColor = ofGetStyle().color;
-	drawCardPixelGlow(x, y, w, h, curColor, 15.0f);
-}
 
 static void drawCardGlowAura(float drawX, float drawY, float w, float h, ofColor color, int layers = 4) {
 	if (g_isSecondPass) return;
@@ -7889,45 +7654,6 @@ static void drawArcCenteredTextScaledOutlined(const ofTrueTypeFont & font, const
 
 // Text-drawing helpers consolidated into rendering utilities.
 
-static float bestUniformWrappedTextScale(const ofTrueTypeFont & font,
-	const std::vector<std::string> & texts,
-	const std::vector<ofRectangle> & rects,
-	float minScale,
-	float maxScale,
-	float lineSpacing) {
-	if (maxScale < minScale) std::swap(maxScale, minScale);
-
-	auto fitsTextAtScale = [&](const std::string & text, const ofRectangle & rect, float s) {
-		if (text.empty()) return true;
-		auto lines = wrapTextScaled(font, text, rect.width, s);
-		if (lines.empty()) return true;
-		float lineH = font.getLineHeight() * s * std::max(0.6f, lineSpacing);
-		float totalH = lineH * (float)lines.size();
-		return totalH <= rect.height;
-	};
-
-	auto fitsAllAtScale = [&](float s) {
-		for (size_t i = 0; i < texts.size(); ++i) {
-			if (!fitsTextAtScale(texts[i], rects[i], s)) return false;
-		}
-		return true;
-	};
-
-	if (!fitsAllAtScale(minScale)) return minScale;
-	if (fitsAllAtScale(maxScale)) return maxScale;
-
-	float lo = minScale;
-	float hi = maxScale;
-	for (int i = 0; i < 18; ++i) {
-		float mid = (lo + hi) * 0.5f;
-		if (fitsAllAtScale(mid))
-			lo = mid;
-		else
-			hi = mid;
-	}
-
-	return lo;
-}
 
 static bool parseCardTemplateMarkdown(const std::string & markdownPath, std::unordered_map<std::string, CardTemplateRecord> & out) {
 	out.clear();
@@ -8056,27 +7782,6 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 	g_templateWidth = (float)templateImage.getWidth();
 	g_templateHeight = (float)templateImage.getHeight();
 
-	CardTemplateLayout outlineLayout;
-	ofRectangle damageTypeNorm(
-		outlineLayout.damageTypeRect.x / (float)cardW,
-		outlineLayout.damageTypeRect.y / (float)cardH,
-		outlineLayout.damageTypeRect.width / (float)cardW,
-		outlineLayout.damageTypeRect.height / (float)cardH);
-	damageTypeNorm.x = ofClamp(damageTypeNorm.x, 0.0f, 1.0f);
-	damageTypeNorm.y = ofClamp(damageTypeNorm.y, 0.0f, 1.0f);
-	damageTypeNorm.width = ofClamp(damageTypeNorm.width, 0.0f, 1.0f - damageTypeNorm.x);
-	damageTypeNorm.height = ofClamp(damageTypeNorm.height, 0.0f, 1.0f - damageTypeNorm.y);
-
-	gCardOpaqueBoundsNormalized = computeOpaqueBoundsNormalized(templateImage, 0, 0);
-	if (damageTypeNorm.width > 0.0f && damageTypeNorm.height > 0.0f) {
-		float minX = std::min(gCardOpaqueBoundsNormalized.getLeft(), damageTypeNorm.getLeft());
-		float minY = std::min(gCardOpaqueBoundsNormalized.getTop(), damageTypeNorm.getTop());
-		float maxX = std::max(gCardOpaqueBoundsNormalized.getRight(), damageTypeNorm.getRight());
-		float maxY = std::max(gCardOpaqueBoundsNormalized.getBottom(), damageTypeNorm.getBottom());
-		gCardOpaqueBoundsNormalized.set(minX, minY, std::max(0.0f, maxX - minX), std::max(0.0f, maxY - minY));
-	}
-	rebuildCardAlphaMaskAndOutline(templateImage, 8, { damageTypeNorm });
-
 	int sheetW = 0;
 	int sheetH = 0;
 	for (const auto & c : allCards) {
@@ -8103,417 +7808,7 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 		}
 	}
 
-	const ofTrueTypeFont & renderTitleFont = titleFont;
-	const ofTrueTypeFont & renderEffectFont = effectFont;
-	ofRectangle effectTextRect = layout.effectRect;
-
-	std::vector<std::string> allEffectTexts;
-	std::vector<ofRectangle> allEffectRects;
-	std::vector<std::string> allCardNames;
-	std::vector<std::string> allAPCosts;
-	allEffectTexts.reserve(allCards.size());
-	allEffectRects.reserve(allCards.size());
-	allCardNames.reserve(allCards.size());
-	allAPCosts.reserve(allCards.size());
-	std::string longestTargetingText;
-	std::string longestTargetingCardName;
-
-	for (const auto & card : allCards) {
-		// Calculate the exact 1-70 card ID from cards.json based on atlas position
-		int col = (int)std::round(card.textureRect.x / card.textureRect.width);
-		int row = (int)std::round(card.textureRect.y / card.textureRect.height);
-		int cardId = row * 10 + col + 1;
-
-		std::string translatedName = _L("CARD_NAME_" + std::to_string(cardId), card.name);
-		allCardNames.push_back(translatedName);
-
-		auto it = records.find(normalizeCardKey(card.name));
-		if (it != records.end()) {
-			std::string translatedEffect = _L("CARD_DESC_" + std::to_string(cardId), stripBoldTags(it->second.effectText));
-			allEffectTexts.push_back(translatedEffect);
-			allAPCosts.push_back(it->second.apCost);
-
-			ofRectangle r = layout.effectRect;
-			if (it->second.targeting.empty() && it->second.summonAP.empty() && it->second.summonHP.empty()) {
-				r.height += 90.0f; // Expand downwards only if no Targeting or AP/HP banner is present!
-			}
-			allEffectRects.push_back(r);
-
-			if (it->second.targeting.size() > longestTargetingText.size()) {
-				longestTargetingText = it->second.targeting;
-				longestTargetingCardName = card.name;
-			}
-		} else {
-			allEffectTexts.push_back("");
-			allAPCosts.push_back("");
-			allEffectRects.push_back(layout.effectRect);
-		}
-	}
-
-	// AP/HP chips are compact and should read large.
-	const float costTargetChipMaxScale = 40.0f;
-	const float targetingChipMaxScale = 2.5f;
-	const float summonChipMaxScale = 6.0f;
-
-	auto bestUniformCenteredTextScale = [&](const ofTrueTypeFont & font,
-											const std::vector<std::string> & texts,
-											const ofRectangle & rect,
-											float minScale,
-											float maxScale,
-											int outlinePx = 0) {
-		if (maxScale < minScale) std::swap(maxScale, minScale);
-		float fitW = std::max(1.0f, rect.width - 2.0f * (float)std::max(0, outlinePx) - 2.0f);
-		float fitH = std::max(1.0f, rect.height - 2.0f * (float)std::max(0, outlinePx) - 2.0f);
-
-		auto fitsAt = [&](float s) {
-			float drawScale = std::max(0.5f, std::round(s * 2.0f) / 2.0f);
-			for (const auto & t : texts) {
-				if (t.empty()) continue;
-				ofRectangle b = font.getStringBoundingBox(t, 0, 0);
-				if (b.width <= 0.0f || b.height <= 0.0f) continue;
-				if (b.width * drawScale > fitW || b.height * drawScale > fitH) return false;
-			}
-			return true;
-		};
-
-		if (!fitsAt(minScale)) return minScale;
-		if (fitsAt(maxScale)) return maxScale;
-
-		float lo = minScale;
-		float hi = maxScale;
-		for (int i = 0; i < 18; ++i) {
-			float mid = (lo + hi) * 0.5f;
-			if (fitsAt(mid))
-				lo = mid;
-			else
-				hi = mid;
-		}
-		return lo;
-	};
-
-	auto bestUniformArcTextScale = [&](const ofTrueTypeFont & font,
-									   const std::vector<std::string> & texts,
-									   const ofRectangle & rect,
-									   float minScale,
-									   float maxScale,
-									   float endDropPx,
-									   float clampXMin,
-									   float clampXMax,
-									   float clampBottomY,
-									   int outlinePx = 0) {
-		// Binary search to find max scale that fits in bounds
-		const int r = std::max(0, outlinePx);
-		const float inset = (float)r + 0.5f; // Minimal inset for outline
-
-		auto fitsAt = [&](float s) {
-			float drawScale = std::max(0.5f, std::round(s * 2.0f) / 2.0f);
-			for (const auto & text : texts) {
-				if (text.empty()) continue;
-
-				const float localEndDrop = endDropPx;
-
-				std::vector<float> advances;
-				advances.reserve(text.size());
-				float fallbackAdvance = std::max(2.0f, font.getLineHeight() * 0.24f);
-				float spaceWidth = std::max(2.0f, font.getStringBoundingBox("A", 0, 0).width * 0.4f);
-				float totalWidthUnscaled = 0.0f;
-				for (char ch : text) {
-					std::string glyph(1, ch);
-					float adv = font.getStringBoundingBox(glyph, 0, 0).width;
-
-					if (adv > 0.0f) adv += 1.0f; // Add 1px tracking
-					if (ch == ' ') adv = spaceWidth;
-					if (adv <= 0.0f) adv = fallbackAdvance;
-
-					advances.push_back(adv);
-					totalWidthUnscaled += adv;
-				}
-				if (totalWidthUnscaled <= 0.0f) continue;
-
-				ofRectangle b = font.getStringBoundingBox(text, 0, 0);
-				float totalWidth = totalWidthUnscaled * drawScale;
-				float startX = rect.x + (rect.width - totalWidth) * 0.5f;
-				float endX = startX + totalWidth;
-
-				// Check horizontal bounds
-				if (startX < rect.x + inset || endX > rect.getRight() - inset)
-					return false;
-
-				// Check vertical bounds including the curve drop
-				float centerY = (rect.y + rect.getBottom()) * 0.5f;
-				float baselineY = centerY - (b.y + b.height * 0.5f) * drawScale;
-
-				auto smoothstep01 = [](float t) {
-					t = std::clamp(t, 0.0f, 1.0f);
-					return t * t * (3.0f - 2.0f * t);
-				};
-
-				float maxBottomY = baselineY;
-				float cursorX = startX;
-				for (size_t i = 0; i < text.size(); ++i) {
-					float glyphWidth = advances[i] * drawScale;
-					float charCenterX = cursorX + glyphWidth * 0.5f;
-
-					float normalizedPos = (charCenterX - startX) / std::max(0.1f, totalWidth);
-					float edgeDistance = std::abs(normalizedPos - 0.5f) * 1.2f;
-					float curveFactor = smoothstep01(edgeDistance);
-					float drawY = baselineY + localEndDrop * curveFactor;
-
-					float bottom = drawY + (b.y + b.height) * drawScale + (float)r;
-					maxBottomY = std::max(maxBottomY, bottom);
-					cursorX += glyphWidth;
-				}
-
-				if (maxBottomY > rect.getBottom() - inset) return false;
-			}
-			return true;
-		};
-
-		if (!fitsAt(minScale)) return minScale;
-		if (fitsAt(maxScale)) return maxScale;
-
-		float lo = minScale;
-		float hi = maxScale;
-		for (int i = 0; i < 18; ++i) {
-			float mid = (lo + hi) * 0.5f;
-			if (fitsAt(mid))
-				lo = mid;
-			else
-				hi = mid;
-		}
-		return lo;
-	};
-
-	const float uniformNameScaleBase = bestUniformArcTextScale(
-		renderTitleFont,
-		allCardNames,
-		layout.nameRect,
-		layout.nameMinScale,
-		256.0f,
-		layout.nameCurveDropPx,
-		layout.nameMiddleClampXMin,
-		layout.nameMiddleClampXMax,
-		layout.nameMiddleBottomMaxY,
-		2);
-	const float uniformNameScale = uniformNameScaleBase * 1.10f;
-	g_uniformNameScale = uniformNameScale;
-
-	// FIX: Size the AP Cost perfectly for a double-digit number to guarantee maximum visibility!
-	const float uniformAPCostScale = bestUniformCenteredTextScale(
-		renderTitleFont,
-		{ "10" },
-		layout.costRect,
-		0.75f,
-		costTargetChipMaxScale,
-		4);
-
-	const float uniformEffectScale = bestUniformWrappedTextScale(renderEffectFont,
-		allEffectTexts,
-		allEffectRects,
-		0.25f,
-		2.60f,
-		0.88f);
-
-	g_uniformEffectScale = uniformEffectScale;
-	g_effectLineSpacing = layout.effectLineSpacing;
-	g_cardLayout = layout; // Stored here after layout is initialized
-	g_uniformBottomTextScale = computeUniformBottomTextScale(renderTitleFont, layout);
-
-	// Master Fist uses the global rect at runtime. Since it's an attack, it has the expanded box!
-	g_effectTextRect = layout.effectRect;
-	g_effectTextRect.height += 90.0f;
-
-	// FIX: Assign the global AP cost metric here so it's ready for the fast-load return!
-	g_uniformAPCostScale = uniformAPCostScale;
-	g_costRect = layout.costRect;
-
-	auto bestCenteredTextScaleForSingle = [&](const ofTrueTypeFont & font,
-											  const std::string & text,
-											  const ofRectangle & rect,
-											  float minScale,
-											  float maxScale,
-											  int outlinePx = 0) {
-		if (text.empty()) return maxScale;
-		float fitW = std::max(1.0f, rect.width - 2.0f * (float)std::max(0, outlinePx) - 2.0f);
-		float fitH = std::max(1.0f, rect.height - 2.0f * (float)std::max(0, outlinePx) - 2.0f);
-		auto fitsAt = [&](float s) {
-			float drawScale = std::max(0.5f, std::round(s * 2.0f) / 2.0f);
-			ofRectangle b = font.getStringBoundingBox(text, 0, 0);
-			if (b.width <= 0.0f || b.height <= 0.0f) return true;
-			return (b.width * drawScale <= fitW) && (b.height * drawScale <= fitH);
-		};
-		if (!fitsAt(minScale)) return minScale;
-		if (fitsAt(maxScale)) return maxScale;
-		float lo = minScale;
-		float hi = maxScale;
-		for (int i = 0; i < 18; ++i) {
-			float mid = (lo + hi) * 0.5f;
-			if (fitsAt(mid))
-				lo = mid;
-			else
-				hi = mid;
-		}
-		return lo;
-	};
-
-	auto bestWrappedTextScaleForSingle = [&](const ofTrueTypeFont & font,
-											 const std::string & text,
-											 const ofRectangle & rect,
-											 float minScale,
-											 float maxScale,
-											 float lineSpacing,
-											 int outlinePx = 0) {
-		if (text.empty()) return maxScale;
-		float fitW = std::max(1.0f, rect.width - 2.0f * (float)std::max(0, outlinePx) - 2.0f);
-		float fitH = std::max(1.0f, rect.height - 2.0f * (float)std::max(0, outlinePx) - 2.0f);
-		auto fitsAt = [&](float s) {
-			float drawScale = std::max(0.5f, std::round(s * 2.0f) / 2.0f);
-			auto lines = wrapTextScaled(font, text, fitW, drawScale);
-			if (lines.empty()) return true;
-			for (const auto & line : lines) {
-				ofRectangle b = font.getStringBoundingBox(line, 0, 0);
-				if (b.width * drawScale > fitW - 1.0f) return false;
-			}
-			float lineH = font.getLineHeight() * drawScale * std::max(0.6f, lineSpacing);
-			float totalH = lineH * (float)lines.size();
-			return totalH <= fitH - 1.0f;
-		};
-		if (!fitsAt(minScale)) return minScale;
-		if (fitsAt(maxScale)) return maxScale;
-		float lo = minScale;
-		float hi = maxScale;
-		for (int i = 0; i < 18; ++i) {
-			float mid = (lo + hi) * 0.5f;
-			if (fitsAt(mid))
-				lo = mid;
-			else
-				hi = mid;
-		}
-		return lo;
-	};
-
-	auto chooseSummonChipTextAndScale = [&](const std::string & rawText,
-											const ofRectangle & rect) {
-		if (rawText.empty()) {
-			return std::make_pair(std::string(), summonChipMaxScale);
-		}
-
-		auto fitScaleFor = [&](const std::string & candidateText) {
-			// Allow shrinking well below prior minimum so text always fits the chip.
-			return bestWrappedTextScaleForSingle(renderTitleFont, candidateText, rect, 0.10f, summonChipMaxScale, 0.9f, 3);
-		};
-
-		std::string bestText = rawText;
-		float bestScale = fitScaleFor(bestText);
-
-		std::string trimmed = trimCopy(rawText);
-		if (trimmed.find('\n') == std::string::npos) {
-			std::vector<std::string> words;
-			std::stringstream ss(trimmed);
-			std::string w;
-			while (ss >> w)
-				words.push_back(w);
-
-			// If more than two words, try a manual 2-line split and keep whichever
-			// permits the larger fitting scale.
-			if (words.size() > 2) {
-				auto joinWords = [&](size_t a, size_t b) {
-					std::string out;
-					for (size_t i = a; i < b; ++i) {
-						if (!out.empty()) out += " ";
-						out += words[i];
-					}
-					return out;
-				};
-
-				size_t split = words.size() / 2;
-				std::string candidate = joinWords(0, split) + "\n" + joinWords(split, words.size());
-				float candidateScale = fitScaleFor(candidate);
-				if (candidateScale > bestScale + 0.001f) {
-					bestText = candidate;
-					bestScale = candidateScale;
-				}
-			}
-		}
-
-		return std::make_pair(bestText, bestScale);
-	};
-
-	auto drawWrappedCenteredTextScaledOutlined = [&](const ofTrueTypeFont & font,
-													 const std::string & text,
-													 const ofRectangle & rect,
-													 float scale,
-													 float lineSpacing,
-													 const ofColor & fillColor,
-													 const ofColor & outlineColor,
-													 int outlinePx,
-													 bool alignTop = false) {
-		if (text.empty()) return;
-		const int r = std::max(0, outlinePx);
-		const float inset = (float)r + 1.0f;
-		const float fitW = std::max(1.0f, rect.width - inset * 2.0f);
-		const float fitH = std::max(1.0f, rect.height - inset * 2.0f);
-		float drawScale = std::max(0.25f, scale);
-		auto lines = wrapTextScaled(font, text, fitW, drawScale);
-		if (lines.empty()) return;
-
-		float lineH = font.getLineHeight() * drawScale * std::max(0.6f, lineSpacing);
-		lineH = std::max(1.0f, lineH);
-		float totalH = lineH * (float)lines.size();
-		float blockTop = rect.y + inset;
-		if (!alignTop) {
-			blockTop += std::max(0.0f, (fitH - totalH) * 0.5f);
-		}
-
-		for (size_t li = 0; li < lines.size(); ++li) {
-			const auto & line = lines[li];
-			if (line.empty()) {
-				continue;
-			}
-			ofRectangle b = font.getStringBoundingBox(line, 0, 0);
-			float lineTop = blockTop + (float)li * lineH;
-			float lineBottom = lineTop + lineH;
-			if (lineTop < rect.y + inset - 1.0f || lineBottom > rect.getBottom() - inset + 1.0f) {
-				continue;
-			}
-			// Center this line in the fit region and snap by center to integers
-			float centerX = rect.x + inset + fitW * 0.5f;
-			float textCenterX = (b.x + b.width * 0.5f) * drawScale;
-			float txSnap = std::round(centerX - textCenterX);
-			float ty = lineTop + (lineH - b.height * drawScale) * 0.5f - b.y * drawScale;
-			float tySnap = std::round(ty);
-
-			if (r > 0) {
-				for (int dy = -r; dy <= r; ++dy) {
-					for (int dx = -r; dx <= r; ++dx) {
-						if (dx == 0 && dy == 0) continue;
-						if (dx * dx + dy * dy > r * r) continue;
-						ofSetColor(outlineColor);
-						ofPushMatrix();
-						ofTranslate(txSnap + (float)dx, tySnap + (float)dy);
-						ofScale(drawScale, drawScale);
-						font.drawString(line, 0, 0);
-						ofPopMatrix();
-					}
-				}
-			}
-
-			ofSetColor(fillColor);
-			ofPushMatrix();
-			ofTranslate(txSnap, tySnap);
-			ofScale(drawScale, drawScale);
-			font.drawString(line, 0, 0);
-			ofPopMatrix();
-		}
-	};
-
-	ofLogNotice("Cards") << "Uniform effect text scale: " << uniformEffectScale;
-	ofLogNotice("Cards") << "Uniform card name scale: " << uniformNameScale;
-	ofLogNotice("Cards") << "Uniform AP cost scale: " << uniformAPCostScale;
-	if (!longestTargetingText.empty()) {
-		ofLogNotice("Cards") << "Longest targeting text: '" << longestTargetingText
-							 << "' (" << longestTargetingText.size() << " chars) on card '" << longestTargetingCardName << "'";
-	}
+	g_cardLayout = layout;
 
 	// Preload optional overlay images (artist-provided)
 	std::unordered_map<std::string, ofImage> overlayCache;
@@ -8714,11 +8009,6 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 				savedSourceHash = 0;
 			}
 		}
-	}
-
-	// Always build the pixel-accurate contour outline from the template image for 16px card selection outlines
-	if (templateImage.isAllocated()) {
-		rebuildCardAlphaMaskAndOutline(templateImage, 15);
 	}
 
 	bool cacheUpToDate = ofFile(spritePath).exists() && ofFile(textPath).exists() && (savedSourceHash == currentSourceHash) && (savedSourceHash != 0);
@@ -9026,78 +8316,6 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 	return outSpriteSheet.isAllocated();
 }
 
-static bool exportFullCardRenderSheet(const std::vector<Card> & allCards,
-	ofImage & cardSpriteSheet,
-	const ofTrueTypeFont & titleFont,
-	const ofTrueTypeFont & effectFont,
-	const std::string & outPath) {
-	if (allCards.empty() || !cardSpriteSheet.isAllocated()) return false;
-
-	const int cols = 10;
-	const int rows = (int)std::ceil(allCards.size() / (float)cols);
-	const int cardW = std::max(1, (int)allCards[0].textureRect.width);
-	const int cardH = std::max(1, (int)allCards[0].textureRect.height);
-	const int padX = 24;
-	const int padY = 24;
-	const int marginX = 24;
-	const int marginY = 24;
-
-	const int sheetW = marginX * 2 + cols * cardW + std::max(0, cols - 1) * padX;
-	const int sheetH = marginY * 2 + rows * cardH + std::max(0, rows - 1) * padY;
-
-	ofFbo fbo;
-	ofFboSettings settings;
-	settings.width = sheetW;
-	settings.height = sheetH;
-	settings.internalformat = GL_RGBA;
-	settings.useDepth = false;
-	settings.useStencil = false;
-	settings.textureTarget = GL_TEXTURE_2D;
-	fbo.allocate(settings);
-
-	const bool prevRenderGeometryMask = g_renderGeometryMask;
-	const bool prevRenderText = g_renderText;
-	const bool prevIsBurningCard = g_isBurningCard;
-	const float prevBurnProgress = g_burnProgress;
-
-	g_renderGeometryMask = true;
-	g_renderText = true;
-	g_isBurningCard = false;
-	g_burnProgress = 0.0f;
-
-	fbo.begin();
-	ofClear(0, 0, 0, 0);
-	for (size_t i = 0; i < allCards.size(); ++i) {
-		const int col = (int)(i % cols);
-		const int row = (int)(i / cols);
-		const float drawX = (float)marginX + (float)col * (float)(cardW + padX);
-		const float drawY = (float)marginY + (float)row * (float)(cardH + padY);
-		drawCardFaceDynamic(cardSpriteSheet, effectFont, titleFont, allCards[i], drawX, drawY, (float)cardW, (float)cardH, nullptr);
-	}
-	fbo.end();
-
-	ofPixels pixels;
-	fbo.readToPixels(pixels);
-	if (pixels.size() == 0) {
-		g_renderGeometryMask = prevRenderGeometryMask;
-		g_renderText = prevRenderText;
-		g_isBurningCard = prevIsBurningCard;
-		g_burnProgress = prevBurnProgress;
-		return false;
-	}
-
-	bool saved = ofSaveImage(pixels, outPath);
-
-	g_renderGeometryMask = prevRenderGeometryMask;
-	g_renderText = prevRenderText;
-	g_isBurningCard = prevIsBurningCard;
-	g_burnProgress = prevBurnProgress;
-
-	if (saved) {
-		ofLogNotice("Cards") << "Saved full rendered card sheet to " << outPath;
-	}
-	return saved;
-}
 
 bool containsSlur(const std::string & input) {
 	// Hardcoded list compiled directly into the binary.
@@ -9540,7 +8758,6 @@ void ofApp::completeCardPlayAnimation(const Card & playedCard, int playerIndex) 
 
 int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageType type, int attackerIndex) {
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "APPLY_DAMAGE: target=" + std::to_string(target.playerID) + " baseDmg=" + std::to_string(baseDamage) + " type=" + std::to_string(type) + " attacker=" + std::to_string(attackerIndex));
 	}
 	int dmg = baseDamage;
 	bool doubledHoly = false;
@@ -9749,7 +8966,6 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 	int finalDamageTaken = remaining;
 
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "APPLY_DAMAGE_RESULT: finalDamage=" + std::to_string(finalDamageTaken));
 	}
 
 	// TRACK STATS: Damage Dealt
@@ -9872,7 +9088,6 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 // Queue-only variant: queues MODIFY_STAT ops and writes applied amount into the current effect sequence blackboard
 void ofApp::applyDamageWithMitigationsQueued(Player & target, int baseDamage, DamageType type, int attackerIndex, int outputSlot) {
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "APPLY_DAMAGE_QUEUED: target=" + std::to_string(target.playerID) + " baseDmg=" + std::to_string(baseDamage) + " type=" + std::to_string(type) + " attacker=" + std::to_string(attackerIndex) + " outputSlot=" + std::to_string(outputSlot));
 	}
 	int dmg = baseDamage;
 	bool doubledHoly = false;
@@ -10080,7 +9295,6 @@ void ofApp::applyDamageWithMitigationsQueued(Player & target, int baseDamage, Da
 	}
 
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "APPLY_DAMAGE_QUEUED_RESULT: finalDamage=" + std::to_string(remaining) + " (written to slot)");
 	}
 
 	if (remaining > 0) {
@@ -10444,7 +9658,6 @@ void ofApp::checkKeyPickupAndDraftAfterSummon(int x, int y, int minionOwnerID, i
 
 			if (targetIndex != -1) {
 				if (isMultiplayer) {
-					writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "KEY_PICKUP: Unit " + std::to_string(targetIndex) + " picked up key set " + std::to_string(keySet));
 				}
 				if (!headless && !isFastForwarding) {
 					triggerKeyPickupVfx(players[targetIndex].playerID, classToDraft);
@@ -10671,24 +9884,6 @@ void ofApp::resumeTurnTimerIfPausedForOpponent(int decidingPlayerIndex) {
 	}
 }
 
-ofPixels scalePixelsNearest(ofPixels & src, int scale) {
-	int w = src.getWidth();
-	int h = src.getHeight();
-	int newW = w * scale;
-	int newH = h * scale;
-
-	ofPixels dst;
-	dst.allocate(newW, newH, OF_PIXELS_RGBA);
-
-	for (int y = 0; y < newH; y++) {
-		for (int x = 0; x < newW; x++) {
-			// Sample the nearest original pixel
-			dst.setColor(x, y, src.getColor(x / scale, y / scale));
-		}
-	}
-
-	return dst;
-}
 
 //--------------------------------------------------------------
 
@@ -14673,54 +13868,6 @@ void ofApp::update() {
 	updateAI();
 
 	// --- HYPER-SPEED TRAINING RESET ---
-	if (g_isGameOver && headless && isAIvsAI) {
-		flushSelfPlayEpisode(g_winnerID);
-
-		if (std::getenv("MAGEFIGHT_ARENA") != nullptr) {
-			bool candIsP0 = (std::getenv("MAGEFIGHT_ARENA_SWAP") != nullptr);
-			int candOwnerID = candIsP0 ? 0 : 1;
-			if (g_winnerID == candOwnerID)
-				s_arenaP1Wins++; // Candidate
-			else if (g_winnerID == 0 || g_winnerID == 1)
-				s_arenaP0Wins++; // Baseline
-			else
-				s_arenaDraws++;
-
-			int total = s_arenaP0Wins + s_arenaP1Wins + s_arenaDraws;
-			float candWinPct = (total > 0) ? (100.0f * (s_arenaP1Wins + 0.5f * s_arenaDraws) / (float)total) : 0.0f;
-			ofLogNotice("Arena") << "Game " << total << " | Baseline(P0): " << s_arenaP0Wins
-								 << " | Candidate(P1): " << s_arenaP1Wins
-								 << " | Draws: " << s_arenaDraws
-								 << " | Candidate Score: " << candWinPct << "%";
-
-			const char * maxGamesEnv = std::getenv("MAGEFIGHT_ARENA_GAMES");
-			int maxGames = maxGamesEnv ? std::atoi(maxGamesEnv) : 100;
-			if (total >= maxGames) {
-				std::cout << "[Arena] Gauntlet complete! Final Candidate Winrate: " << candWinPct << "%" << std::endl;
-				std::exit(s_arenaP1Wins >= s_arenaP0Wins + 1 ? 0 : 1);
-			}
-		}
-		float finalReward = -1.0f; // Loss
-
-		if (g_winnerID != 2) {
-			int activeID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
-			if (activeID == g_winnerID) {
-				finalReward = 1.0f; // Win
-			}
-		} else {
-			finalReward = 0.0f; // Draw
-		}
-
-		// Send final state to Python so it learns from the win/loss
-		std::vector<float> finalState = extractGameStateForAI();
-		getAIActionFromModel(finalState, finalReward, true); // True = Done!
-
-		ofLogNotice("Training") << "Game Over! Winner: " << g_winnerID << ". Restarting...";
-
-		cleanupGame();
-		setupGame(); // Instantly starts the next episode with Initiative & Draft!
-		return;
-	}
 
 	// Automatic per-match text log dumping disabled to keep bin/ clean
 
@@ -15019,7 +14166,6 @@ void ofApp::update() {
 		bool windowActive = true;
 		int iconified = GLFW_FALSE;
 		if (window) {
-			int focused = glfwGetWindowAttrib(window, GLFW_FOCUSED);
 			iconified = glfwGetWindowAttrib(window, GLFW_ICONIFIED);
 
 			// Suspend only when physically minimized to the taskbar
@@ -15042,9 +14188,6 @@ void ofApp::update() {
 					savedMainMenuWasPlaying = mainMenuMusic.isPlaying();
 					savedMainMenuVolume = mainMenuMusic.getVolume();
 					savedMainMenuPositionMS = mainMenuMusic.getPositionMS();
-				}
-				if (g_gameMusic.isLoaded()) {
-					savedGameMusicVolume = g_gameMusic.getVolume();
 				}
 				savedFootstepVolumes.clear();
 				for (size_t i = 0; i < footstepSounds.size(); ++i) {
@@ -15489,7 +14632,7 @@ void ofApp::update() {
 
 		bool isMenuContext = (currentState == STATE_MAIN_MENU || currentState == STATE_SINGLEPLAYER_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION || isMenuSettings || (currentState == STATE_SAVE_BROWSER && saveBrowserReturnState != STATE_PAUSED));
 
-		if (isMenuContext && !s_showingSplashScreen) {
+		if (isMenuContext) {
 			// In Menu: Stop game music and loop main menu music
 			if (g_gameMusic.isPlaying()) g_gameMusic.stop();
 
@@ -15750,9 +14893,6 @@ void ofApp::update() {
 				currentPileViewPlayerIndex = hoveredPilePlayerIndex;
 			}
 		}
-
-		updateDraftUiAnimations();
-
 		prepareGameVisualState(); // Visual updates; deterministic logic runs in simulationTick()
 		break;
 
@@ -15764,7 +14904,6 @@ void ofApp::update() {
 			prepareGameVisualState();
 		}
 		if (pausedFromState == STATE_DRAFTING) {
-			updateDraftUiAnimations();
 		}
 		break;
 	}
@@ -15906,7 +15045,6 @@ void ofApp::drawTileGlow(int gridX, int gridY, ofColor color, float thickness) {
 }
 //--------------------------------------------------------------
 void ofApp::draw() {
-	if (!isMultiplayer && gameSuspendedDueToInactivity) { }
 	if (headless) return;
 
 	ofSetupScreen();
@@ -16261,7 +15399,6 @@ void ofApp::draw() {
 
 			// Apply global UI scale factor to all HUD overlay metrics
 			float scale = (ofGetHeight() / 1080.0f) * g_settingsUIScale;
-			float uiScale = getUIScaleFromHeight(ofGetHeight());
 
 			// Draw card interaction and choice menus beneath the pause/settings menus
 			drawActiveCardInteractionUI();
@@ -16949,12 +16086,6 @@ void ofApp::draw() {
 				}
 			}
 
-			if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_DEATH) drawInstructionText("Death: Choose target");
-			if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_CHAIN_LIGHTNING) drawInstructionText("Chain Lightning: Choose first target");
-			if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_SUMMON_HELLHOUND) drawInstructionText("Summon Hellhound: Choose spawn tile");
-			if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_MAGIC_BOLT) drawInstructionText("Magic Bolt: Choose target");
-			if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_PUNCH) drawInstructionText("Punch: Choose target");
-			if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_FORM_OF_TORTOISE) drawInstructionText("Tortoise Shell Spike: Choose target");
 
 			// --- DICE ROLL RESULT TEXT ---
 			if (!diceRollResultText.empty() && (ofGetElapsedTimef() - diceRollResultStartTime) < 5.0f) {
@@ -17045,7 +16176,6 @@ void ofApp::draw() {
 				if (btnY < minTopMargin) btnY = minTopMargin;
 
 				riConfirmBtn.set(btnX, btnY, btnW, btnH);
-				if (riConfirmBtn.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "btn_ri_accept";
 				riCancelBtn.set(0, 0, 0, 0);
 
 				int validSelectedCount = 0;
@@ -17512,8 +16642,6 @@ void ofApp::draw() {
 				gameOverReturnBtn.set(panel.x + (btnW + btnGap) * 3.0f, btnY, btnW, btnH);
 
 				bool hovRematch = gameOverRematchBtn.inside(ofGetMouseX(), ofGetMouseY());
-				if (hovRematch) g_hoveredButtonId = "go_rematch";
-
 				if (s_localRematchOffered) {
 					ofSetColor(35, 140, 45);
 					ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
@@ -17544,7 +16672,6 @@ void ofApp::draw() {
 				}
 
 				bool hovLobby = gameOverReturnLobbyBtn.inside(ofGetMouseX(), ofGetMouseY());
-				if (hovLobby) g_hoveredButtonId = "go_lobby";
 				ofSetColor(hovLobby ? ofColor(70, 70, 90) : ofColor(40, 40, 50));
 				ofDrawRectRounded(gameOverReturnLobbyBtn, 10.0f * uiScaleL);
 				ofNoFill();
@@ -17555,7 +16682,6 @@ void ofApp::draw() {
 				drawPixelTextCentered(uiFont, "Return to Lobby", gameOverReturnLobbyBtn.getCenter().x, gameOverReturnLobbyBtn.getCenter().y, 0.95f * uiScaleL, ofColor::white);
 
 				bool hovReplay = gameOverReplayBtn.inside(ofGetMouseX(), ofGetMouseY()) && !replaySavedThisMatch;
-				if (hovReplay) g_hoveredButtonId = "go_replay";
 				if (replaySavedThisMatch) {
 					ofSetColor(40, 90, 40);
 					ofDrawRectRounded(gameOverReplayBtn, 10.0f * uiScaleL);
@@ -17577,7 +16703,6 @@ void ofApp::draw() {
 				}
 
 				bool hovQuit = gameOverReturnBtn.inside(ofGetMouseX(), ofGetMouseY());
-				if (hovQuit) g_hoveredButtonId = "go_menu";
 				ofSetColor(hovQuit ? ofColor(70, 70, 90) : ofColor(40, 40, 50));
 				ofDrawRectRounded(gameOverReturnBtn, 10.0f * uiScaleL);
 				ofNoFill();
@@ -17853,10 +16978,6 @@ void ofApp::draw() {
 		drawUnshadedVignetteAndOverlays();
 	}
 
-	// Hover sound disabled
-	if (!g_isSecondPass) {
-		g_hoveredButtonId = "";
-	}
 }
 
 //--------------------------------------------------------------
@@ -18131,73 +17252,6 @@ void ofApp::updateMenuRects() {
 	}
 } // <-- This closing brace was missing!
 
-void ofApp::drawMenuPlaqueButton(const ofRectangle & rect, const std::string & text, bool isHovered, bool isOnline) {
-	bool disabled = (isOnline && !steamManager.isConnected());
-
-	// Drop Shadow
-	ofSetColor(0, 0, 0, 160);
-	ofDrawRectRounded(rect.x + 4, rect.y + 6, rect.width, rect.height, 8);
-
-	// Button Base (Stone / Dark Slate feel)
-	ofColor baseColor = disabled ? ofColor(30, 30, 35, 255) : (isHovered ? ofColor(55, 60, 75, 255) : ofColor(35, 38, 48, 255));
-	ofSetColor(baseColor);
-	ofDrawRectRounded(rect, 8);
-
-	// Outer Thick Border (Gold / Bronze)
-	ofNoFill();
-	ofSetLineWidth(4.0f);
-	ofColor outerBorder = disabled ? ofColor(70, 70, 70) : (isHovered ? ofColor(255, 220, 50) : ofColor(180, 140, 60));
-	ofSetColor(outerBorder);
-	ofDrawRectRounded(rect, 8);
-
-	// Inner Thin Trim
-	ofSetLineWidth(2.0f);
-	ofColor innerBorder = disabled ? ofColor(50, 50, 50) : (isHovered ? ofColor(255, 255, 150) : ofColor(120, 90, 40));
-	ofSetColor(innerBorder);
-	ofDrawRectRounded(rect.x + 4, rect.y + 4, rect.width - 8, rect.height - 8, 4);
-	ofFill();
-
-	// Text (Parchment White)
-	ofColor textColor = disabled ? ofColor(100) : (isHovered ? ofColor::white : ofColor(240, 230, 210));
-	std::string displayText = disabled ? "Steam Offline" : text;
-
-	// Button press indent effect on hover
-	float textY = rect.getCenter().y + (isHovered ? -2.0f : 0.0f);
-
-	// Auto-scale text to fit (Increased base scale for much larger button text)
-	float scale = 1.8f;
-	ofRectangle bounds = uiFont.getStringBoundingBox(displayText, 0, 0);
-
-	// Add a bit more padding so the larger text doesn't touch the gold borders
-	if (bounds.width * scale > rect.width - 40.0f) {
-		scale = (rect.width - 40.0f) / bounds.width;
-	}
-
-	// Use a thicker outline (3 instead of 2) to match the larger text
-	drawPixelTextCentered(uiFont, displayText, rect.getCenter().x, textY, scale, textColor, 3, ofColor::black);
-}
-
-void ofApp::drawMenuPlaquePanel(const ofRectangle & rect) {
-	// Drop Shadow
-	ofSetColor(0, 0, 0, 160);
-	ofDrawRectRounded(rect.x + 8, rect.y + 12, rect.width, rect.height, 12);
-
-	// Base
-	ofSetColor(30, 32, 40, 245);
-	ofDrawRectRounded(rect, 12);
-
-	// Outer Border
-	ofNoFill();
-	ofSetLineWidth(4.0f);
-	ofSetColor(120, 100, 60);
-	ofDrawRectRounded(rect, 12);
-
-	// Inner Trim
-	ofSetLineWidth(2.0f);
-	ofSetColor(80, 70, 50);
-	ofDrawRectRounded(rect.x + 4, rect.y + 4, rect.width - 8, rect.height - 8, 8);
-	ofFill();
-}
 
 // ==============================================================================
 // --- STANDARDIZED BOOK TYPOGRAPHY ---
@@ -18215,13 +17269,6 @@ static void drawBookSectionUnderline(const ofTrueTypeFont & font, const std::str
 	yPos = lineY + (font.getLineHeight() * nextTextScale * 0.85f) + 8.0f;
 }
 
-static void drawBookHeaderCentered(const ofTrueTypeFont & font, const std::string & text, float centerX, float centerY, const ofColor & color) {
-	drawPixelTextCentered(font, text, centerX, centerY, kBookHeaderScale, color);
-}
-
-static void drawBookHeaderBaseline(const ofTrueTypeFont & font, const std::string & text, float x, float y, const ofColor & color) {
-	drawPixelTextBaseline(font, text, x, y, kBookHeaderScale, color);
-}
 
 void ofApp::draw2DMenuBackground() {
 	if (g_isSecondPass) return;
@@ -18318,8 +17365,6 @@ void ofApp::draw2DMenuBackground() {
 
 		s_bookmarksImg.getTexture().setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
 		s_bookmarksImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
-
-		float dstW = std::round(srcColW * scaleMultiplier);
 		float rowH = std::round(srcRowH * scaleMultiplier);
 
 		float dstX = std::round(bookX + ((float)s_bookmarkNativeX * scaleMultiplier));
@@ -18490,7 +17535,6 @@ static void drawMapEditorBookPage(const ofTrueTypeFont & font) {
 	float newBtnH = 36.0f;
 	s_arenaBookNewBtn.set(leftX, lY, leftW, newBtnH);
 	bool hovNew = s_arenaBookNewBtn.inside(mx, my);
-	if (hovNew) g_hoveredButtonId = "arena_new";
 	ofSetColor(hovNew ? ofColor(30, 125, 45, 60) : ofColor(30, 125, 45, 30));
 	ofDrawRectRounded(s_arenaBookNewBtn, 4.0f);
 	ofNoFill();
@@ -18692,8 +17736,6 @@ void ofApp::drawMainMenu() {
 	float btnTextScale = std::clamp(btnH / 44.0f, 1.0f, 1.30f);
 	auto drawBookButton = [&](ofRectangle & r, const std::string & label, const char * btnId) {
 		bool hov = r.inside(mx, my);
-		if (hov) g_hoveredButtonId = btnId;
-
 		ofSetColor(hov ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 18));
 		ofDrawRectRounded(r, 6.0f);
 		ofNoFill();
@@ -19202,8 +18244,6 @@ void ofApp::drawSingleplayerMenu() {
 
 	auto drawSoloModeBtn = [&](ofRectangle & r, const std::string & label, bool isSelected, const char * btnId) {
 		bool hov = r.inside(mx, my);
-		if (hov) g_hoveredButtonId = btnId;
-
 		if (isSelected) {
 			ofSetColor(40, 30, 25, 48);
 		} else {
@@ -19248,8 +18288,6 @@ void ofApp::drawSingleplayerMenu() {
 			bool doneNorm = s_campaignCompletedNormal.count(lvNum) > 0;
 			bool doneChal = s_campaignCompletedChallenge.count(lvNum) > 0;
 			bool hov = unlocked && s_campaignLevelBtns[i].inside(mx, my);
-			if (hov) g_hoveredButtonId = "camp_lv_" + std::to_string(lvNum);
-
 			if (!unlocked) {
 				ofSetColor(90, 85, 80, 22);
 			} else if (doneChal) {
@@ -19415,8 +18453,6 @@ void ofApp::drawSingleplayerMenu() {
 		float chalBoxH = 34.0f;
 		s_campaignChallengeBtn.set(rightX + 4.0f, rY, rightW - 8.0f, chalBoxH);
 		bool hovChal = s_campaignChallengeBtn.inside(mx, my);
-		if (hovChal) g_hoveredButtonId = "camp_challenge";
-
 		ofSetColor(s_campaignChallengeActive ? ofColor(165, 55, 25, 55) : (hovChal ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15)));
 		ofDrawRectRounded(s_campaignChallengeBtn, 5.0f);
 		ofNoFill();
@@ -19445,7 +18481,6 @@ void ofApp::drawSingleplayerMenu() {
 		float actionBtnY = pa.rightPage.getBottom() - actionBtnH - 4.0f;
 		s_soloStartBtn.set(rightX, actionBtnY, rightW, actionBtnH);
 		bool hovStart = s_soloStartBtn.inside(mx, my);
-		if (hovStart) g_hoveredButtonId = "camp_start";
 		ofSetColor(hovStart ? ofColor(30, 120, 40, 60) : ofColor(30, 120, 40, 35));
 		ofDrawRectRounded(s_soloStartBtn, 4.0f);
 		ofNoFill();
@@ -19472,8 +18507,6 @@ void ofApp::drawSingleplayerMenu() {
 
 		bool canRemove = (s_soloLobbyPlayers.size() > 2 && i > 0);
 		bool hovRow = canRemove && rRow.inside(mx, my);
-		if (hovRow) g_hoveredButtonId = "solo_remove_" + std::to_string(i);
-
 		ofSetColor(hovRow ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12));
 		ofDrawRectRounded(rRow, 3.0f);
 
@@ -19497,9 +18530,6 @@ void ofApp::drawSingleplayerMenu() {
 
 			bool hovP = s_soloAddPlayerBtn.inside(mx, my);
 			bool hovAI = s_soloAddAIBtn.inside(mx, my);
-			if (hovP) g_hoveredButtonId = "solo_add_player";
-			if (hovAI) g_hoveredButtonId = "solo_add_ai";
-
 			ofSetColor(hovP ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
 			ofDrawRectRounded(s_soloAddPlayerBtn, 3.0f);
 			ofNoFill();
@@ -19521,8 +18551,6 @@ void ofApp::drawSingleplayerMenu() {
 			s_soloAddPlayerBtn.set(0, 0, 0, 0);
 			s_soloAddAIBtn.set(rightX, rY, rightW, 28.0f);
 			bool hovAI = s_soloAddAIBtn.inside(mx, my);
-			if (hovAI) g_hoveredButtonId = "solo_add_ai";
-
 			ofSetColor(hovAI ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
 			ofDrawRectRounded(s_soloAddAIBtn, 3.0f);
 			ofNoFill();
@@ -19560,9 +18588,6 @@ void ofApp::drawSingleplayerMenu() {
 	s_soloMapRightBtn.set(rightX + rightW - 40.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
 	bool hovMapL = s_soloMapLeftBtn.inside(mx, my);
 	bool hovMapR = s_soloMapRightBtn.inside(mx, my);
-	if (hovMapL) g_hoveredButtonId = "solo_map_l";
-	if (hovMapR) g_hoveredButtonId = "solo_map_r";
-
 	drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_soloMapBtn.getCenter().y, kBookBodyScale, hovMapL ? ofColor(120, 40, 20) : ink);
 	drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_soloMapBtn.getCenter().y, kBookBodyScale, hovMapR ? ofColor(120, 40, 20) : ink);
 	std::string mapLabel = "Map: " + s_availableMaps[std::clamp(s_soloMapIndex, 0, (int)s_availableMaps.size() - 1)];
@@ -19575,7 +18600,6 @@ void ofApp::drawSingleplayerMenu() {
 	s_soloModCustomHpBtn.set(rightX + halfModW + 8.0f, rY, halfModW, modBtnH);
 
 	bool hovFoW = s_soloModFoWBtn.inside(mx, my);
-	if (hovFoW) g_hoveredButtonId = "solo_mod_fow";
 	ofSetColor(s_soloModFoW ? ofColor(30, 110, 40, 50) : (hovFoW ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
 	ofDrawRectRounded(s_soloModFoWBtn, 3.0f);
 	ofNoFill();
@@ -19586,7 +18610,6 @@ void ofApp::drawSingleplayerMenu() {
 	drawPixelTextCentered(uiFont, s_soloModFoW ? "Fog: ON" : "Fog: OFF", s_soloModFoWBtn.getCenter().x, s_soloModFoWBtn.getCenter().y, kBookBodyScale, ink);
 
 	bool hovHp = s_soloModCustomHpBtn.inside(mx, my);
-	if (hovHp) g_hoveredButtonId = "solo_mod_hp";
 	ofSetColor(s_soloModCustomHp ? ofColor(30, 110, 40, 50) : (hovHp ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
 	ofDrawRectRounded(s_soloModCustomHpBtn, 3.0f);
 	ofNoFill();
@@ -19623,8 +18646,6 @@ void ofApp::drawSingleplayerMenu() {
 	s_soloModRulesRightBtn.set(rightX + rightW - 40.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
 	bool hovRulesL = s_soloModRulesLeftBtn.inside(mx, my);
 	bool hovRulesR = s_soloModRulesRightBtn.inside(mx, my);
-	if (hovRulesL || hovRulesR || s_soloModExpBalBtn.inside(mx, my)) g_hoveredButtonId = "solo_mod_exp_bal";
-
 	drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, hovRulesL ? ofColor(120, 40, 20) : ink);
 	drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, hovRulesR ? ofColor(120, 40, 20) : ink);
 	drawPixelTextCentered(uiFont, s_soloModExpBal ? "Rules: Rebalanced" : "Rules: Classic", s_soloModExpBalBtn.getCenter().x, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, ink);
@@ -19634,7 +18655,6 @@ void ofApp::drawSingleplayerMenu() {
 	float actionBtnY = pa.rightPage.getBottom() - actionBtnH - 4.0f;
 	s_soloStartBtn.set(rightX, actionBtnY, rightW, actionBtnH);
 	bool hovStart = s_soloStartBtn.inside(mx, my);
-	if (hovStart) g_hoveredButtonId = "solo_start";
 	ofSetColor(hovStart ? ofColor(30, 120, 40, 60) : ofColor(30, 120, 40, 35));
 	ofDrawRectRounded(s_soloStartBtn, 4.0f);
 	ofNoFill();
@@ -20133,182 +19153,6 @@ void ofApp::drawSaveBrowser() {
 	safePopStyle();
 }
 
-void ofApp::drawLobby() {
-	draw2DMenuBackground();
-
-	float oX = baseMenuStartX - currentMenuPanX - (30 * menuTileSize);
-	float centerX = oX + (BOARD_WIDTH * menuTileSize) / 2.0f;
-	float titleY = std::max(ofGetHeight() * 0.08f, menuStartY - menuTileSize * 0.4f);
-
-	drawPixelTextCentered(titleFont, _L("UI_LOBBY_TITLE", "GAME LOBBY"), centerX, titleY, 1.4f, ofColor::gold, 4, ofColor::black);
-
-	// --- Column 1: Players Panel ---
-	drawMenuPlaquePanel(lobbyPlayersPanelRect);
-	drawPixelTextCentered(titleFont, _L("UI_LOBBY_PLAYERS", "Players"), lobbyPlayersPanelRect.getCenter().x, lobbyPlayersPanelRect.y + (menuTileSize * 0.5f), 1.1f, ofColor::white);
-
-	float uiScale = std::clamp(settingsUIScale * std::min((float)ofGetWidth() / 1920.0f, (float)ofGetHeight() / 1080.0f), 0.65f, 1.75f);
-	float py = lobbyPlayersPanelRect.y + (menuTileSize * 0.9f);
-	float itemH = menuTileSize * 0.95f;
-	bool isLobbyHost = (myLocalPlayerID == 0 || isHost() || g_isHostingLobby);
-
-	for (const auto & lp : g_lobbyPlayers) {
-		ofRectangle rowRect(lobbyPlayersPanelRect.x + 10, py, lobbyPlayersPanelRect.width - 20, itemH);
-		bool isHoveringRow = rowRect.inside(ofGetMouseX(), ofGetMouseY());
-
-		ofSetColor(40, 40, 50, 240);
-		ofDrawRectRounded(rowRect, 8);
-		ofNoFill();
-		ofSetLineWidth(2.0f);
-		if (lp.isBot && isLobbyHost && isHoveringRow) {
-			ofSetColor(150, 60, 60); // Red highlight indicating it can be removed
-			g_hoveredButtonId = "lobby_remove_bot";
-		} else {
-			ofSetColor(80, 80, 100);
-		}
-		ofDrawRectRounded(rowRect, 8);
-		ofFill();
-
-		ofRectangle readyStatusRect(lobbyPlayersPanelRect.getRight() - 130, py, 120, itemH);
-		bool isMyRow = ((int)lp.playerID == myLocalPlayerID);
-		bool isHoveredStatus = isMyRow && readyStatusRect.inside(ofGetMouseX(), ofGetMouseY());
-		if (isHoveredStatus) {
-			ofPushStyle();
-			ofSetColor(255, 255, 255, 40);
-			ofDrawRectRounded(readyStatusRect, 6);
-			safePopStyle();
-			g_hoveredButtonId = "lobby_ready_status";
-		}
-
-		ofColor statusCol = lp.isReady ? ofColor::green : ofColor(255, 200, 50);
-		if (isHoveredStatus) statusCol = ofColor::white;
-		if (lp.isBot && isLobbyHost && isHoveringRow) statusCol = ofColor(255, 80, 80); // Red "Remove"
-
-		drawPixelTextBaseline(uiFont, lp.name, lobbyPlayersPanelRect.x + 22, py + (itemH * 0.58f), 1.1f, ofColor::white);
-		std::string statusStr = lp.isReady ? "READY" : "WAITING";
-		if (lp.isBot && isLobbyHost && isHoveringRow) statusStr = "REMOVE";
-		drawPixelTextBaseline(uiFont, statusStr, lobbyPlayersPanelRect.getRight() - 110, py + (itemH * 0.58f), 0.95f, statusCol);
-
-		py += itemH + (menuTileSize * 0.1f);
-	}
-
-	if (isLobbyHost && g_lobbyPlayers.size() < 4) {
-		bool hoverAdd = lobbyAddAIBtn.inside(ofGetMouseX(), ofGetMouseY());
-		if (hoverAdd) g_hoveredButtonId = "add_ai";
-		ofSetColor(hoverAdd ? ofColor(60, 80, 60) : ofColor(40, 50, 40));
-		ofDrawRectRounded(lobbyAddAIBtn, 6);
-		ofSetColor(hoverAdd ? ofColor::white : ofColor(200));
-		drawPixelTextCentered(uiFont, "+ Add AI Bot", lobbyAddAIBtn.getCenter().x, lobbyAddAIBtn.getCenter().y, 0.9f * uiScale, ofColor::white);
-	}
-
-	// --- Column 2: Modifiers Panel ---
-	drawMenuPlaquePanel(lobbyModifiersPanelRect);
-	drawPixelTextCentered(titleFont, _L("UI_LOBBY_MODIFIERS", "Modifiers"), lobbyModifiersPanelRect.getCenter().x, lobbyModifiersPanelRect.y + (menuTileSize * 0.5f), 1.1f, ofColor::white);
-
-	bool isModHost = (myLocalPlayerID == 0 || isHost() || g_isHostingLobby);
-
-	// 1. Fog of War Toggle
-	bool isFowHovered = lobbyModFoWBtn.inside(ofGetMouseX(), ofGetMouseY());
-	if (isFowHovered && isModHost) g_hoveredButtonId = "mod_fow";
-
-	ofColor fowBaseColor = g_modifierFogOfWar ? ofColor(50, 180, 50) : ofColor(40, 40, 50);
-	if (isFowHovered && isModHost) fowBaseColor.setBrightness(std::min(255, (int)fowBaseColor.getBrightness() + 30));
-
-	ofSetColor(fowBaseColor);
-	ofDrawRectRounded(lobbyModFoWBtn, 8);
-	ofNoFill();
-	ofSetLineWidth(2.0f);
-	ofSetColor(g_modifierFogOfWar ? ofColor(100, 255, 100) : ofColor(100, 100, 100));
-	ofDrawRectRounded(lobbyModFoWBtn, 8);
-	ofFill();
-
-	std::string fowText = _L("MOD_FOW", "Fog of War");
-	drawPixelTextCentered(uiFont, fowText, lobbyModFoWBtn.getCenter().x, lobbyModFoWBtn.getCenter().y, 1.0f * uiScale, ofColor::white);
-
-	// 2. Custom Max HP Toggle
-	bool isHpHovered = lobbyModCustomHpBtn.inside(ofGetMouseX(), ofGetMouseY());
-	if (isHpHovered && isModHost) g_hoveredButtonId = "mod_custom_hp";
-
-	ofColor hpBaseColor = g_modifierCustomMaxHP ? ofColor(50, 180, 50) : ofColor(40, 40, 50);
-	if (isHpHovered && isModHost) hpBaseColor.setBrightness(std::min(255, (int)hpBaseColor.getBrightness() + 30));
-
-	ofSetColor(hpBaseColor);
-	ofDrawRectRounded(lobbyModCustomHpBtn, 8);
-	ofNoFill();
-	ofSetLineWidth(2.0f);
-	ofSetColor(g_modifierCustomMaxHP ? ofColor(100, 255, 100) : ofColor(100, 100, 100));
-	ofDrawRectRounded(lobbyModCustomHpBtn, 8);
-	ofFill();
-
-	std::string hpToggleText = g_modifierCustomMaxHP ? "Max Health: ON" : "Max Health: OFF";
-	drawPixelTextCentered(uiFont, hpToggleText, lobbyModCustomHpBtn.getCenter().x, lobbyModCustomHpBtn.getCenter().y, 0.95f * uiScale, ofColor::white);
-
-	// 3. Connected HP Value Adjustment Row (shows when ON)
-	if (g_modifierCustomMaxHP) {
-		float ctrlX = lobbyModCustomHpLeftBtn.x;
-		float ctrlY = lobbyModCustomHpLeftBtn.y;
-		float ctrlW = lobbyModCustomHpBtn.width;
-		float ctrlH = lobbyModCustomHpLeftBtn.height;
-		ofRectangle ctrlRowRect(ctrlX, ctrlY, ctrlW, ctrlH);
-
-		// Connected background panel
-		ofSetColor(26, 28, 36, 240);
-		ofDrawRectRounded(ctrlRowRect, 6);
-		ofNoFill();
-		ofSetLineWidth(1.5f);
-		ofSetColor(80, 85, 100);
-		ofDrawRectRounded(ctrlRowRect, 6);
-		ofFill();
-
-		// Left Arrow (<)
-		bool leftHover = isModHost && lobbyModCustomHpLeftBtn.inside(ofGetMouseX(), ofGetMouseY());
-		if (leftHover) g_hoveredButtonId = "mod_hp_left";
-		ofSetColor(leftHover ? ofColor(60, 65, 80) : ofColor(40, 45, 55));
-		ofDrawRectRounded(lobbyModCustomHpLeftBtn, 4);
-		drawPixelTextCentered(uiFont, "<", lobbyModCustomHpLeftBtn.getCenter().x, lobbyModCustomHpLeftBtn.getCenter().y, 0.9f * uiScale, ofColor::white);
-
-		// Right Arrow (>)
-		bool rightHover = isModHost && lobbyModCustomHpRightBtn.inside(ofGetMouseX(), ofGetMouseY());
-		if (rightHover) g_hoveredButtonId = "mod_hp_right";
-		ofSetColor(rightHover ? ofColor(60, 65, 80) : ofColor(40, 45, 55));
-		ofDrawRectRounded(lobbyModCustomHpRightBtn, 4);
-		drawPixelTextCentered(uiFont, ">", lobbyModCustomHpRightBtn.getCenter().x, lobbyModCustomHpRightBtn.getCenter().y, 0.9f * uiScale, ofColor::white);
-
-		// Center Value in crisp white text
-		std::string hpValueText = ofToString(g_customStartingMaxHP) + " HP";
-		drawPixelTextCentered(uiFont, hpValueText, ctrlRowRect.getCenter().x, ctrlRowRect.getCenter().y, 1.0f * uiScale, ofColor::white, 2, ofColor::black);
-	}
-
-	// --- Column 3: Chat Panel Background ---
-	drawMenuPlaquePanel(lobbyChatPanelRect);
-
-	// --- Bottom Row: Action Buttons ---
-	drawMenuPlaqueButton(lobbyLeaveBtn, _L("UI_LOBBY_LEAVE", "Leave Lobby"), lobbyLeaveBtn.inside(ofGetMouseX(), ofGetMouseY()));
-
-	if (isLobbyHost) {
-		// Host has Force Start (Middle) and Start Game (Right)
-		bool allReady = (g_lobbyPlayers.size() > 1);
-		for (const auto & lp : g_lobbyPlayers) {
-			if (!lp.isReady && (int)lp.playerID != myLocalPlayerID) allReady = false;
-		}
-
-		bool notEnoughPlayers = (g_lobbyPlayers.size() <= 1);
-
-		drawMenuPlaqueButton(lobbyForceStartBtn, _L("UI_LOBBY_FORCE_START", "Force Start"), lobbyForceStartBtn.inside(ofGetMouseX(), ofGetMouseY()), notEnoughPlayers);
-		drawMenuPlaqueButton(lobbyStartBtn, _L("UI_LOBBY_START", "Start Game"), lobbyStartBtn.inside(ofGetMouseX(), ofGetMouseY()), !allReady || notEnoughPlayers);
-	} else {
-		// Client has Ready / Unready (Middle)
-		bool iAmReady = false;
-		for (const auto & lp : g_lobbyPlayers) {
-			if ((int)lp.playerID == myLocalPlayerID) iAmReady = lp.isReady;
-		}
-		drawMenuPlaqueButton(lobbyReadyBtn, iAmReady ? _L("UI_LOBBY_UNREADY", "Unready") : _L("UI_LOBBY_READY", "Ready"), lobbyReadyBtn.inside(ofGetMouseX(), ofGetMouseY()));
-
-		// Client sees status plaque on Column 3
-		ofSetColor(25, 25, 32, 200);
-		ofDrawRectRounded(lobbyStartBtn, 8);
-		drawPixelTextCentered(uiFont, "Waiting for Host...", lobbyStartBtn.getCenter().x, lobbyStartBtn.getCenter().y, 1.0f, ofColor(160));
-	}
-}
 
 // Static rects for in-book lobby controls on the right page
 static ofRectangle s_bookLobbyModFoW;
@@ -20386,8 +19230,6 @@ void ofApp::drawMultiplayerMenu() {
 	bool steamOnline = steamManager.isConnected();
 	bool canHost = steamOnline && !g_inLobby && !g_isConnectingToLobby;
 	bool hovHost = canHost && mpHostButton.inside(mx, my);
-	if (hovHost) g_hoveredButtonId = "mp_host";
-
 	if (!steamOnline || g_inLobby) {
 		ofSetColor(90, 85, 80, 22);
 		ofDrawRectRounded(mpHostButton, 6.0f);
@@ -20416,8 +19258,6 @@ void ofApp::drawMultiplayerMenu() {
 	mpRefreshButton.set(leftX + leftW - refW, lY - 22.0f, refW, refH);
 	bool canRef = steamOnline && !g_inLobby;
 	bool hovRef = canRef && mpRefreshButton.inside(mx, my);
-	if (hovRef) g_hoveredButtonId = "mp_refresh";
-
 	ofSetColor(hovRef ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 15));
 	ofDrawRectRounded(mpRefreshButton, 4.0f);
 	ofNoFill();
@@ -20449,8 +19289,6 @@ void ofApp::drawMultiplayerMenu() {
 			ofRectangle lRect(leftX, lY, leftW, rowH);
 			mpLobbyButtons.push_back(lRect);
 			bool hov = !g_inLobby && lRect.inside(mx, my);
-			if (hov) g_hoveredButtonId = "mp_lobby_" + std::to_string(i);
-
 			ofSetColor(hov ? ofColor(40, 30, 25, 42) : ofColor(40, 30, 25, 15));
 			ofDrawRectRounded(lRect, 4.0f);
 			ofNoFill();
@@ -20748,8 +19586,6 @@ void ofApp::drawMultiplayerMenu() {
 		if (isLobbyHost && g_lobbyPlayers.size() < 4) {
 			s_bookLobbyAddAI.set(rightX, rY, rightW, 26.0f);
 			bool hovAI = s_bookLobbyAddAI.inside(mx, my);
-			if (hovAI) g_hoveredButtonId = "lobby_add_ai";
-
 			ofSetColor(hovAI ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
 			ofDrawRectRounded(s_bookLobbyAddAI, 3.0f);
 			ofNoFill();
@@ -20781,9 +19617,6 @@ void ofApp::drawMultiplayerMenu() {
 		s_onlineMapRightBtn.set(rightX + rightW - 40.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
 		bool hovOnlineMapL = isLobbyHost && s_onlineMapLeftBtn.inside(mx, my);
 		bool hovOnlineMapR = isLobbyHost && s_onlineMapRightBtn.inside(mx, my);
-		if (hovOnlineMapL) g_hoveredButtonId = "online_map_l";
-		if (hovOnlineMapR) g_hoveredButtonId = "online_map_r";
-
 		drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_onlineMapBtn.getCenter().y, kBookBodyScale, hovOnlineMapL ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
 		drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_onlineMapBtn.getCenter().y, kBookBodyScale, hovOnlineMapR ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
 		std::string onlineMapLabel = "Map: " + s_availableMaps[std::clamp(s_onlineMapIndex, 0, (int)s_availableMaps.size() - 1)];
@@ -20795,7 +19628,6 @@ void ofApp::drawMultiplayerMenu() {
 		s_bookLobbyModFoW.set(rightX, rY, halfModW, modBtnH);
 
 		bool hovFoW = s_bookLobbyModFoW.inside(mx, my);
-		if (hovFoW) g_hoveredButtonId = "mod_fow";
 		ofSetColor(g_modifierFogOfWar ? ofColor(30, 110, 40, 50) : (hovFoW ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
 		ofDrawRectRounded(s_bookLobbyModFoW, 3.0f);
 		ofNoFill();
@@ -20808,7 +19640,6 @@ void ofApp::drawMultiplayerMenu() {
 		// Custom Max HP button & stepper (both Host and Client can see arrows)
 		s_bookLobbyModCustomHp.set(rightX + halfModW + 8.0f, rY, halfModW, modBtnH);
 		bool hovHp = s_bookLobbyModCustomHp.inside(mx, my);
-		if (hovHp) g_hoveredButtonId = "mod_hp";
 		ofSetColor(g_modifierCustomMaxHP ? ofColor(30, 110, 40, 50) : (hovHp ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
 		ofDrawRectRounded(s_bookLobbyModCustomHp, 3.0f);
 		ofNoFill();
@@ -20845,8 +19676,6 @@ void ofApp::drawMultiplayerMenu() {
 		s_bookLobbyModRulesRightBtn.set(rightX + rightW - 40.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
 		bool hovRulesL = isLobbyHost && s_bookLobbyModRulesLeftBtn.inside(mx, my);
 		bool hovRulesR = isLobbyHost && s_bookLobbyModRulesRightBtn.inside(mx, my);
-		if (hovRulesL || hovRulesR || s_bookLobbyModExpBal.inside(mx, my)) g_hoveredButtonId = "mod_exp_bal";
-
 		drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_bookLobbyModExpBal.getCenter().y, kBookBodyScale, hovRulesL ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
 		drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_bookLobbyModExpBal.getCenter().y, kBookBodyScale, hovRulesR ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
 		drawPixelTextCentered(uiFont, g_modifierExperimentalBalancing ? "Rules: Rebalanced" : "Rules: Classic", s_bookLobbyModExpBal.getCenter().x, s_bookLobbyModExpBal.getCenter().y, kBookBodyScale, ink);
@@ -20911,7 +19740,6 @@ void ofApp::drawMultiplayerMenu() {
 			// 1. Leave Button (Host)
 			s_bookLobbyLeaveBtn.set(rightX, actionBtnY, btnW3, actionBtnH);
 			bool hovLeave = s_bookLobbyLeaveBtn.inside(mx, my);
-			if (hovLeave) g_hoveredButtonId = "lobby_leave";
 			ofSetColor(hovLeave ? ofColor(140, 40, 40, 40) : ofColor(40, 30, 25, 20));
 			ofDrawRectRounded(s_bookLobbyLeaveBtn, 4.0f);
 			ofNoFill();
@@ -20925,7 +19753,6 @@ void ofApp::drawMultiplayerMenu() {
 			bool canForceStart = (g_lobbyPlayers.size() >= 2);
 			s_bookLobbyForceStartBtn.set(rightX + btnW3 + btnSpacing, actionBtnY, btnW3, actionBtnH);
 			bool hovForce = s_bookLobbyForceStartBtn.inside(mx, my);
-			if (hovForce && canForceStart) g_hoveredButtonId = "lobby_force_start";
 			ofSetColor(canForceStart ? (hovForce ? ofColor(160, 110, 30, 60) : ofColor(160, 110, 30, 35)) : ofColor(40, 30, 25, 12));
 			ofDrawRectRounded(s_bookLobbyForceStartBtn, 4.0f);
 			ofNoFill();
@@ -20944,7 +19771,6 @@ void ofApp::drawMultiplayerMenu() {
 
 			s_bookLobbyStartBtn.set(rightX + (btnW3 + btnSpacing) * 2.0f, actionBtnY, btnW3, actionBtnH);
 			bool hovStart = s_bookLobbyStartBtn.inside(mx, my);
-			if (hovStart && canStart) g_hoveredButtonId = "lobby_start";
 			ofSetColor(canStart ? (hovStart ? ofColor(30, 120, 40, 60) : ofColor(30, 120, 40, 35)) : ofColor(40, 30, 25, 12));
 			ofDrawRectRounded(s_bookLobbyStartBtn, 4.0f);
 			ofNoFill();
@@ -20960,7 +19786,6 @@ void ofApp::drawMultiplayerMenu() {
 			// 1. Leave Button (Client)
 			s_bookLobbyLeaveBtn.set(rightX, actionBtnY, halfActionW, actionBtnH);
 			bool hovLeave = s_bookLobbyLeaveBtn.inside(mx, my);
-			if (hovLeave) g_hoveredButtonId = "lobby_leave";
 			ofSetColor(hovLeave ? ofColor(140, 40, 40, 40) : ofColor(40, 30, 25, 20));
 			ofDrawRectRounded(s_bookLobbyLeaveBtn, 4.0f);
 			ofNoFill();
@@ -20978,7 +19803,6 @@ void ofApp::drawMultiplayerMenu() {
 
 			s_bookLobbyReadyBtn.set(rightX + halfActionW + 10.0f, actionBtnY, halfActionW, actionBtnH);
 			bool hovReady = s_bookLobbyReadyBtn.inside(mx, my);
-			if (hovReady) g_hoveredButtonId = "lobby_ready";
 			ofSetColor(iAmReady ? ofColor(30, 120, 40, 45) : (hovReady ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 18)));
 			ofDrawRectRounded(s_bookLobbyReadyBtn, 4.0f);
 			ofNoFill();
@@ -21586,8 +20410,6 @@ void ofApp::setupGame() {
 		// REMOVED: ofFile::removeFile() calls here, as instantly deleting and re-opening
 		// files causes catastrophic crashes on Proton/Wine due to file handle locks!
 
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "MATCH STARTED. Seed: " + std::to_string(currentMapSeed));
-
 		// Track whether this match started with human players (persists even if humans disconnect or die)
 		matchHadHumanOpponents = false;
 		for (const auto & lp : g_lobbyPlayers) {
@@ -22037,181 +20859,11 @@ void ofApp::setupGame() {
 	persistCrashReason("setupGame", "Finished setupGame");
 }
 
-void ofApp::initGameFromSeed(uint32_t seed) {
-	if (isMultiplayer) return; // Already started
-
-	// Reset lockstep runtime state for a fresh match.
-	commandQueue.clear();
-	queuedCommandKeys.clear();
-	executedCommandKeys.clear();
-	skippedOptimisticCommands.clear();
-	provisionalSnapshots.clear();
-	provisionalCommands.clear();
-	nextCommandId = 1;
-	lastProcessedCommandId = 0;
-	currentEffectSequence = EffectSequence();
-	isProcessingEffect = false;
-	isExecutingLockstepCommand = false;
-	pendingVisualKeyDraftQueue.clear();
-	resetCardState();
-
-	ofLogNotice("Network") << "Initializing multiplayer client game from seed: " << seed;
-	gameplayRNG.seed(seed);
-	gameplayRngAdvanceCount = 0;
-	seedVisualRng(visualRNG, seed);
-	gameplaySeededByHost = true;
-	currentMapSeed = seed;
-	lastTurnStartSentPlayer = -1;
-	lastTurnStartSentCounter = -1;
-	isMultiplayer = true;
-	myLocalPlayerID = 1;
-
-	// Reset sequence tracking for this new game
-	lastReceivedSeqByPlayer[0] = 0;
-	lastReceivedSeqByPlayer[1] = 0;
-
-	// Initialize the same common state as host
-	initialiseGameStateCommon();
-	recalculateUI(ofGetWidth(), ofGetHeight());
-}
 // -----------------------------------------------------------------------------
 // Initialize shared game state (board layout, players, cameras, turn init)
 // This was previously a separate helper called by both host and client
 // startup flows. Restores minimal shared initialization so multiplayer
 // clients start with identical base state as the host.
-void ofApp::initialiseGameStateCommon() {
-	// --- FIX: Reset global draft/game flags so client state is fresh ---
-	initialDraftComplete = false;
-	draftAcceptLocked = false;
-	draftAcceptApplied = false;
-	draftDisplayStartTime = 0.0f;
-	draftDisplayInteractiveEnabled = true;
-	draftAutoSelectedIndex = -1;
-	// waitingForTurnStartTimer removed; clients derive turn-start from command stream
-	waitingForDraftOptionsStartTime = 0.0f;
-	hasDrawnCardsThisTurn = false;
-	opponentHasDrawnCardsThisTurn = false;
-
-	draftStage = 0;
-	draftGenerationCounter = 0; // <--- FIX: reset draft generation counter
-	// ------------------------------------------------------------------
-
-	// Reset board tiles and void mask
-	for (int x = 0; x < BOARD_WIDTH; ++x) {
-		for (int y = 0; y < BOARD_HEIGHT; ++y) {
-			board[x][y] = Tile();
-			g_voidTiles[x][y] = false;
-		}
-	}
-
-	// --- BOARD WALLS SETUP (custom or default host layout) ---
-	bool usingCustomMap = (!s_activeCustomMapEncoding.empty() && s_activeCustomMapEncoding.size() >= BOARD_WIDTH * BOARD_HEIGHT);
-	if (usingCustomMap) {
-		MapEditorTile customGrid[BOARD_WIDTH][BOARD_HEIGHT];
-		decodeCompactStringToMapGrid(s_activeCustomMapEncoding, customGrid);
-		floatingKeyInstances.clear();
-		for (int y = 0; y < BOARD_HEIGHT; ++y) {
-			for (int x = 0; x < BOARD_WIDTH; ++x) {
-				g_voidTiles[x][y] = customGrid[x][y].isVoid;
-				board[x][y].hasWall = customGrid[x][y].isVoid ? false : customGrid[x][y].hasWall;
-				board[x][y].isMagicWall = customGrid[x][y].isVoid ? false : customGrid[x][y].isMagicWall;
-				if (!customGrid[x][y].isVoid && customGrid[x][y].keySet >= 1 && customGrid[x][y].keySet <= 3) {
-					floatingKeyInstances.push_back({ glm::ivec2(x, y), customGrid[x][y].keySet });
-				}
-			}
-		}
-	} else {
-		board[2][2].hasWall = true;
-		board[2][1].hasWall = true;
-		board[3][1].hasWall = true;
-		board[4][1].hasWall = true;
-		board[10][2].hasWall = true;
-		board[10][1].hasWall = true;
-		board[9][1].hasWall = true;
-		board[8][1].hasWall = true;
-		board[2][6].hasWall = true;
-		board[2][7].hasWall = true;
-		board[3][7].hasWall = true;
-		board[4][7].hasWall = true;
-		board[10][6].hasWall = true;
-		board[10][7].hasWall = true;
-		board[9][7].hasWall = true;
-		board[8][7].hasWall = true;
-		board[1][4].hasWall = true;
-		board[2][4].hasWall = true;
-		board[3][4].hasWall = true;
-		board[11][4].hasWall = true;
-		board[10][4].hasWall = true;
-		board[9][4].hasWall = true;
-		board[6][3].hasWall = true;
-		board[5][4].hasWall = true;
-		board[6][5].hasWall = true;
-		board[7][4].hasWall = true;
-	}
-
-	recomputeBoardCenterWorld(TILE_SIZE);
-
-	// --- CAMERA RESET (CENTERED ON ACTUAL NON-VOID BOARD) ---
-	cameraTargetZoom = 32.0f;
-	cameraCurrentZoom = 32.0f;
-	cameraTargetPan = g_boardCenterWorld;
-	cameraCurrentPan = g_boardCenterWorld;
-	isTopDownView = false;
-
-	cam.setPosition(g_boardCenterWorld.x, cameraCurrentZoom * 1.35f, g_boardCenterWorld.z + cameraCurrentZoom * 0.60f);
-	cam.lookAt(cameraCurrentPan);
-	cam2.setPosition(g_boardCenterWorld.x, cameraCurrentZoom * 1.35f, g_boardCenterWorld.z - (cameraCurrentZoom * 0.60f));
-	cam2.lookAt(glm::vec3(cameraCurrentPan.x, cameraCurrentPan.y, -cameraCurrentPan.z));
-	cameraCurrentPos = cam.getPosition();
-	cameraCurrentPos2 = cam2.getPosition();
-	cameraCurrentLookAt = cameraCurrentPan;
-	cameraCurrentLookAt2 = glm::vec3(cameraCurrentPan.x, cameraCurrentPan.y, -cameraCurrentPan.z);
-
-	buildLevelMesh();
-	buildFloorMesh();
-
-	// --- PLAYER CREATION ---
-	players.clear();
-	Player p1 = {};
-	p1.x = 0;
-	p1.y = BOARD_HEIGHT - 1;
-	p1.playerID = 0;
-	p1.visualPos = gridToWorld(p1.x, p1.y); // FIX: Initialize visual position
-	p1.summonedOnTurnCycle = -1; // FIX: Main players do not suffer from summoning sickness!
-	p1.health = 15;
-	p1.maxHealth = 15;
-	p1.deck.clear();
-	players.push_back(p1);
-
-	Player p2 = {};
-	p2.x = BOARD_WIDTH - 1;
-	p2.y = 0;
-	p2.playerID = 1;
-	p2.visualPos = gridToWorld(p2.x, p2.y); // FIX: Initialize visual position
-	p2.summonedOnTurnCycle = -1;
-	p2.health = 15;
-	p2.maxHealth = 15;
-	p2.deck.clear();
-	players.push_back(p2);
-
-	board[p1.x][p1.y].hasPlayer = true;
-	board[p2.x][p2.y].hasPlayer = true;
-
-	currentPlayerIndex = 0;
-	if (myLocalPlayerID >= 0 && myLocalPlayerID < (int)players.size())
-		playerVisualPos = gridToWorld(players[myLocalPlayerID].x, players[myLocalPlayerID].y);
-	else
-		playerVisualPos = gridToWorld(players[0].x, players[0].y);
-
-	// --- INITIATIVE PHASE START ---
-	startInitiativePhase();
-}
-//--------------------------------------------------------------
-void ofApp::updateGame() {
-	updateAI();
-	prepareGameVisualState();
-	updateGameLogic();
-}
 
 enum class UnitFootstepWeight {
 	LIGHT,
@@ -24913,155 +23565,11 @@ void ofApp::drawGame() {
 		glDisable(GL_CULL_FACE); // Force culling OFF globally so the board meshes never vanish
 
 		// --- SHADOW DEPTH PASS (simple footprint quads) ---
-		if (false && shadowDepthShaderLoaded && shadowFbo.isAllocated()) { // <--- Added "false &&" here
-			// Directional light direction in world space
-			glm::vec3 lightDir = glm::normalize(glm::vec3(-0.4f, -1.0f, -0.6f));
-			// Center the light around the board
-			glm::vec3 boardCenter = gridToWorld(BOARD_WIDTH / 2, BOARD_HEIGHT / 2);
-			glm::vec3 lightPos = boardCenter - lightDir * 60.0f;
-			glm::vec3 up(0, 1, 0);
-
-			// Build light view/projection (orthographic) and store for PBR sampling
-			float halfSize = std::max(BOARD_WIDTH, BOARD_HEIGHT) * TILE_SIZE * 0.6f;
-			glm::mat4 view = glm::lookAt(lightPos, boardCenter, up);
-			glm::mat4 proj = glm::ortho(-halfSize, halfSize, -halfSize, halfSize, 1.0f, 200.0f);
-			lightViewProj = proj * view;
-
-			// Render simple unit footprints into the depth texture
-			shadowFbo.begin();
-			glViewport(0, 0, shadowMapSize, shadowMapSize);
-			glClear(GL_DEPTH_BUFFER_BIT);
-			glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-			glEnable(GL_DEPTH_TEST);
-			glDepthMask(GL_TRUE);
-
-			shadowDepthShader.begin();
-			shadowDepthShader.setUniformMatrix4f("uLightVP", lightViewProj);
-
-			int shadowPlayerIdx = 0;
-			for (const auto & player : players) {
-				// compute same world pos logic as main pass
-				glm::vec3 p;
-				bool foundEqShadow = false;
-				if (isEarthquakeActive) {
-					for (const auto & eq : earthquakeUnits) {
-						if (eq.playerIndex == shadowPlayerIdx) {
-							p = eq.visualPos;
-							foundEqShadow = true;
-							break;
-						}
-					}
-				}
-				if (!foundEqShadow) {
-					if (isPlayerAnimating && animatingPlayerIndex >= 0 && &player == &players[animatingPlayerIndex]) {
-						p = playerVisualPos;
-					} else if (currentPlayerIndex >= 0 && player.playerID == players[currentPlayerIndex].playerID && (!isPlayerAnimating || animatingPlayerIndex == currentPlayerIndex)) {
-						p = playerVisualPos;
-					} else {
-						p = gridToWorld(player.x, player.y);
-					}
-				}
-
-				// Render the actual model geometry into the shadow map so shadows match silhouette
-
-				// Select Model
-				ofxAssimpModelLoader * currentModel = &playerModel;
-
-				if (player.inTortoiseForm)
-					currentModel = &tortoiseModel;
-				else if (player.inGhostForm)
-					currentModel = &ghostModel;
-				else if (player.isSkeleton)
-					currentModel = &skeletonModel;
-				else if (player.isGolem) {
-					if (player.minionTexture == &golemTexElectric && s_golemElectricModel.getMeshCount() > 0)
-						currentModel = &s_golemElectricModel;
-					else if (player.minionTexture == &golemTexFire && s_golemFireModel.getMeshCount() > 0)
-						currentModel = &s_golemFireModel;
-					else
-						currentModel = &golemModel;
-				} else if (player.isWolf)
-					currentModel = &wolfModel;
-				else if (player.isHellhound)
-					currentModel = &hellhoundModel;
-				else if (player.isDemon)
-					currentModel = &demonModel;
-				else if (player.isKoboldKing)
-					currentModel = &koboldKingModel;
-				else if (player.isKobold) {
-					ofxAssimpModelLoader * koboldVariants[4] = {
-						&s_koboldBigNoseModel,
-						&s_koboldDaggerModel,
-						&s_koboldDrummerModel,
-						&s_koboldExplorerModel
-					};
-					int kIdx = getKoboldVariantIndex(player);
-					currentModel = (koboldVariants[kIdx]->getMeshCount() > 0) ? koboldVariants[kIdx] : &koboldModel;
-				} else if (player.isFaerie)
-					currentModel = &faerieModel;
-				else if (player.isWallUnit)
-					currentModel = &wallUnitModel;
-				else if (player.isAssistant)
-					currentModel = &assistantModel;
-				else if (!player.isMinion && player.playerID >= 0 && player.playerID < 4) {
-					const std::string & skin = g_playerCustomSkins[player.playerID];
-					if (skin == "WallUnit")
-						currentModel = &wallUnitModel;
-					else if (skin == "Golem")
-						currentModel = &golemModel;
-					else if (skin == "Faerie")
-						currentModel = &faerieModel;
-					else if (skin == "Demon")
-						currentModel = &demonModel;
-					else if (!skin.empty() && skin != "Wizard") {
-						if (ofxAssimpModelLoader * customMdl = getOrLoadCustomSkinModel(skin, this)) {
-							currentModel = customMdl;
-						}
-					}
-				}
-
-				// Build model matrix perfectly synced with main pass
-				glm::mat4 modelMat(1.0f);
-				if (player.inGhostForm) {
-					float floatY = sin(ofGetElapsedTimef() * 2.0f) * 0.24f;
-					if (player.x >= 0 && player.x < BOARD_WIDTH && player.y >= 0 && player.y < BOARD_HEIGHT) {
-						if (board[player.x][player.y].hasWall) floatY += 1.8f;
-					}
-					modelMat = glm::translate(modelMat, glm::vec3(p.x, floatY, p.z));
-				} else {
-					modelMat = glm::translate(modelMat, glm::vec3(p.x, 0.0f, p.z));
-				}
-
-				modelMat = modelMat * glm::rotate(glm::mat4(1.0f), glm::radians(player.facingAngle), glm::vec3(0, 1, 0));
-
-				float modelVisualScale = getModelVisualScale(currentModel);
-				modelMat = modelMat * glm::scale(glm::mat4(1.0f), glm::vec3(modelVisualScale, -modelVisualScale, modelVisualScale));
-
-				// Combine our placement matrix with the model's normalized internal matrix
-				glm::mat4 baseModelMat = modelMat * currentModel->getModelMatrix();
-
-				// Draw hierarchical mesh
-				for (unsigned int mi = 0; mi < currentModel->getMeshCount(); ++mi) {
-					glm::mat4 meshMat = currentModel->getMeshHelper(mi).matrix;
-					shadowDepthShader.setUniformMatrix4f("uModel", baseModelMat * meshMat);
-					currentModel->getMeshHelper(mi).cachedMesh.drawFaces();
-				}
-				shadowPlayerIdx++;
-			}
-
-			shadowDepthShader.end();
-			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-			shadowFbo.end();
-			// glViewport removed: shadowFbo.end() automatically restores the correct viewport!
-		}
 		ofSetColor(255);
 		ofEnableLighting();
 
 		ofCamera & activeCam = getActiveCamera();
 		activeCam.begin();
-
-		std::vector<PreviewLabel> previewLabels;
-
 		auto computePreviewChanceForUnit = [&](const Card & card, const Player & unit) -> float {
 			if (card.type == CARD_NONE) return 0.0f;
 			if (unit.x < 0 || unit.x >= BOARD_WIDTH || unit.y < 0 || unit.y >= BOARD_HEIGHT) return 0.0f;
@@ -25668,8 +24176,6 @@ void ofApp::drawGame() {
 			// CRITICAL FIX: Re-enable Color Material per-player so OpenGL doesn't render them black!
 			glEnable(GL_COLOR_MATERIAL);
 			glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
-			// Draw blob shadow sprites always (since we disabled the heavy shadow map)
-			if (true) {
 				// Draw shadow quad on ground slightly above to avoid z-fighting
 				float halfSize = (TILE_SIZE * 0.5f) * blobShadowSize;
 				glm::vec3 p0 = glm::vec3(p.x - halfSize, 0.01f, p.z - halfSize);
@@ -25713,7 +24219,6 @@ void ofApp::drawGame() {
 				ofSetColor(255);
 				safeDisableBlendMode();
 				glDepthMask(GL_TRUE);
-			}
 
 			// continue to draw the player model below (existing code)
 			// 1. Determine Position
@@ -30397,8 +28902,6 @@ void ofApp::drawGame() {
 	float designHeight = 1080.0f;
 	float scale = (ofGetHeight() / designHeight) * g_settingsUIScale;
 	float fontScale = scale * 1.0f;
-	(void)fontScale;
-
 	// --- DRAW TURN TIMER BAR AT TOP OF SCREEN ---
 	// During drafting, keep timer visible for both peers so the draft phase always
 	// has an explicit countdown, even when it's not the local player's pick.
@@ -30673,8 +29176,6 @@ void ofApp::drawGame() {
 
 	// Scaled up cleanly: 2.0x minimum (integer scale prevents blurry pixels)
 	float barPixelScale = std::max(2.0f, std::round(scale * 2.0f));
-
-	float healthBarWidth = 214.0f * barPixelScale;
 	float healthBarHeight = heartNativeH * barPixelScale * heartScaleMult;
 
 	struct HealthBarLayoutOut {
@@ -32027,9 +30528,7 @@ void ofApp::drawGame() {
 			int activeOwner = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
 			int localViewID = (myLocalPlayerID == 255) ? 0 : myLocalPlayerID;
 			if (activeOwner == localViewID) {
-				g_p0_apText_cache = ofToString(displayedAP) + " AP";
 			} else {
-				g_p1_apText_cache = ofToString(displayedAP) + " AP";
 			}
 		}
 
@@ -32246,8 +30745,6 @@ void ofApp::drawGame() {
 		}
 
 		// --- DRAW P0 & P1 STATUSES DYNAMICALLY ABOVE THEIR BARS ---
-		float smallFontScale = quantizePixelTextScale(fontScale * 0.8f);
-
 		auto drawPlayerStatuses = [&](Player * tgtPlayer, float anchorX, float ceilingY, bool alignRight) {
 			if (!tgtPlayer) return;
 			loadHudIcons();
@@ -32864,8 +31361,6 @@ void ofApp::drawGame() {
 
 	// 2. Render Single Solid Button (No duplicate draws, no green flashing overlay)
 	if (showEndTurn || showDoneBtn) {
-		if (endTurnButtonRect.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "btn_end_turn";
-
 		ofColor baseFill;
 		ofColor baseBorder;
 		ofColor textFill;
@@ -33014,8 +31509,6 @@ void ofApp::drawGame() {
 						float bY = baseBtnY - (k * (btnH + gap));
 						ofRectangle bRect(baseBtnX, bY, btnW, btnH);
 						assistantRerollButtons.push_back({ astIdx, bRect });
-
-						if (bRect.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "btn_reroll_" + ofToString(astIdx);
 
 						ofSetColor(47, 79, 79, 255 * currentAlpha);
 						ofDrawRectRounded(bRect, 8);
@@ -33609,41 +32102,6 @@ void ofApp::mouseMoved(int x, int y) {
 				break;
 			}
 		}
-	}
-
-	// 2. Check for "Clickable" things (Buttons)
-	bool overPauseMenuButton = false;
-	bool overMainMenuButton = false;
-	bool overSettingsButton = false;
-	if (currentState == STATE_PAUSED) {
-		overPauseMenuButton = pauseMenuResumeButton.inside(x, y) || pauseMenuSettingsButton.inside(x, y) || pauseMenuQuitButton.inside(x, y) || g_pauseMenuDrawButton.inside(x, y) || g_pauseMenuDrawYesButton.inside(x, y) || g_pauseMenuDrawNoButton.inside(x, y);
-	}
-	if (currentState == STATE_MAIN_MENU) {
-		overMainMenuButton = mainMenuOnlineButton.inside(x, y) || mainMenuSingleplayerButton.inside(x, y) || mainMenuCustomisationButton.inside(x, y) || mainMenuEncyclopediaButton.inside(x, y) || mainMenuSettingsButton.inside(x, y) || mainMenuQuitButton.inside(x, y);
-	}
-	if (currentState == STATE_SETTINGS) {
-		overSettingsButton = settingsBackButton.inside(x, y) || settingsResLeftButton.inside(x, y) || settingsResRightButton.inside(x, y) || settingsFullscreenButton.inside(x, y) || settingsTabVideoRect.inside(x, y) || settingsTabAudioRect.inside(x, y) || settingsTabGameRect.inside(x, y) || settingsTabControlsRect.inside(x, y) || settingsAudioVolumeSlider.inside(x, y) || settingsAudioMasterSlider.inside(x, y) || settingsAudioSfxSlider.inside(x, y);
-	}
-	if (currentState == STATE_SAVE_BROWSER) {
-		saveBrowserHoveredIndex = -1;
-		for (int i = 0; i < (int)saveFileRects.size(); ++i) {
-			if (saveFileRects[i].inside(x, y)) {
-				saveBrowserHoveredIndex = i;
-				break;
-			}
-		}
-		if (saveBrowserBackButton.inside(x, y)) saveBrowserHoveredIndex = -2;
-	}
-	// Only consider end-turn hover if the End Turn button is visible during gameplay
-	bool hoverEndTurnVisible = (currentState == STATE_GAMEPLAY) && endTurnButtonRect.inside(x, y);
-	if (hoverEndTurnVisible || overMainMenuButton || overSettingsButton || overPauseMenuButton ||
-		[&]() {
-			for (const auto & ui : activeMinionUIs) {
-				if (ui.deckRect.inside(x, y) || ui.discardRect.inside(x, y)) return true;
-			}
-			return false;
-		}()) {
-		// (no-op placeholder for UI hit tests)
 	}
 
 	if (currentState != STATE_PAUSED && !(isShowingPileView && pileViewRect.inside(x, y))) {
@@ -34242,45 +32700,6 @@ void ofApp::mouseMoved(int x, int y) {
 
 			// Note: This requires 'shieldRects' vector in MinionUI or similar storage.
 			// Assuming we add a temporary check mechanism here using the same math as drawHealthBar/drawMinionStatusBars.
-
-			float scale = getUIScaleFromHeight(ofGetHeight());
-
-			// A. Check Main Players (P0/P1)
-			auto checkMainPlayerShields = [&](Player & p, float x, float y) {
-				float barW = 220 * scale;
-				float barH = 50 * scale; // shield bar height
-				float fontScale = 1.0f;
-				(void)barW;
-				(void)barH;
-				(void)fontScale;
-
-				// Reconstruct Position (Matches drawHealthBar)
-				// P0 (Green) is bottom right: ofGetWidth() - (220 * scale) - (50 * scale), ofGetHeight() - (65 * scale) - (40 * scale)
-				// P1 (Red) is top left: 40 * scale, 40 * scale
-
-				float startX, startY;
-				bool isTop = (p.playerID == 1 || (p.playerID > 1 && p.ownerID == 1 && !p.isMinion)); // Simple heuristic for P1
-				(void)startX;
-				(void)isTop;
-				if (p.playerID == 0) { // P0
-					startX = ofGetWidth() - (220 * scale) - (50 * scale);
-					float hpY = ofGetHeight() - (65 * scale) - (40 * scale);
-					startY = hpY - 5 * scale; // Bar grows UP from HP
-					// Need to account for form bar pushing it further?
-					if (p.inGhostForm || p.inTortoiseForm) startY -= (45 * scale) + (5 * scale);
-				} else { // P1
-					startX = 40 * scale;
-					float hpY = 40 * scale;
-					startY = hpY + (65 * scale) + (5 * scale); // Bar grows DOWN from HP
-					if (p.inGhostForm || p.inTortoiseForm) startY += (45 * scale) + (5 * scale);
-				}
-
-				// The 'combined' bar logic isn't in drawHealthBar yet (it draws separate bars).
-				// We need to implement the COMBINED bar in drawHealthBar first to make this hover logic match.
-				// Since we haven't updated drawHealthBar yet, this section is a placeholder.
-				// See Step 2 below where we implement the combined bar drawing.
-			};
-			(void)checkMainPlayerShields; // unused
 
 			// B. Check Minions
 			for (const auto & ui : activeMinionUIs) {
@@ -38280,7 +36699,6 @@ void ofApp::mouseReleased(int x, int y, int button) {
 				Card & playedCard = draggedCard;
 				Card playedCardSnapshot = playedCard;
 				glm::vec2 playedCardReleasePos = playedCard.currentPos;
-				float playedCardReleaseScale = playedCard.currentScale;
 				ofRectangle handAreaRect = computeHandAreaRect((float)ofGetWidth(), (float)ofGetHeight());
 				float playZoneY = ofGetHeight() * kHandPlayZoneYRatio;
 				float upwardDrag = mouseDownPos.y - y;
@@ -39217,7 +37635,6 @@ void ofApp::startNewTurn() {
 	aiLastAttemptedCardIdx = -1;
 	aiLastAP = -1;
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "--- START NEW TURN --- Unit: " + std::to_string(currentPlayerIndex) + " | Starting Checksum: " + std::to_string(calculateChecksum()));
 	}
 
 	g_pendingShellSpikes = 0;
@@ -39240,7 +37657,6 @@ void ofApp::startNewTurn() {
 	ofLogNotice("Turn") << "startNewTurn() called. isMultiplayer=" << isMultiplayer << " currentPlayerIndex=" << currentPlayerIndex << " myLocalPlayerID=" << myLocalPlayerID << " isCurrentPlayerLocal()=" << isCurrentPlayerLocal();
 
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "START NEW TURN. Starting Checksum: " + std::to_string(calculateChecksum()));
 	}
 
 	bool activePlayerDied = g_activePlayerDiedThisTurn;
@@ -39503,9 +37919,6 @@ void ofApp::startNewTurn() {
 	ofLogNotice("Game") << "--- START TURN: " << (startingPlayer.isMinion ? "Minion " : "Player ") << startingPlayer.playerID;
 
 	addGameLog("Turn " + ofToString(globalTurnCounter) + ": " + getPlayerSteamName(currentPlayerIndex) + "'s turn");
-
-	recalcTempLuck();
-
 	playerVisualPos = gridToWorld(startingPlayer.x, startingPlayer.y);
 	animationPath.clear();
 	isPlayerAnimating = false;
@@ -39783,7 +38196,6 @@ void ofApp::startNewTurn() {
 			chk.turnNumber = uniqueTurnId;
 			chk.checksum = mySum;
 			steamManager.sendPacket(&chk, sizeof(chk));
-			writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "BROADCAST CHECKSUM (Skip): " + std::to_string(chk.checksum) + " ID: " + std::to_string(uniqueTurnId));
 		}
 
 		return;
@@ -39802,7 +38214,6 @@ void ofApp::requestStartNewTurn() {
 //--------------------------------------------------------------
 void ofApp::continueNewTurn() {
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "CONTINUE NEW TURN: Unit " + std::to_string(currentPlayerIndex) + " | Owner: " + std::to_string(getOwnerIdForActorIndex(currentPlayerIndex)));
 	}
 	// We've finished handling turn-start effects; allow updateGame() to send TurnStart.
 	isHandlingTurnStartEffects = false;
@@ -39816,8 +38227,6 @@ void ofApp::continueNewTurn() {
 	Player & startingPlayer = players[currentPlayerIndex];
 
 	// Ensure temp luck is correct for the starting player before AP is rolled
-	recalcTempLuck();
-
 	// Reset assistant abilities for the active player's assistants (and the player themselves if they are an assistant)
 	// FIX: Apply the status reset synchronously in-place so no stale indices sit in the EffectOp queue across turns
 	for (size_t i = 0; i < players.size(); ++i) {
@@ -40196,7 +38605,6 @@ void ofApp::continueNewTurn() {
 		chk.turnNumber = uniqueTurnId;
 		chk.checksum = mySum;
 		steamManager.sendPacket(&chk, sizeof(chk));
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "BROADCAST CHECKSUM: " + std::to_string(chk.checksum) + " ID: " + std::to_string(uniqueTurnId));
 	}
 }
 
@@ -41958,7 +40366,6 @@ void ofApp::drawActiveCardInteractionUI() {
 			for (int i = 0; i < n; ++i) {
 				ofRectangle br(golemMenuRect.x + pad + i * (optW + optGap), optY, optW, optH);
 				s_golemChoiceRects.push_back(br);
-				if (isLocalDecider && br.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "golem_opt_" + ofToString(i);
 				ofSetColor(isLocalDecider ? accents[i].r : 90, isLocalDecider ? accents[i].g : 90, isLocalDecider ? accents[i].b : 90, (int)(255 * g_menuAlphaMult));
 				ofDrawRectRounded(br, 10);
 				ofSetColor(255, 255, 255, (int)(12 * g_menuAlphaMult));
@@ -42039,38 +40446,6 @@ void ofApp::cancelAllTargeting() {
 	magicBlastSplashTargetIndices.clear();
 }
 
-void ofApp::applyAmnesiaSelectionLocal(int targetPlayerIndex, const std::vector<int> & selections) {
-	if (targetPlayerIndex < 0 || targetPlayerIndex >= (int)players.size()) return;
-	if (selections.empty()) return;
-
-	// In deterministic lockstep both peers must apply the same removals.
-	// Apply removals on all peers (Host and Client) so checksums remain identical.
-
-	Player & target = players[targetPlayerIndex];
-	// Convert selections (indices into amnesiaDeckCopy) into removals on the actual deck
-	// Remove in descending order to keep indices valid
-	std::vector<int> toRemove = selections;
-	std::sort(toRemove.begin(), toRemove.end(), std::greater<int>());
-	int removed = 0;
-	for (int idx : toRemove) {
-		if (idx >= 0 && idx < (int)target.deck.size()) {
-			target.deck.erase(target.deck.begin() + idx);
-			removed++;
-		}
-	}
-	if (removed > 0) {
-		queueFloatingTextVisual(gridToWorld(target.x, target.y), "Amnesia: " + ofToString(removed) + " removed", ofColor::magenta);
-		ofLogNotice("Amnesia") << "Removed " << removed << " cards from player " << target.playerID;
-	}
-	// Clear UI copies
-	amnesiaDeckCopy.clear();
-	amnesiaSelectedIndices.clear();
-	amnesiaCardRects.clear();
-}
-
-void ofApp::recalcTempLuck() {
-	// No-op: passive luck is computed on-demand via computePassiveLuck().
-}
 
 int ofApp::computePassiveLuck(int playerIndex) {
 	if (playerIndex < 0 || playerIndex >= (int)players.size()) return 0;
@@ -42107,7 +40482,6 @@ void ofApp::drawCard(bool sendPacket) {
 	if (players.empty() || currentPlayerIndex < 0) return;
 	Player & currentPlayer = players[currentPlayerIndex];
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "DRAW_CARD_CALL: Unit " + std::to_string(currentPlayerIndex) + " DeckSize=" + std::to_string(currentPlayer.deck.size()) + " DiscardSize=" + std::to_string(currentPlayer.discardPile.size()));
 	}
 
 	// --- CHANGE START: REMOVE ZOMBIE CLIENT CHECK ---
@@ -42206,7 +40580,6 @@ void ofApp::drawCard(bool sendPacket) {
 	if (!currentPlayer.deck.empty()) {
 		Card newCard = currentPlayer.deck.back();
 		if (isMultiplayer) {
-			writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "DRAW_CARD: Unit " + std::to_string(currentPlayerIndex) + " drew " + newCard.name);
 		}
 		currentPlayer.deck.pop_back();
 		ofLogNotice("DrawDebug") << "drawCard(): popped '" << newCard.name << "' from deck for playerIndex=" << currentPlayerIndex << " deckSizeNow=" << currentPlayer.deck.size();
@@ -43148,7 +41521,6 @@ void ofApp::simulationTick() {
 				if (idx < 0 || idx >= (int)players.size()) continue;
 
 				if (isMultiplayer) {
-					writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "UNIT_DIED: index=" + std::to_string(idx) + " playerID=" + std::to_string(players[idx].playerID) + " isMinion=" + std::to_string(players[idx].isMinion));
 				}
 
 				// --- FIX: Shift target indices in queued EffectOps before erasing player ---
@@ -43464,7 +41836,6 @@ void ofApp::advancePsionicWaveTargetOrStage() {
 void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 	if (isMultiplayer) {
 		std::string logMsg = "EXEC CMD id=" + std::to_string(cmd.commandId) + " type=" + std::to_string(cmd.commandType) + " player=" + std::to_string(cmd.playerID) + " p0=" + std::to_string(cmd.params[0]) + " p1=" + std::to_string(cmd.params[1]) + " p2=" + std::to_string(cmd.params[2]) + " p3=" + std::to_string(cmd.params[3]) + " str=" + std::string(cmd.stringData) + " | PRE-SUM: " + std::to_string(calculateChecksum());
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, logMsg);
 	}
 
 	// Log into replay system (if we aren't currently watching a replay)
@@ -45732,7 +44103,6 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 	}
 
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "POST-EXEC CHECKSUM: " + std::to_string(calculateChecksum()));
 	}
 }
 
@@ -45795,14 +44165,6 @@ bool ofApp::isEffectSequenceComplete() const {
 	return currentEffectSequence.isComplete;
 }
 
-bool ofApp::hasFinishedDiceRollFor(DicePurpose purpose, int ownerIndex) const {
-	for (const auto & roll : activeDiceRolls) {
-		if (roll.purpose != purpose) continue;
-		if (roll.associatedUnit != ownerIndex) continue;
-		if (roll.isFinishedVisual) return true;
-	}
-	return false;
-}
 
 void ofApp::updateEffectSequence() {
 	if (currentEffectSequence.currentOp >= currentEffectSequence.ops.size()) {
@@ -45875,7 +44237,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 		default:
 			break; // Let standard tracing handle the rest
 		}
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, opLog);
 	}
 	bool opComplete = false;
 	// Safely look up the DamageType for the card currently executing
@@ -49448,12 +47809,6 @@ void ofApp::startVisualDiceRoll(const VisualEvent & ev) {
 
 // Centralized per-frame waiting-flag processor. Each resolve* helper will
 // early-return if conditions are not yet met (e.g., visuals not finished).
-void ofApp::processWaitingFlags() {
-	// Legacy per-frame resolve* checks have been migrated into the lockstep
-	// effect sequences. This function is intentionally a no-op to avoid
-	// redundant polling of old waiting flags while migration is in progress.
-	(void)0;
-}
 
 //==============================================================================================
 // CARD STATE MACHINE - Unified system for all 70 cards
@@ -49547,164 +47902,6 @@ void ofApp::advanceCardState(CardPlayState newState) {
 	cardPlayState = newState;
 }
 
-void ofApp::handleCardTargetInput(int gridX, int gridY) {
-	if (cardPlayState != CARD_PLAY_STATE_TARGETING) return;
-
-	currentCardOutcome.primaryTarget = { gridX, gridY };
-
-	// Find target player index
-	for (size_t i = 0; i < players.size(); i++) {
-		if (players[i].x == gridX && players[i].y == gridY) {
-			currentCardOutcome.targetPlayerIndex = i;
-			break;
-		}
-	}
-
-	// For Slash: allow clicking any of the 3 cleave tiles to choose the cleave
-	// direction. Map the clicked tile to the adjacent center tile (t1).
-	if (currentCardOutcome.cardType == CARD_SLASH && currentCardOutcome.casterIndex >= 0 && currentCardOutcome.casterIndex < (int)players.size()) {
-		Player & caster = players[currentCardOutcome.casterIndex];
-		int cx = caster.x;
-		int cy = caster.y;
-		int dx = gridX - cx;
-		int dy = gridY - cy;
-		if (dx != 0 || dy != 0) {
-			// Normalize to orthogonal unit
-			if (std::abs(dx) > std::abs(dy)) {
-				dx = (dx > 0) ? 1 : -1;
-				dy = 0;
-			} else {
-				dy = (dy > 0) ? 1 : -1;
-				dx = 0;
-			}
-			int t1x = cx + dx;
-			int t1y = cy + dy;
-			if (t1x >= 0 && t1x < BOARD_WIDTH && t1y >= 0 && t1y < BOARD_HEIGHT) {
-				currentCardOutcome.primaryTarget = { t1x, t1y };
-				// update the resolved player index to the front unit if present
-				for (size_t i = 0; i < players.size(); i++) {
-					if (players[i].x == t1x && players[i].y == t1y) {
-						currentCardOutcome.targetPlayerIndex = (int)i;
-						break;
-					}
-				}
-			}
-		}
-
-		// For Stab: if both front and behind tiles contain units, canonicalize the
-		// primary target to the front tile so clicking either tile behaves the same.
-		if (currentCardOutcome.cardType == CARD_STAB && currentCardOutcome.casterIndex >= 0 && currentCardOutcome.casterIndex < (int)players.size()) {
-			Player & caster = players[currentCardOutcome.casterIndex];
-			int cx = caster.x;
-			int cy = caster.y;
-			int dx = gridX - cx;
-			int dy = gridY - cy;
-			if (dx != 0 || dy != 0) {
-				// Normalize to orthogonal unit
-				if (std::abs(dx) > std::abs(dy)) {
-					dx = (dx > 0) ? 1 : -1;
-					dy = 0;
-				} else {
-					dy = (dy > 0) ? 1 : -1;
-					dx = 0;
-				}
-				int t1x = cx + dx;
-				int t1y = cy + dy;
-				int t2x = cx + dx * 2;
-				int t2y = cy + dy * 2;
-				if (t1x >= 0 && t1x < BOARD_WIDTH && t1y >= 0 && t1y < BOARD_HEIGHT && t2x >= 0 && t2x < BOARD_WIDTH && t2y >= 0 && t2y < BOARD_HEIGHT) {
-					if (board[t1x][t1y].hasPlayer && board[t2x][t2y].hasPlayer) {
-						currentCardOutcome.primaryTarget = { t1x, t1y };
-						// update the resolved player index to the front unit
-						for (size_t i = 0; i < players.size(); i++) {
-							if (players[i].x == t1x && players[i].y == t1y) {
-								currentCardOutcome.targetPlayerIndex = (int)i;
-								break;
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// After targeting, check if card needs dice (data-driven)
-	bool needsDice = false;
-	if (currentCardOutcome.casterIndex >= 0 && currentCardOutcome.casterIndex < (int)players.size()) {
-		Player & caster = players[currentCardOutcome.casterIndex];
-		if (currentCardOutcome.cardIndex >= 0 && currentCardOutcome.cardIndex < (int)caster.hand.size()) {
-			Card playedCard = caster.hand[currentCardOutcome.cardIndex];
-			auto [rangeNum, rangeSides] = getCardRangeDice(playedCard);
-			auto [dmgNum, dmgSides] = getCardDamageDice(playedCard);
-			auto [utilNum, utilSides] = getCardUtilityDice(playedCard);
-			needsDice = ((rangeNum > 0 && rangeSides > 0) || (dmgNum > 0 && dmgSides > 0) || (utilNum > 0 && utilSides > 0));
-		}
-	}
-
-	auto impactTile = currentCardOutcome.primaryTarget;
-	if (needsDice) {
-		advanceCardState(CARD_PLAY_STATE_EFFECT_SEQUENCE);
-	} else {
-		// Visual-only: mark surrounding 8 tiles for yellow outline preview
-		VisualEvent ev = {};
-		ev.type = VE_CUSTOM;
-		ev.duration = 0.9f; // match tracer duration
-		ev.clearTilePreviewsOnComplete = true;
-		for (int dx = -1; dx <= 1; ++dx) {
-			for (int dy = -1; dy <= 1; ++dy) {
-				if (dx == 0 && dy == 0) continue;
-				int nx = impactTile.x + dx;
-				int ny = impactTile.y + dy;
-				if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT) {
-					ev.tilePreviewAdds.push_back({ nx, ny });
-				}
-			}
-		}
-		queueVisualEvent(ev);
-		// No dice needed, apply effect immediately
-		beginEffectSequence();
-		advanceCardState(CARD_PLAY_STATE_EFFECT_SEQUENCE);
-	}
-}
-
-void ofApp::handleCardDiceResult(int result, DicePurpose purpose) {
-	if (cardPlayState != CARD_PLAY_STATE_DICE) return;
-
-	// Store dice result
-	currentCardOutcome.diceResults.push_back(result);
-	currentCardOutcome.namedDiceResults[std::to_string((int)purpose)] = result;
-
-	// Check if this card needs more dice rolls (e.g., Psionic Wave needs range + damage)
-	bool needsMoreDice = false;
-
-	switch (currentCardOutcome.cardType) {
-	case CARD_PSIONIC_WAVE:
-		// Needs 2 rolls: range and damage
-		if (currentCardOutcome.diceResults.size() < 2) {
-			needsMoreDice = true;
-		}
-		break;
-	case CARD_CHAIN_LIGHTNING:
-		// Needs 2 rolls: range and damage
-		if (currentCardOutcome.diceResults.size() < 2) {
-			needsMoreDice = true;
-		}
-		break;
-	case CARD_BLOCKING_BOON:
-		// Variable number of coin flips + d20s
-		// This is handled by the old system for now
-		break;
-	default:
-		// Most cards only need 1 dice roll
-		needsMoreDice = false;
-		break;
-	}
-
-	if (!needsMoreDice) {
-		// All dice complete, move to outcome
-		advanceCardState(CARD_PLAY_STATE_EFFECT_SEQUENCE);
-	}
-}
 
 // NOTE: sendCardOutcomePacket was removed to enforce deterministic
 // processing of CARD_PLAY_STATE_OUTCOME on all peers. Outcomes are applied
@@ -52248,7 +50445,6 @@ CardPlayResult ofApp::playCard(int cardIndex, int targetX, int targetY) {
 	Card playedCard = currentPlayer.hand[cardIndex];
 
 	if (isMultiplayer) {
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "PLAY_CARD: Unit " + std::to_string(currentPlayerIndex) + " (ID:" + std::to_string(currentPlayer.playerID) + ") played '" + playedCard.name + "' at (" + std::to_string(targetX) + "," + std::to_string(targetY) + ") BaseCost:" + std::to_string(playedCard.cost));
 	}
 
 	// === INITIALIZE UNIFIED CARD OUTCOME ===
@@ -52390,37 +50586,6 @@ CardPlayResult ofApp::playCard(int cardIndex, int targetX, int targetY) {
 	}
 
 	return CARD_PLAY_RESULT_NOT_PLAYABLE;
-}
-//--------------------------------------------------------------
-glm::vec2 ofApp::getCardDisplayUIPosition(int playerIndex) {
-	float scale = getUIScaleFromHeight(ofGetHeight());
-	float handW = kCardPixelWidth * kHandCardVisualScale * getHandCardVisualBoost(ofGetHeight()) * scale;
-	float handH = kCardPixelHeight * kHandCardVisualScale * getHandCardVisualBoost(ofGetHeight()) * scale;
-
-	float deckBottomGap = std::max(0.0f, 20.0f * scale - 12.0f * scale);
-
-	int viewID = (myLocalPlayerID == 2) ? 0 : myLocalPlayerID;
-
-	bool isP0 = false;
-	if (playerIndex >= 0 && playerIndex < (int)players.size()) {
-		int ownerID = players[playerIndex].isMinion ? players[playerIndex].ownerID : players[playerIndex].playerID;
-		isP0 = (ownerID == viewID);
-	}
-
-	float x, y;
-	if (isP0) {
-		// Draw next to P0's AP counter (Bottom Left)
-		float p0_deckX = deckBottomGap;
-		x = p0_deckX + ((kCardPixelWidth * 0.45f) * scale) + 40.0f * scale;
-		y = ofGetHeight() - handH * 0.5f - 80.0f * scale;
-	} else {
-		// Draw next to P1's AP counter (Bottom Right)
-		float p1_deckX = ofGetWidth() - ((kCardPixelWidth * 0.45f) * scale) - deckBottomGap;
-		x = p1_deckX - handW - 40.0f * scale;
-		y = ofGetHeight() - handH * 0.5f - 80.0f * scale;
-	}
-
-	return glm::vec2(x, y);
 }
 //--------------------------------------------------------------
 void ofApp::createCardDisplay(const Card & card, int playerIndex, bool forceVisibleForAllPlayers) {
@@ -53045,29 +51210,6 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 		return; // we've set previews for these cards; skip generic logic
 	}
 
-	// --- MOUSE HOVER CALCULATION ---
-	glm::vec2 mouseTile = mouseToBoard(ofGetMouseX(), ofGetMouseY());
-	glm::vec2 aimDir = { 0, 0 };
-	bool isAimingOnBoard = false;
-	(void)isAimingOnBoard; // unused
-
-	if (mouseTile.x >= 0 && mouseTile.x < BOARD_WIDTH && mouseTile.y >= 0 && mouseTile.y < BOARD_HEIGHT) {
-		if (mouseTile != casterPos) {
-			isAimingOnBoard = true;
-			glm::vec2 rawDir = mouseTile - casterPos;
-			if (std::abs(rawDir.x) > std::abs(rawDir.y)) {
-				aimDir = { (rawDir.x > 0 ? 1.0f : -1.0f), 0.0f };
-			} else {
-				aimDir = { 0.0f, (rawDir.y > 0 ? 1.0f : -1.0f) };
-			}
-		}
-	}
-
-	// If a card is selected or hovered (and not dragging), force stable previews
-	// so highlights don't change as the mouse moves.
-	if (draggedCardIndex == -1 && (selectedCardIndex != -1 || hoveredCardIndex != -1)) {
-		isAimingOnBoard = false;
-	}
 	// --- ITERATE BOARD ---
 
 	for (int x = 0; x < BOARD_WIDTH; x++) {
@@ -53080,7 +51222,6 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 			// 1. Calculate Distance in Feet
 			// Face-to-Face Units * 5 = Feet
 			// Example: 4 tiles away -> 3 gaps -> 3.0 units -> 15 ft.
-			float distFeet = getFaceToFaceDistance(casterPos, targetPos) * 5.0f;
 
 			switch (card.targeting) {
 
@@ -53666,25 +51807,6 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 // Helper: determine whether clicking any of the currently targetable tiles
 // for the specified hand index could result in damaging a unit other than
 // the caster. This is used to block plays that would only ever hurt the caster.
-bool ofApp::hasValidNonSelfTargetForHandIndex(int handIndex) {
-	if (players.empty() || currentPlayerIndex < 0) return false;
-	Player & caster = players[currentPlayerIndex];
-	if (handIndex < 0 || handIndex >= (int)caster.hand.size()) return false;
-
-	Card & card = caster.hand[handIndex];
-
-	// Iterate all board tiles and check if any would affect another unit
-	for (int x = 0; x < BOARD_WIDTH; ++x) {
-		for (int y = 0; y < BOARD_HEIGHT; ++y) {
-			if (wouldAffectOtherUnit(card, currentPlayerIndex, x, y)) {
-				return true;
-			}
-		}
-	}
-
-	// No non-self damage possibility found
-	return false;
-}
 //--------------------------------------------------------------
 void ofApp::spawnFloatingText(glm::vec3 pos, std::string text, ofColor color, std::string category) {
 	float now = ofGetElapsedTimef();
@@ -53759,11 +51881,6 @@ void ofApp::applyPixelArtSettings() {
 	auto setFilterIfAllocatedTex = [&](ofTexture & t, GLint minf, GLint magf) {
 		if (t.isAllocated()) t.setTextureMinMagFilter(minf, magf);
 	};
-	auto setFilterIfAllocatedImg = [&](ofImage & img, GLint minf, GLint magf) {
-		if (img.isAllocated()) img.getTexture().setTextureMinMagFilter(minf, magf);
-	};
-	(void)setFilterIfAllocatedImg; // unused
-
 	const GLint minFilter = GL_NEAREST; // Always crisp
 	const GLint magFilter = GL_NEAREST; // Always crisp
 
@@ -53797,9 +51914,6 @@ void ofApp::applyPixelArtSettings() {
 	if (g_uiPostFbo.isAllocated()) g_uiPostFbo.getTexture().setTextureMinMagFilter(minFilter, magFilter);
 	if (g_textFbo.isAllocated()) g_textFbo.getTexture().setTextureMinMagFilter(minFilter, magFilter);
 
-	for (auto & ft : floorTextures)
-		setFilterIfAllocatedTex(ft, minFilter, magFilter);
-	// keyTextures are pixel art - don't modify (already commented out above)
 
 	if (shadowTexture.isAllocated()) shadowTexture.getTexture().setTextureMinMagFilter(minFilter, magFilter);
 	if (fireTexture.isAllocated()) fireTexture.getTexture().setTextureMinMagFilter(minFilter, magFilter);
@@ -53857,22 +51971,7 @@ void ofApp::clearHighlights() {
 }
 
 // --------------------------------------------------------------
-void ofApp::enterTargetingMode(const ofApp::TargetingContext & ctx) {
-	targetingContext = ctx;
-	updateCardInteractionState(CARD_INTERACTION_STATE_TARGETING, targetingContext.sourceCardIndex, CARD_NONE);
-	clearHighlights();
-	// If the context has a source card index, use it to prime highlights
-	calculateTargetHighlights(targetingContext.sourceCardIndex);
-}
 
-void ofApp::cancelTargetingMode() {
-	if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && targetingContext.onCancel) {
-		targetingContext.onCancel();
-	}
-	updateCardInteractionState(CARD_INTERACTION_STATE_IDLE, -1, CARD_NONE);
-	targetingContext = {}; // CRITICAL FIX: Resolves C/C++ "qualified name is not allowed" syntax error
-	clearHighlights();
-}
 
 // resolveTargetAt was removed; targeting is handled via TargetingContext callbacks
 // assigned to `targetingContext.onSelected` and `enterTargetingMode()`.
@@ -55754,42 +53853,6 @@ void ofApp::spawnTracer(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, o
 	}
 }
 
-void ofApp::spawnTracerWithAdjacent(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, const std::vector<glm::ivec2> & adjacentTiles, ofColor color, float duration) {
-	ofApp::Tracer t;
-	t.start = start;
-	t.end = end;
-	// normalize stored Y so renderer controls the visible elevation
-	t.start.y = 0.0f;
-	t.end.y = 0.0f;
-	t.impactTile = impactTile;
-	t.adjacentTiles = adjacentTiles;
-	t.startTime = ofGetElapsedTimef();
-	t.duration = duration;
-	t.color = color;
-
-	activeTracers.push_back(t);
-
-	int ownerID = 0;
-	if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-		ownerID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
-	}
-	auto pushHitCorner = [&](int cx, int cy) {
-		if (cx < 0 || cx >= BOARD_WIDTH || cy < 0 || cy >= BOARD_HEIGHT) return;
-		for (auto & sc : s_spellHitCorners) {
-			if (sc.x == cx && sc.y == cy && sc.ownerID == ownerID) {
-				sc.startTime = t.startTime;
-				sc.holdDuration = std::max(0.25f, duration);
-				return;
-			}
-		}
-		s_spellHitCorners.push_back({ cx, cy, ownerID, t.startTime, std::max(0.25f, duration), 0.20f, 0.25f });
-	};
-
-	pushHitCorner(impactTile.x, impactTile.y);
-	for (const auto & adj : adjacentTiles) {
-		pushHitCorner(adj.x, adj.y);
-	}
-}
 
 // Compute tracer endpoints: start at caster tile face midpoint toward target,
 // end at the center of the impacted tile (always the tile center in world coords).
@@ -55821,14 +53884,6 @@ void ofApp::computeTracerEndpoints(glm::vec2 rayStart, glm::vec2 rayEnd, glm::ve
 
 //--------------------------------------------------------------
 // Transform grid coords with camera flip for multiplayer perspective
-glm::vec3 ofApp::transformGridToWorld(int gx, int gy) {
-	if (shouldFlipCamera()) {
-		// Flip both X and Y for client to see opponent's side as "top"
-		gx = (BOARD_WIDTH - 1) - gx;
-		gy = (BOARD_HEIGHT - 1) - gy;
-	}
-	return gridToWorld(gx, gy);
-}
 
 //--------------------------------------------------------------
 glm::ivec2 ofApp::transformWorldToGrid(glm::vec3 worldPos) {
@@ -55840,14 +53895,6 @@ glm::ivec2 ofApp::transformWorldToGrid(glm::vec3 worldPos) {
 	return glm::ivec2(gx, gy);
 }
 
-//--------------------------------------------------------------
-int ofApp::getVisualPlayerIndex(int actualPlayerIndex) {
-	// For client (playerID=1), swap player indices visually so they always see themselves as "bottom left"
-	if (shouldFlipCamera()) {
-		return actualPlayerIndex == 0 ? 1 : 0;
-	}
-	return actualPlayerIndex;
-}
 
 //--------------------------------------------------------------
 // TARGETING HELPERS - Consolidated targeting logic to unify client preview and host validation
@@ -55872,114 +53919,7 @@ bool ofApp::tileHasOtherThan(int tx, int ty, int excludePlayerIndex) {
 	return false;
 }
 
-TargetInfo ofApp::computeTargetInfo(const Card & card, int casterIdx, int tx, int ty) {
-	TargetInfo result;
-	result.reason = VALID;
-	result.isTargetable = false;
 
-	if (casterIdx < 0 || casterIdx >= (int)players.size()) {
-		result.reason = INVALID_OUT_OF_RANGE;
-		return result;
-	}
-
-	Player & caster = players[casterIdx];
-	glm::vec2 casterTile((float)caster.x, (float)caster.y);
-	glm::vec2 targetTile((float)tx, (float)ty);
-
-	// Out of bounds
-	if (tx < 0 || tx >= BOARD_WIDTH || ty < 0 || ty >= BOARD_HEIGHT) {
-		result.reason = INVALID_OUT_OF_RANGE;
-		return result;
-	}
-
-	// Self-target check (allow only if card targeting permits)
-	if (casterTile == targetTile) {
-		if (card.type == CARD_HEAL || card.type == CARD_LESSER_HEAL || card.type == CARD_BURST_OF_LIGHT || card.type == CARD_DOUBLE_HANDED || card.type == CARD_AMNESIA || card.type == CARD_WISDOM_BOON || card.type == CARD_DISPEL) {
-			result.reason = VALID;
-			result.isTargetable = true;
-			return result;
-		}
-
-		// Special-case: if caster is in Ghost form and shares tile with another unit,
-		// allow targeting the other unit.
-		if (caster.inGhostForm) {
-			auto occupants = getTileOccupants(tx, ty);
-			if (occupants.size() > 1) {
-				// Multiple occupants: prefer non-ghost occupant
-				for (int idx : occupants) {
-					if (idx != casterIdx) {
-						result.reason = VALID;
-						result.isTargetable = true;
-						return result;
-					}
-				}
-			}
-		}
-		// Standard self-target rejection
-		result.reason = INVALID_SELF;
-		return result;
-	}
-
-	// For TARGET_LINE_OF_SIGHT_TILE cards (Magic Bolt, Heal, etc): check LOS and range
-	if (card.targeting == TARGET_LINE_OF_SIGHT_TILE) {
-		float maxRange = 9999.0f; // Default: infinite
-		if (card.type == CARD_MAGIC_BOLT && players[casterIdx].playerID == currentPlayerIndex && interactionDiceRoll > 0) {
-			maxRange = (float)interactionDiceRoll;
-		} else {
-			auto [rNum, rSides] = getCardRangeDice(card, card.numDice, card.diceSides);
-			if (rNum > 0 && rSides > 0) maxRange = (float)(rNum * rSides);
-		}
-
-		TargetInfo losInfo = isLosTargetValid(casterTile, targetTile, maxRange, card.type);
-		if (losInfo.reason != VALID && losInfo.reason != INVALID_SELF) {
-			result.reason = losInfo.reason;
-			return result;
-		}
-		result.isTargetable = losInfo.isTargetable;
-	}
-
-	// For TARGET_ADJACENT_* cards: check adjacency
-	else if (card.targeting == TARGET_ADJACENT_UNIT || card.targeting == TARGET_ADJACENT_UNIT_OR_WALL || card.targeting == TARGET_ADJACENT_OR_SELF_UNIT || card.targeting == TARGET_ADJACENT_WALL) {
-		int dist = abs(tx - caster.x) + abs(ty - caster.y);
-		if (dist != 1) {
-			result.reason = INVALID_OUT_OF_RANGE;
-			return result;
-		}
-		// Tile is adjacent; check occupancy
-		bool hasOccupant = board[tx][ty].hasPlayer;
-		bool hasWall = board[tx][ty].hasWall;
-
-		if (card.targeting == TARGET_ADJACENT_WALL || card.type == CARD_DEMOLITION || card.type == CARD_FORTIFY) {
-			result.isTargetable = hasWall;
-			if (!hasWall && hasOccupant) {
-				for (const auto & p : players) {
-					if (p.x == tx && p.y == ty && p.isWallUnit && p.health > 0) {
-						result.isTargetable = true;
-						break;
-					}
-				}
-			}
-		} else if (card.type == CARD_ROCK_CRUSH) {
-			result.isTargetable = (hasWall || (hasOccupant && !hasWall));
-		} else if (hasOccupant && !hasWall) {
-			result.isTargetable = true;
-		}
-	}
-
-	// Reject tiles with only the caster occupant (unless card explicitly allows self)
-	if (result.isTargetable && card.targeting != TARGET_SELF && card.type != CARD_DOUBLE_HANDED && card.type != CARD_AMNESIA && card.type != CARD_WISDOM_BOON) {
-		if (board[tx][ty].hasPlayer && !tileHasOtherThan(tx, ty, casterIdx)) {
-			result.isTargetable = false;
-		}
-	}
-
-	return result;
-}
-
-bool ofApp::wouldAffectOtherUnit(const Card & card, int casterIdx, int tx, int ty) {
-	TargetInfo info = computeTargetInfo(card, casterIdx, tx, ty);
-	return info.isTargetable && info.reason == VALID;
-}
 bool ofApp::hasAssistantRerollAvailable(int playerIndex, int atX, int atY) {
 	if (!g_modifierExperimentalBalancing) return false;
 	if (playerIndex < 0 || playerIndex >= (int)players.size()) return false;
@@ -56296,12 +54236,6 @@ int ofApp::getGameRandom(int min, int max) {
 	return min + (int)roll;
 }
 //--------------------------------------------------------------
-bool ofApp::diceVisualsFinishedAndLinger() const {
-	// Return true the exact millisecond the dice stop spinning.
-	// Do NOT wait for the text popup to disappear, so control is returned instantly!
-	return std::none_of(activeDiceRolls.begin(), activeDiceRolls.end(), [](const DiceRoll & r) { return !r.isFinishedVisual; });
-}
-//--------------------------------------------------------------
 std::vector<Player *> ofApp::findCleaveTargets(glm::vec2 direction) {
 	std::vector<Player *> hittablePlayers;
 	if (players.empty() || currentPlayerIndex < 0) return hittablePlayers;
@@ -56434,14 +54368,6 @@ void ofApp::drawDispelUI() {
 	// FIX: Use unified menu overlay to dim the text properly
 	drawMenuOverlay();
 
-	// Debug: capture a one-time screenshot of the draft screen to inspect visual issues
-	static bool savedDraftScreenshot = false;
-	if (!savedDraftScreenshot) {
-		savedDraftScreenshot = true;
-		std::string out = "debug_draft.png";
-		ofSaveScreen(out);
-		ofLogNotice("DraftDebug") << "Saved draft screenshot: " << out;
-	}
 
 	// Background
 	ofSetColor(50, 50, 50, 255 * g_menuAlphaMult);
@@ -56525,17 +54451,6 @@ void ofApp::addTimeBonusToTurn(int actorIndex, int seconds) {
 }
 
 //--------------------------------------------------------------
-void ofApp::drawMenuBackground(const ofRectangle & menuRect, float cornerRadius) {
-	ofSetColor(50, 50, 50, 255);
-	ofDrawRectRounded(menuRect, cornerRadius);
-}
-//--------------------------------------------------------------
-void ofApp::drawMenuTitle(const string & title, const ofRectangle & menuRect, float yOffset) {
-	ofSetColor(ofColor::white);
-	ofRectangle titleBox = uiFont.getStringBoundingBox(title, 0, 0);
-	SafeDrawText(uiFont, title, menuRect.getCenter().x - titleBox.width / 2, menuRect.y + yOffset);
-}
-//--------------------------------------------------------------
 void ofApp::drawCardSpawnerUI() {
 	drawMenuOverlay();
 	float barWidth = 600.0f;
@@ -56583,7 +54498,6 @@ void ofApp::drawCardSpawnerUI() {
 
 	// Minus button
 	cardSpawnerMinusButton.set(quantityX, btnY, btnSize, btnSize);
-	if (cardSpawnerMinusButton.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "spawn_minus";
 	ofSetColor(60, 60, 60);
 	ofDrawRectRounded(cardSpawnerMinusButton, 5);
 	ofSetColor(ofColor::white);
@@ -56601,7 +54515,6 @@ void ofApp::drawCardSpawnerUI() {
 
 	// Plus button
 	cardSpawnerPlusButton.set(plusX, btnY, btnSize, btnSize);
-	if (cardSpawnerPlusButton.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "spawn_plus";
 	ofSetColor(60, 60, 60);
 	ofDrawRectRounded(cardSpawnerPlusButton, 5);
 	ofSetColor(ofColor::white);
@@ -56611,7 +54524,6 @@ void ofApp::drawCardSpawnerUI() {
 	float encBtnWidth = 40.0f;
 	float closeBtnX = barX + barWidth - 40;
 	cardSpawnerEncyclopediaButton.set(closeBtnX - encBtnWidth - 6, btnY, encBtnWidth, btnSize);
-	if (cardSpawnerEncyclopediaButton.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "spawn_ency";
 	ofSetColor(70, 50, 100);
 	ofDrawRectRounded(cardSpawnerEncyclopediaButton, 5);
 	// Draw 3 horizontal lines (hamburger menu icon)
@@ -56628,7 +54540,6 @@ void ofApp::drawCardSpawnerUI() {
 
 	// Close button (X)
 	cardSpawnerCloseButton.set(closeBtnX, btnY, btnSize, btnSize);
-	if (cardSpawnerCloseButton.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "spawn_close";
 	ofSetColor(100, 40, 40);
 	ofDrawRectRounded(cardSpawnerCloseButton, 5);
 	ofSetColor(ofColor::white);
@@ -56651,7 +54562,6 @@ void ofApp::drawCardSpawnerUI() {
 			if (itemRect.inside(ofGetMouseX(), ofGetMouseY())) {
 				ofSetColor(70, 70, 100);
 				ofDrawRectRounded(itemRect, 4);
-				g_hoveredButtonId = "spawn_item_" + ofToString(i);
 			}
 
 			ofSetColor(ofColor::white);
@@ -56691,7 +54601,6 @@ void ofApp::drawCardEncyclopediaUI() {
 	encyclopediaCloseButton.set(panelX + panelWidth - 45, panelY + 10, 30, 30);
 
 	// --- OPTIMIZED CACHED MOUSE CALL ---
-	if (encyclopediaCloseButton.inside(mx, my)) g_hoveredButtonId = "ency_close";
 	ofSetColor(100, 40, 40);
 	ofDrawRectRounded(encyclopediaCloseButton, 5);
 	ofSetColor(ofColor::white);
@@ -56921,7 +54830,6 @@ void ofApp::drawCardEncyclopediaUI() {
 	// --- OPTIMIZED CACHED MOUSE CALL ---
 	if (encyclopediaAcceptButton.inside(mx, my)) {
 		ofSetColor(0, 200, 0);
-		g_hoveredButtonId = "ency_accept";
 	}
 	ofDrawRectRounded(encyclopediaAcceptButton, 8);
 
@@ -57218,138 +55126,6 @@ void ofApp::drawExpandingAOERings(float surfaceY) {
 	}
 }
 
-//--------------------------------------------------------------
-void ofApp::drawOpponentMenu() {
-	drawMenuOverlay();
-	safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-	ofSetColor(0, 0, 0, 100);
-	ofDrawRectangle(0, 0, ofGetWidth(), ofGetHeight());
-
-	auto drawHoverGlow = [&](const ofRectangle & rect) {
-		ofPushStyle();
-		ofNoFill();
-		ofSetColor(255, 255, 255, 220); // Bright white glow
-		ofSetLineWidth(5.0f);
-		ofDrawRectRounded(rect.x - 2, rect.y - 2, rect.width + 4, rect.height + 4, 12);
-		safePopStyle();
-	};
-
-	int hover = opponentInteraction.hoveredChoice;
-
-	// Standard Math
-	float w = 720.0f, h = 360.0f;
-	float mx = ofGetWidth() / 2.0f - w / 2.0f;
-	float my = ofGetHeight() / 2.0f - h / 2.0f;
-	ofRectangle menuRect(mx, my, w, h);
-	float pad = 24.0f, cardH = 160.0f, spacing = 28.0f;
-	float availableW = w - pad * 2.0f - spacing;
-	float cardW = std::min(520.0f, availableW / 2.0f);
-
-	ofRectangle btn1(mx + pad, my + h - pad - cardH, cardW, cardH);
-	ofRectangle btn2(mx + pad + cardW + spacing, my + h - pad - cardH, cardW, cardH);
-
-	if (opponentInteraction.type == 1) {
-		bool isSelfTarget = (opponentInteraction.targetIndex >= 0 && opponentInteraction.targetIndex < (int)players.size() && currentPlayerIndex >= 0 && opponentInteraction.targetIndex == currentPlayerIndex);
-		int deckSize = 0;
-		if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) deckSize = (int)players[currentPlayerIndex].deck.size();
-
-		string title = "Wisdom Boon";
-		string desc = "Effect Strength: " + ofToString(deckSize) + " (Deck Size)";
-		ofColor magicAccent(180, 140, 230);
-		ofColor blockAccent(120, 120, 120);
-
-		if (isSelfTarget) {
-			drawCardChoicePanel(menuRect, title, desc, btn1, btn2, "Gain Block", "", blockAccent, blockAccent, false, false);
-			if (hover == 1) drawHoverGlow(btn1);
-		} else {
-			drawCardChoicePanel(menuRect, title, desc, btn1, btn2, "Deal Magic Dmg", "", magicAccent, magicAccent, false, false);
-			if (hover == 1) drawHoverGlow(btn1);
-		}
-	} else if (opponentInteraction.type == 2) {
-		bool selfTarget = (opponentInteraction.targetIndex >= 0 && opponentInteraction.targetIndex < (int)players.size() && currentPlayerIndex >= 0 && opponentInteraction.targetIndex == currentPlayerIndex);
-		bool healEnabled = true;
-		if (opponentInteraction.targetIndex >= 0 && opponentInteraction.targetIndex < (int)players.size()) {
-			healEnabled = (players[opponentInteraction.targetIndex].health < players[opponentInteraction.targetIndex].maxHealth);
-		}
-
-		drawCardChoicePanel(menuRect, "Burst of Light", "Waiting for player to choose...",
-			btn1, btn2,
-			selfTarget ? "Cannot Damage Self" : "Deal 3 Holy",
-			healEnabled ? "Heal 3 HP" : "Target Full HP",
-			ofColor(255, 213, 79), ofColor(144, 238, 144), false, false);
-
-		if (hover == 1)
-			drawHoverGlow(btn1);
-		else if (hover == 2 && healEnabled)
-			drawHoverGlow(btn2);
-	} else if (opponentInteraction.type == 3) {
-		drawCardChoicePanel(menuRect, "Double-Handed", "Waiting for player to choose...",
-			btn1, btn2, "Punch", "Block",
-			ofColor(200, 100, 100), ofColor(100, 150, 200), false, false);
-
-		if (hover == 1)
-			drawHoverGlow(btn1);
-		else if (hover == 2)
-			drawHoverGlow(btn2);
-	} else if (opponentInteraction.type == 4) {
-		int dmgAmount = 5;
-		for (auto it = players[currentPlayerIndex].playedCardsPile.rbegin(); it != players[currentPlayerIndex].playedCardsPile.rend(); ++it) {
-			if (it->type == CARD_MAGIC_BLAST && it->baseDamage > 0) {
-				dmgAmount = it->baseDamage;
-				break;
-			}
-		}
-
-		string desc = "Waiting for player to choose... (" + ofToString(magicBlastChoicesRemaining) + " left)";
-		drawCardChoicePanel(menuRect, "Magic Blast", desc,
-			btn1, btn2, "Take " + ofToString(dmgAmount) + " Damage", "Remove Top Card",
-			ofColor::indianRed, ofColor::darkSlateBlue, false, false);
-
-		if (hover == 1)
-			drawHoverGlow(btn1);
-		else if (hover == 2)
-			drawHoverGlow(btn2);
-	} else if (opponentInteraction.type == 5) {
-		string title = "Materialized in Wall";
-		string desc = "Waiting for player to choose a tile...";
-		float fw = 520, fh = 200;
-		float fx = ofGetWidth() / 2 - fw / 2, fy = ofGetHeight() / 2 - fh / 2;
-		ofRectangle mRect(fx, fy, fw, fh);
-		ofSetColor(30, 30, 40, 240);
-		ofDrawRectRounded(mRect, 12);
-		ofSetColor(ofColor::white);
-		ofRectangle tbox = uiFont.getStringBoundingBox(title, 0, 0);
-		SafeDrawText(uiFont, title, mRect.getCenter().x - tbox.getWidth() / 2, mRect.y + 48);
-		ofRectangle dbox = uiFont.getStringBoundingBox(desc, 0, 0);
-		SafeDrawText(uiFont, desc, mRect.getCenter().x - dbox.getWidth() / 2, mRect.y + 88);
-	} else if (opponentInteraction.type == 6) { // <--- ADD THIS BLOCK
-		string title = "Renewed Inspiration";
-		string desc = "Waiting for player to select cards...";
-		float fw = 520, fh = 200;
-		float fx = ofGetWidth() / 2 - fw / 2, fy = ofGetHeight() / 2 - fh / 2;
-		ofRectangle mRect(fx, fy, fw, fh);
-		ofSetColor(30, 30, 40, 240);
-		ofDrawRectRounded(mRect, 12);
-		ofSetColor(ofColor::white);
-		ofRectangle tbox = uiFont.getStringBoundingBox(title, 0, 0);
-		SafeDrawText(uiFont, title, mRect.getCenter().x - tbox.getWidth() / 2, mRect.y + 48);
-		ofRectangle dbox = uiFont.getStringBoundingBox(desc, 0, 0);
-		SafeDrawText(uiFont, desc, mRect.getCenter().x - dbox.getWidth() / 2, mRect.y + 88);
-	} else if (opponentInteraction.type == MENU_MAGIC_HAND_RELOCATE) {
-		string title = "Pushed by Magic Hand";
-		string desc = "Waiting for opponent to choose an escape tile...";
-		float fw = 520, fh = 200;
-		float fx = ofGetWidth() / 2 - fw / 2, fy = ofGetHeight() / 2 - fh / 2;
-		ofRectangle mRect(fx, fy, fw, fh);
-		ofSetColor(30, 30, 40, 240);
-		ofDrawRectRounded(mRect, 12);
-		ofSetColor(ofColor::white);
-		ofRectangle tbox = uiFont.getStringBoundingBox(title, 0, 0);
-		SafeDrawText(uiFont, title, mRect.getCenter().x - tbox.getWidth() / 2, mRect.y + 48);
-		ofRectangle dbox = uiFont.getStringBoundingBox(desc, 0, 0);
-		SafeDrawText(uiFont, desc, mRect.getCenter().x - dbox.getWidth() / 2, mRect.y + 88);
-	}
-}
 // Helper: member equivalent of the local applyDamage lambda used in playCard
 bool ofApp::applyDamageTo(Player & target, int damage, DamageType type, int attackerIndex) {
 	string typeLabel = "";
@@ -57516,7 +55292,6 @@ void ofApp::drawCardChoicePanel(const ofRectangle & panelRect,
 
 	// Draw primary card panel
 	if (primaryEnabled) {
-		if (primaryRect.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "panel_primary";
 		ofSetColor(primaryAccent.r, primaryAccent.g, primaryAccent.b, 255 * g_menuAlphaMult);
 	} else
 		ofSetColor(90, 90, 90, 255 * g_menuAlphaMult);
@@ -57532,7 +55307,6 @@ void ofApp::drawCardChoicePanel(const ofRectangle & panelRect,
 	// Draw secondary card panel if present
 	if (!secondaryLabel.empty()) {
 		if (secondaryEnabled) {
-			if (secondaryRect.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "panel_secondary";
 			ofSetColor(secondaryAccent.r, secondaryAccent.g, secondaryAccent.b, 255 * g_menuAlphaMult);
 		} else
 			ofSetColor(90, 90, 90, 255 * g_menuAlphaMult);
@@ -57643,7 +55417,6 @@ void ofApp::drawOptionCards(const ofRectangle & panelRect,
 		outRects.push_back(br);
 
 		bool en = (i < (int)enabled.size()) ? enabled[i] : true;
-		if (en && br.inside(ofGetMouseX(), ofGetMouseY())) g_hoveredButtonId = "opt_card_" + ofToString(i);
 		ofColor accent = (i < (int)accents.size()) ? accents[i] : ofColor(120, 120, 120);
 		if (en)
 			ofSetColor(accent.r, accent.g, accent.b, 255 * g_menuAlphaMult);
@@ -57671,76 +55444,6 @@ glm::vec2 ofApp::worldToGrid(glm::vec3 worldPos) {
 
 //--------------------------------------------------------------
 // Returns true if the ray is clear, false if blocked
-bool ofApp::checkRayPhysics(glm::vec2 rayStart, glm::vec2 rayEnd) {
-	int x = (int)floor(rayStart.x);
-	int y = (int)floor(rayStart.y);
-	int endX = (int)floor(rayEnd.x);
-	int endY = (int)floor(rayEnd.y);
-
-	if (x == endX && y == endY) return true;
-
-	float dx = rayEnd.x - rayStart.x;
-	float dy = rayEnd.y - rayStart.y;
-	int stepX = (dx > 0) ? 1 : ((dx < 0) ? -1 : 0);
-	int stepY = (dy > 0) ? 1 : ((dy < 0) ? -1 : 0);
-
-	// DDA Math: Perfectly tracks which tile borders we cross (always positive distance to next border)
-	float tMaxX = (stepX > 0) ? (floor(rayStart.x) + 1.0f - rayStart.x) / std::abs(dx)
-							  : ((stepX < 0) ? (rayStart.x - floor(rayStart.x)) / std::abs(dx) : FLT_MAX);
-	float tMaxY = (stepY > 0) ? (floor(rayStart.y) + 1.0f - rayStart.y) / std::abs(dy)
-							  : ((stepY < 0) ? (rayStart.y - floor(rayStart.y)) / std::abs(dy) : FLT_MAX);
-
-	float tDeltaX = (stepX != 0) ? 1.0f / std::abs(dx) : FLT_MAX;
-	float tDeltaY = (stepY != 0) ? 1.0f / std::abs(dy) : FLT_MAX;
-
-	auto isObstacle = [&](int qx, int qy) {
-		if (qx < 0 || qx >= BOARD_WIDTH || qy < 0 || qy >= BOARD_HEIGHT) return true;
-		return (board[qx][qy].hasWall || board[qx][qy].hasPlayer);
-	};
-
-	int steps = 0;
-
-	while ((x != endX || y != endY) && steps < 1000) {
-		steps++;
-
-		if (std::abs(tMaxX - tMaxY) < 0.0001f) {
-			// Perfect Diagonal crossing
-			if (isObstacle(x + stepX, y) && isObstacle(x, y + stepY)) {
-				return false; // Diagonal pinch!
-			}
-			x += stepX;
-			y += stepY;
-			tMaxX += tDeltaX;
-			tMaxY += tDeltaY;
-		} else if (tMaxX < tMaxY) {
-			x += stepX;
-			tMaxX += tDeltaX;
-		} else {
-			y += stepY;
-			tMaxY += tDeltaY;
-		}
-
-		if (x == endX && y == endY) break;
-
-		// The ray cannot hit anything in the middle
-		if (isObstacle(x, y)) return false;
-
-		// THE GAP RULE
-		// If the tile is blocked on BOTH sides, the ray must be perfectly straight
-		bool blockLeft = isObstacle(x - 1, y);
-		bool blockRight = isObstacle(x + 1, y);
-		bool blockUp = isObstacle(x, y - 1);
-		bool blockDown = isObstacle(x, y + 1);
-
-		if (blockLeft && blockRight) {
-			if (std::abs(dx) > 0.001f) return false; // Squeezing horizontally through a vertical gap
-		}
-		if (blockUp && blockDown) {
-			if (std::abs(dy) > 0.001f) return false; // Squeezing vertically through a horizontal gap
-		}
-	}
-	return true;
-}
 
 ofApp::LosResult ofApp::getClearLosRay(glm::vec2 casterTile, glm::vec2 targetTile, CardType cardType) {
 	// Return floats for the visualizer, but use 100% deterministic integers for logic
@@ -58152,18 +55855,6 @@ int ofApp::isGapTile(glm::vec2 tile) {
 	return 0;
 }
 //--------------------------------------------------------------
-glm::vec2 ofApp::getClosestPointOnLineSegment(glm::vec2 p, glm::vec2 start, glm::vec2 end) {
-	glm::vec2 lineVec = end - start;
-	float lenSq = glm::dot(lineVec, lineVec);
-	if (lenSq < 1e-5f) return start;
-
-	glm::vec2 pVec = p - start;
-	float t = glm::dot(pVec, lineVec) / lenSq;
-	t = std::max(0.0f, std::min(1.0f, t));
-
-	return start + lineVec * t;
-}
-//--------------------------------------------------------------
 int ofApp::getRequiredRollForDistance(glm::vec2 casterTile, glm::vec2 targetTile) {
 	long long distSq = getFaceToFaceDistanceSquaredScaled(casterTile, targetTile);
 	if (distSq <= 0) return 1;
@@ -58274,38 +55965,6 @@ long long ofApp::getFaceToFaceDistanceSquaredScaled(glm::vec2 casterTile, glm::v
 		}
 	}
 	return best;
-}
-//--------------------------------------------------------------
-bool ofApp::isOrthogonalPathBlocked(glm::vec2 start, glm::vec2 end) {
-	int x1 = (int)start.x;
-	int y1 = (int)start.y;
-	int x2 = (int)end.x;
-	int y2 = (int)end.y;
-
-	// 1. Vertical Check (Same Column)
-	if (x1 == x2) {
-		int minY = std::min(y1, y2);
-		int maxY = std::max(y1, y2);
-		// Check every tile strictly between start and end
-		for (int y = minY + 1; y < maxY; y++) {
-			if (isTileWall(x1, y)) return true; // Blocked!
-		}
-		return false; // Path clear
-	}
-
-	// 2. Horizontal Check (Same Row)
-	if (y1 == y2) {
-		int minX = std::min(x1, x2);
-		int maxX = std::max(x1, x2);
-		// Check every tile strictly between start and end
-		for (int x = minX + 1; x < maxX; x++) {
-			if (isTileWall(x, y1)) return true; // Blocked!
-		}
-		return false; // Path clear
-	}
-
-	// Not orthogonal (Diagonal or Angled), so this check doesn't apply
-	return false;
 }
 //--------------------------------------------------------------
 void ofApp::updateDebugRects() {
@@ -58461,9 +56120,6 @@ void ofApp::cleanupGame() {
 			s_circleIdleClock[cx][cy] = 0.0f;
 		}
 	}
-	s_spellHitCorners.clear();
-	s_splashAlpha = 0.0f;
-	memset(s_splashTiles, 0, sizeof(s_splashTiles));
 	s_spellHitCorners.clear();
 	s_splashAlpha = 0.0f;
 	memset(s_splashTiles, 0, sizeof(s_splashTiles));
@@ -58645,7 +56301,6 @@ void ofApp::cleanupGame() {
 	skippedOptimisticCommands.clear();
 
 	g_isSpectator = false;
-	g_isSpectator = false;
 	g_isSimulatedMultiplayer = false;
 
 	isChatOpen = false;
@@ -58675,12 +56330,6 @@ void ofApp::cleanupGame() {
 	s_campaignRewardSelectedIdx = -1;
 	for (int i = 0; i < 4; ++i)
 		g_playerCustomSkins[i] = "Wizard";
-	s_isCampaignMode = false;
-	s_campaignMatchResultProcessed = false;
-	s_campaignRewardDraftActive = false;
-	s_campaignRewardPicksLeft = 0;
-	s_campaignRewardOptions.clear();
-	s_campaignRewardSelectedIdx = -1;
 	g_isDraw = false;
 	g_modifierFogOfWar = false;
 	g_modifierCustomMaxHP = false;
@@ -59534,9 +57183,6 @@ void ofApp::applyActiveCardSet(bool useBalanced) {
 	g_cardTemplateRecords = src.templateRecords;
 	clearTextCaches();
 
-	if (titleFont.isLoaded()) {
-		g_uniformBottomTextScale = computeUniformBottomTextScale(titleFont, g_cardLayout);
-	}
 }
 
 void ofApp::loadCardData(const std::string & filePath) {
@@ -59796,46 +57442,6 @@ CardType ofApp::stringToCardType(const std::string & str) {
 	return CARD_NONE;
 }
 
-TargetingType ofApp::stringToTargetingType(const std::string & str) {
-	if (str == "TARGET_ADJACENT_UNIT") return TARGET_ADJACENT_UNIT;
-	if (str == "TARGET_SELF") return TARGET_SELF;
-	if (str == "TARGET_LINEAR_PIERCE") return TARGET_LINEAR_PIERCE;
-	if (str == "TARGET_CLEAVE_ADJACENT") return TARGET_CLEAVE_ADJACENT;
-	if (str == "TARGET_ADJACENT_OR_SELF_UNIT") return TARGET_ADJACENT_OR_SELF_UNIT;
-	if (str == "TARGET_LINE_OF_SIGHT_TILE") return TARGET_LINE_OF_SIGHT_TILE;
-	if (str == "TARGET_ADJACENT_UNIT_OR_WALL") return TARGET_ADJACENT_UNIT_OR_WALL;
-	if (str == "TARGET_EMPTY_ADJACENT") return TARGET_EMPTY_ADJACENT;
-	if (str == "TARGET_EMPTY_TILE") return TARGET_EMPTY_TILE;
-	if (str == "TARGET_ADJACENT_WALL") return TARGET_ADJACENT_WALL;
-	return TARGET_NONE;
-}
-
-DamageType ofApp::stringToDamageType(const std::string & str) {
-	if (str == "DAMAGE_PIERCING") return DAMAGE_PIERCING;
-	if (str == "DAMAGE_MAGIC") return DAMAGE_MAGIC;
-	if (str == "DAMAGE_FIRE") return DAMAGE_FIRE;
-	if (str == "DAMAGE_ELECTRIC") return DAMAGE_ELECTRIC;
-	if (str == "DAMAGE_HOLY") return DAMAGE_HOLY;
-	if (str == "DAMAGE_POISON") return DAMAGE_POISON;
-	return DAMAGE_PHYSICAL;
-}
-
-int ofApp::stringToStatusType(const std::string & str) {
-	if (str == "STATUS_ADD_POISON") return STATUS_ADD_POISON;
-	if (str == "STATUS_STRENGTHEN_ELEMENTS") return STATUS_STRENGTHEN_ELEMENTS;
-	if (str == "STATUS_POISONED") return STATUS_POISONED;
-	if (str == "STATUS_ON_FIRE") return STATUS_ON_FIRE;
-	if (str == "STATUS_PARALYZED") return STATUS_PARALYZED;
-	if (str == "STATUS_GHOST_FORM") return STATUS_GHOST_FORM;
-	if (str == "STATUS_TORTOISE_FORM") return STATUS_TORTOISE_FORM;
-	if (str == "STATUS_REGENERATING") return STATUS_REGENERATING;
-	if (str == "STATUS_REPLICATE_QUEUED") return STATUS_REPLICATE_QUEUED;
-	if (str == "STATUS_NEXT_TURN_EXTRA_DRAW") return STATUS_NEXT_TURN_EXTRA_DRAW;
-	if (str == "STATUS_NEXT_TURN_D10AP") return STATUS_NEXT_TURN_D10AP;
-	if (str == "STATUS_NEXT_TURN_BONUS_DICE") return STATUS_NEXT_TURN_BONUS_DICE;
-	if (str == "STATUS_SLEEP") return STATUS_SLEEP;
-	return STATUS_NONE;
-}
 
 //--------------------------------------------------------------
 void ofApp::drawMinionStatusBars(Player & minion, const std::string & name, float x, float y, float totalWidth, float preferredHpWidth, bool alignRight) {
@@ -60373,11 +57979,6 @@ void ofApp::drawMinionManagerUI() {
 		}
 	}
 }
-//--------------------------------------------------------------
-void ofApp::cancelMagicHand() {
-	updateCardInteractionState(CARD_INTERACTION_STATE_IDLE, -1, CARD_NONE);
-	interactingCardIndex = -1;
-}
 
 static void drawGuideMiniDiceRow(
 	const std::vector<int> & diceSidesList,
@@ -60521,8 +58122,6 @@ void ofApp::drawEncyclopediaState() {
 	bool hovMode = s_guideModeRowRect.inside(mx, my);
 	bool hovModeL = s_guideModeLeftBtn.inside(mx, my);
 	bool hovModeR = s_guideModeRightBtn.inside(mx, my);
-	if (hovMode) g_hoveredButtonId = "guide_mode_toggle";
-
 	ofSetColor(s_guideRebalancedMode ? ofColor(30, 110, 40, 38) : (hovMode ? ofColor(40, 30, 25, 32) : ofColor(40, 30, 25, 16)));
 	ofDrawRectRounded(s_guideModeRowRect, 4.0f);
 	ofNoFill();
@@ -60548,8 +58147,6 @@ void ofApp::drawEncyclopediaState() {
 	auto drawSubTabItem = [&](const ofRectangle & r, const std::string & text, int tabIdx) {
 		bool active = (s_bookRulesTab == tabIdx);
 		bool hov = r.inside(mx, my);
-		if (hov) g_hoveredButtonId = "subtab_" + std::to_string(tabIdx);
-
 		if (active) {
 			ofSetColor(40, 30, 25, 45);
 			ofDrawRectRounded(r, 6.0f);
@@ -60787,7 +58384,6 @@ void ofApp::drawEncyclopediaState() {
 
 			s_bookEffectsTurnLeftCorner.set(0, 0, 0, 0);
 			bool hov = s_bookEffectsTurnRightCorner.inside(mx, my);
-			if (hov) g_hoveredButtonId = "effects_next_page";
 			drawPixelTextCentered(uiFont, "Buffs & Defences >", s_bookEffectsTurnRightCorner.getCenter().x, s_bookEffectsTurnRightCorner.getCenter().y, kBookSubheaderScale, hov ? ofColor(140, 80, 40) : ink);
 		} else if (s_bookEffectsPage == 1) {
 			drawBookSectionUnderline(uiFont, "BUFFS", leftX, lY, kBookSubheaderScale, kBookBodyScale, 90.0f, ink);
@@ -60813,11 +58409,9 @@ void ofApp::drawEncyclopediaState() {
 			drawIconEntryList(rightDefences, rightX, rY, maxW_Right);
 
 			bool hovL = s_bookEffectsTurnLeftCorner.inside(mx, my);
-			if (hovL) g_hoveredButtonId = "effects_prev_page";
 			drawPixelTextCentered(uiFont, "< Statuses", s_bookEffectsTurnLeftCorner.getCenter().x, s_bookEffectsTurnLeftCorner.getCenter().y, kBookSubheaderScale, hovL ? ofColor(140, 80, 40) : ink);
 
 			bool hovR = s_bookEffectsTurnRightCorner.inside(mx, my);
-			if (hovR) g_hoveredButtonId = "effects_next_page";
 			drawPixelTextCentered(uiFont, "Keywords >", s_bookEffectsTurnRightCorner.getCenter().x, s_bookEffectsTurnRightCorner.getCenter().y, kBookSubheaderScale, hovR ? ofColor(140, 80, 40) : ink);
 		} else {
 			drawBookSectionUnderline(uiFont, "COMBAT KEYWORDS", leftX, lY, kBookSubheaderScale, kBookBodyScale, 175.0f, ink);
@@ -60841,7 +58435,6 @@ void ofApp::drawEncyclopediaState() {
 
 			s_bookEffectsTurnRightCorner.set(0, 0, 0, 0);
 			bool hov = s_bookEffectsTurnLeftCorner.inside(mx, my);
-			if (hov) g_hoveredButtonId = "effects_prev_page";
 			drawPixelTextCentered(uiFont, "< Defences", s_bookEffectsTurnLeftCorner.getCenter().x, s_bookEffectsTurnLeftCorner.getCenter().y, kBookSubheaderScale, hov ? ofColor(140, 80, 40) : ink);
 		}
 
@@ -61196,7 +58789,6 @@ void ofApp::drawEncyclopediaState() {
 
 		if (s_bookMinionPage > 0) {
 			bool hov = s_bookTurnLeftCorner.inside(mx, my);
-			if (hov) g_hoveredButtonId = "minion_prev_page";
 			drawPixelTextCentered(uiFont, "< Prev", s_bookTurnLeftCorner.getCenter().x, s_bookTurnLeftCorner.getCenter().y, kBookSubheaderScale, hov ? ofColor(140, 80, 40) : ink);
 		} else {
 			s_bookTurnLeftCorner.set(0, 0, 0, 0);
@@ -61204,7 +58796,6 @@ void ofApp::drawEncyclopediaState() {
 
 		if (s_bookMinionPage < s_bookMinionTotalPages - 1) {
 			bool hov = s_bookTurnRightCorner.inside(mx, my);
-			if (hov) g_hoveredButtonId = "minion_next_page";
 			drawPixelTextCentered(uiFont, "Next >", s_bookTurnRightCorner.getCenter().x, s_bookTurnRightCorner.getCenter().y, kBookSubheaderScale, hov ? ofColor(140, 80, 40) : ink);
 		} else {
 			s_bookTurnRightCorner.set(0, 0, 0, 0);
@@ -61256,7 +58847,6 @@ void ofApp::drawEncyclopediaState() {
 			bool hov = itemR.inside(mx, my);
 			if (hov) {
 				newHoveredCardIdx = (int)i;
-				g_hoveredButtonId = "card_c1_" + std::to_string(i);
 			}
 			drawPixelTextBaseline(uiFont, line, cX + (hov ? 4.0f : 0.0f), cY, scale1, hov ? ofColor(150, 70, 30) : ink);
 		}
@@ -61279,7 +58869,6 @@ void ofApp::drawEncyclopediaState() {
 			bool hov = itemR.inside(mx, my);
 			if (hov) {
 				newHoveredCardIdx = 100 + (int)i;
-				g_hoveredButtonId = "card_c2_" + std::to_string(i);
 			}
 			drawPixelTextBaseline(uiFont, line, cX + (hov ? 4.0f : 0.0f), cY, scale23, hov ? ofColor(90, 95, 105) : ink);
 		}
@@ -61297,7 +58886,6 @@ void ofApp::drawEncyclopediaState() {
 			bool hov = itemR.inside(mx, my);
 			if (hov) {
 				newHoveredCardIdx = 200 + (int)i;
-				g_hoveredButtonId = "card_c3_" + std::to_string(i);
 			}
 			drawPixelTextBaseline(uiFont, line, cX + (hov ? 4.0f : 0.0f), cY, scale23, hov ? ofColor(160, 120, 25) : ink);
 		}
@@ -61454,7 +59042,6 @@ void ofApp::generateDraftOptions(int classTier, const std::vector<int> * forcedI
 		}
 		ofLogNotice("Draft") << "generateDraftOptions: class=" << classTier << " chosenPoolIdx=[" << idxs << "] names=[" << names << "]";
 		if (isMultiplayer) {
-			writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "GENERATE_DRAFT_OPTIONS: Class=" + std::to_string(classTier) + " PoolIdx=[" + idxs + "] Cards=[" + names + "]");
 		}
 	}
 
@@ -61504,250 +59091,7 @@ void ofApp::generateDraftOptions(int classTier, const std::vector<int> * forcedI
 }
 
 // Apply authoritative option indices sent by host (clients call this when receiving DraftOptionsPacket)
-void ofApp::applyDraftOptionsFromPool(int classTier, const std::vector<int> & indices, int picksRemaining, int draftingPlayerIdx) {
-	int previousDraftPlayer = draftPlayerIndex;
-	draftOptions.clear();
-	currentDraftClassTier = classTier;
-	// --- FIX: Correct vector initialization syntax ---
-	currentDraftOptionPoolIndices = { -1, -1, -1 };
-	const std::vector<Card> * pool = &class1Cards;
-	if (classTier == 2) pool = &class2Cards;
-	if (classTier == 3) pool = &class3Cards;
 
-	// --- FIX: Logic Safety Check ---
-	if (pool->empty()) {
-		ofLogError("Draft") << "CRITICAL: Card pool for Class " << classTier << " is empty on Client! Check cards.json.";
-		return; // Avoid crashing or applying invalid indices
-	}
-
-	// If we've already completed the initial draft and are in gameplay (and
-	// this isn't an in-game draft), ignore late DraftOptions so we don't
-	// re-enter drafting on the client. However, if the packet carries a
-	// non-zero classTier, it represents a new drafting phase (e.g. Class 2
-	// or an in-game key draft) and must be applied.
-	if (initialDraftComplete && currentState == STATE_GAMEPLAY && !isInGameDraft && classTier == 0) {
-		ofLogNotice("Draft") << "applyDraftOptionsFromPool: ignoring late DraftOptions (gameplay active, no tier).";
-		return;
-	}
-
-	int slot = 0;
-	for (int idx : indices) {
-		if (idx >= 0 && idx < (int)pool->size()) {
-			draftOptions.push_back((*pool)[idx]);
-			if (slot < 3) currentDraftOptionPoolIndices[slot] = idx;
-			slot++;
-		}
-	}
-
-	// --- FIX: Authoritatively apply ALL state from the packet ---
-	draftPicksRemaining = picksRemaining;
-	draftPlayerIndex = draftingPlayerIdx;
-	lastDraftOptionsPlayer = draftingPlayerIdx;
-	const bool isFirstInitialDraftReveal = (!initialDraftComplete && classTier == 1 && draftStage == 0);
-	if (turnTimerEnabled && (previousDraftPlayer != draftingPlayerIdx || isFirstInitialDraftReveal)) {
-		if (!isInGameDraft) { // Only reset timer for regular drafts, not in-game drafts
-			turnStartFrame = (int)simulationFrame;
-		}
-	}
-	selectedDraftIndices.clear();
-
-	if (currentState == STATE_PAUSED) {
-		pausedFromState = STATE_DRAFTING;
-	} else {
-		currentState = STATE_DRAFTING; // Force state transition
-	}
-
-	if (!isInGameDraft) { // Only reset timer for regular drafts, not in-game drafts
-		resetDraftPhaseTimerWindow();
-	}
-	waitingForDraftOptionsStartTime = 0.0f; // We have the options now
-	draftAcceptLocked = false;
-	draftAcceptApplied = false;
-	// -------------------------------------------------------------
-
-	// Log applied options for debugging (helps determine whether Windows client actually applied options)
-	if ((int)draftOptions.size() != lastLoggedDraftOptionsCount) {
-		lastLoggedDraftOptionsCount = (int)draftOptions.size();
-		std::string names = "";
-		for (size_t i = 0; i < draftOptions.size(); ++i) {
-			if (i) names += ", ";
-			names += draftOptions[i].name;
-		}
-		ofLogNotice("Draft") << "applyDraftOptionsFromPool: applied " << draftOptions.size() << " options for player=" << draftPlayerIndex << " stage=" << draftStage << " names=" << names;
-	}
-}
-
-void ofApp::onCardPicked(int optionIndex) {
-	if (optionIndex < 0 || optionIndex >= (int)draftOptions.size()) return;
-
-	// Diagnostic: log which actor index is being used for this pick
-	if (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size()) {
-		ofLogNotice("Draft") << "onCardPicked: draftPlayerIndex=" << draftPlayerIndex
-							 << " isMinion=" << players[draftPlayerIndex].isMinion
-							 << " ownerID=" << players[draftPlayerIndex].ownerID
-							 << " playerID=" << players[draftPlayerIndex].playerID
-							 << " deckSize=" << players[draftPlayerIndex].deck.size();
-	} else {
-		ofLogNotice("Draft") << "onCardPicked: draftPlayerIndex=" << draftPlayerIndex << " (out of range)";
-	}
-
-	Player & p = players[draftPlayerIndex];
-	Card picked = draftOptions[optionIndex];
-
-	// IN-GAME DRAFT LOGIC
-	if (isInGameDraft) {
-		// Keep game logic immediate (card is added and deck shuffled),
-		// but also spawn the picked-card visual move so the player sees the card fly into the deck.
-		p.deck.push_back(picked);
-
-		// Check if this pick belongs to a minion actor
-		bool targetIsMinion = (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size() && players[draftPlayerIndex].isMinion);
-
-		// Shuffle deck to include new card (host-authoritative will also send PKT_SHUFFLE)
-		shuffleGameVector(p.deck, draftPlayerIndex);
-
-		// Create visual move using the same layout math as drawDraftScreen so startPos matches the slot.
-		float cardW, cardH, spacing, startX, startY;
-		getDraftCardMetrics(false, cardW, cardH, spacing, startX, startY);
-		// Compute slot center for the picked optionIndex
-		int i = optionIndex;
-		if (i < 0) i = 0;
-		float cx = startX + static_cast<float>(i) * (cardW + spacing);
-		glm::vec2 center(cx + cardW / 2.0f, startY + cardH / 2.0f);
-
-		DraftPickedMove mv;
-		mv.card = picked;
-		mv.startFrame = (int)simulationFrame;
-		mv.delayFrames = draftAnimHoldFrames;
-		mv.durationFrames = (int)(0.35f * (float)turnTimerFramesPerSecond + 0.5f);
-		mv.startPos = center;
-		mv.endScale = 1.0f; // Default to full size
-
-		// Determine end position and prepare shuffle animation timing
-		float shuffleAnimStartDelay = 0.0f; // When to start the shuffle animation
-
-		// If the drafting actor is a minion, target its MinionUI deck rect
-		if (targetIsMinion) {
-			bool found = false;
-			for (const auto & mui : activeMinionUIs) {
-				if (mui.playerIndex == draftPlayerIndex) {
-					mv.endPos = glm::vec2(mui.deckRect.x + mui.deckRect.width / 2.0f, mui.deckRect.y + mui.deckRect.height / 2.0f);
-					// Scale down to fit minion UI deck
-					float uiScale = std::min(ofGetWidth() / 1920.0f, getUIScaleFromHeight(ofGetHeight()));
-					float cardW = kCardPixelWidth * uiScale;
-					float cardH = kCardPixelHeight * uiScale;
-					mv.endScale = std::min(mui.deckRect.width, mui.deckRect.height) / std::max(cardW, cardH);
-					found = true;
-					break;
-				}
-			}
-			if (!found) {
-				mv.endPos = glm::vec2(-100, -100);
-			}
-			mv.finished = false;
-			// mark ownerIndex as the minion actor so we can avoid flashing main decks
-			mv.ownerIndex = draftPlayerIndex;
-
-			// Schedule shuffle animation to start after card animation completes (seconds)
-			shuffleAnimStartDelay = ((float)mv.delayFrames / (float)turnTimerFramesPerSecond) + ((float)mv.durationFrames / (float)turnTimerFramesPerSecond);
-		} else if (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size()) {
-			int ownerID = players[draftPlayerIndex].playerID;
-			ofRectangle deckRect = (ownerID == myLocalPlayerID) ? p0_deckRect : p1_deckRect;
-			if (!isMultiplayer) deckRect = (ownerID == 0) ? p0_deckRect : p1_deckRect;
-			mv.endPos = glm::vec2(deckRect.x + deckRect.width / 2.0f, deckRect.y + deckRect.height / 2.0f);
-			// Scale down to fit player deck
-			float uiScale = std::min(ofGetWidth() / 1920.0f, getUIScaleFromHeight(ofGetHeight()));
-			float cardW = kCardPixelWidth * uiScale;
-			float cardH = kCardPixelHeight * uiScale;
-			mv.endScale = std::min(deckRect.width, deckRect.height) / std::max(cardW, cardH);
-			mv.finished = false;
-			mv.ownerIndex = draftPlayerIndex;
-		} else {
-			mv.endPos = glm::vec2(-100, -100);
-			mv.finished = false;
-			mv.ownerIndex = draftPlayerIndex;
-		}
-		scheduleDraftPickedMove(mv);
-
-		// Create shuffle animation for minion, scheduled to start after card animation
-		if (targetIsMinion) {
-			ShuffleAnimation s;
-			s.playerIndex = draftPlayerIndex;
-			bool assignedRect = false;
-			for (const auto & mui : activeMinionUIs) {
-				if (mui.playerIndex == draftPlayerIndex) {
-					s.deckRect = mui.deckRect;
-					assignedRect = true;
-					break;
-				}
-			}
-			if (!assignedRect) {
-				int ownerSlot = findPlayerIndexByID(players[draftPlayerIndex].ownerID);
-				int ownerID = (ownerSlot >= 0) ? players[ownerSlot].playerID : players[draftPlayerIndex].ownerID;
-				if (isMultiplayer) {
-					s.deckRect = (ownerID == myLocalPlayerID) ? p0_deckRect : p1_deckRect;
-				} else {
-					s.deckRect = (ownerID == 0) ? p0_deckRect : p1_deckRect;
-				}
-			}
-			s.startTime = ofGetElapsedTimef() + shuffleAnimStartDelay;
-			s.duration = 0.9f;
-			s.currentAlpha = 255.0f;
-			s.currentScale = 1.0f;
-			s.rotation = 0.0f;
-			activeShuffleAnimations.push_back(s);
-		}
-		// Return to game (only for in-game drafts)
-		if (isInGameDraft) {
-			if (currentState == STATE_PAUSED) {
-				pausedFromState = STATE_GAMEPLAY;
-			} else {
-				currentState = STATE_GAMEPLAY;
-			}
-
-			// Defer authoritative turn-start to the deterministic tick
-			requestStartNewTurn();
-			return;
-		}
-	}
-	// Remove picked card from options so it can't be picked again this round
-	draftOptions.erase(draftOptions.begin() + optionIndex);
-
-	draftPicksRemaining--;
-
-	if (draftPicksRemaining <= 0) {
-		// Stage Complete
-		draftStage++;
-		// allow visuals to complete before showing next draft
-		float delay = ((float)draftAnimHoldFrames / (float)turnTimerFramesPerSecond) + 0.35f + 0.9f + 0.1f;
-		if (draftStage == 1) {
-			// Move to Class 2
-			scheduleGenerateDraftOptions(2, delay);
-		} else {
-			// Player Finished Drafting
-			// Check if both players drafted
-			// The logic: Winner goes first. If P1 went, check if P2 deck empty.
-			int otherPlayer = (draftPlayerIndex + 1) % 2;
-			if (players[otherPlayer].deck.empty()) {
-				// Switch to other player
-				draftPlayerIndex = otherPlayer;
-				draftStage = 0;
-				scheduleGenerateDraftOptions(1, delay);
-			} else {
-				// Both done! Start Game.
-
-				// Defer final shuffling and transition until pick animations finish.
-				// We'll perform shuffles when `networkPending.draftFinalize` resolves in `update()`.
-				networkPending.draftFinalize = true;
-				networkPending.draftShuffleNeeded = true;
-				// Remember which player should start next when finalizing the draft
-				// (keeps behavior consistent with the command-path which sets
-				// `draftEndNextPlayerIndex` before scheduling a draft end).
-				draftEndNextPlayerIndex = otherPlayer;
-			}
-		}
-	}
-}
 //--------------------------------------------------------------
 void ofApp::drawInitiativeRoll() {
 	if (activeDiceRolls.size() > 0) {
@@ -62192,15 +59536,12 @@ void ofApp::drawDraftScreen() {
 		acceptAlpha = acceptScale;
 
 		// --- OPTIMIZED CACHED MOUSE CALL ---
-		if (draftAcceptButtonRect.inside(mx, my) && showAccept && canAccept) g_hoveredButtonId = "draft_accept";
 		drawAcceptButtonShared(draftAcceptButtonRect, canAccept, acceptScale, acceptAlpha);
 	}
 
 	if (!draftOptions.empty() && !draftAcceptApplied) {
 		// --- OPTIMIZED CACHED MOUSE CALL ---
 		bool hideHover = s_draftHideButtonRect.inside(mx, my);
-		if (hideHover) g_hoveredButtonId = "draft_hide_toggle";
-
 		ofPushStyle();
 		ofSetColor(hideHover ? ofColor(55, 60, 75, 245) : ofColor(35, 38, 48, 230));
 		ofDrawRectRounded(s_draftHideButtonRect, 12);
@@ -62718,9 +60059,6 @@ void ofApp::scheduleDraftPickedMove(const DraftPickedMove & mv) {
 	activeDraftPickedMoves.push_back(mv);
 }
 
-void ofApp::updateDraftUiAnimations() {
-	// Minimal placeholder: allow drawActiveDraftPickedMoves to manage cleanup.
-}
 
 void ofApp::drawPauseMenu() {
 	if (s_bookState != BOOK_IDLE_OPEN) return;
@@ -62801,8 +60139,6 @@ void ofApp::drawPauseMenu() {
 	auto drawBookBtn = [&](ofRectangle & rect, float yPos, float xPos, float w, const std::string & txt, const char * id, ofColor tintFill = ofColor(40, 30, 25, 18), ofColor hovFill = ofColor(40, 30, 25, 45), ofColor txtCol = ofColor(25, 22, 20), bool enabled = true) {
 		rect.set(xPos, yPos, w, btnH);
 		bool hov = enabled && rect.inside(mx, my);
-		if (hov) g_hoveredButtonId = id;
-
 		ofSetColor(enabled ? (hov ? hovFill : tintFill) : ofColor(90, 85, 80, 20));
 		ofDrawRectRounded(rect, 6.0f);
 		ofNoFill();
@@ -62859,34 +60195,6 @@ void ofApp::drawPauseMenu() {
 
 	pauseMenuSettingsButton.set(0, 0, 0, 0); // Settings is now accessed via the Options bookmark
 	safePopStyle();
-}
-//--------------------------------------------------------------
-void ofApp::drawTrainMenuUI() {
-	drawMenuOverlay();
-
-	// Title & Desc
-	string title = "Train";
-	string desc = "Choose your training path:";
-
-	// Colors: Yellow for AP, Bronze/Orange for Class 1 Draft
-	ofColor apColor(255, 215, 0);
-	ofColor draftColor(205, 127, 50);
-
-	// Ensure buttons are positioned if not already set (safety check)
-	if (trainMenuRect.width == 0) {
-		float w = 600, h = 300;
-		float x = ofGetWidth() / 2 - w / 2, y = ofGetHeight() / 2 - h / 2;
-		trainMenuRect.set(x, y, w, h);
-		float btnW = 260, btnH = 80, spacing = 30;
-		float startX = x + (w - (btnW * 2 + spacing)) / 2;
-		float btnY = y + 130;
-		trainBtnAP.set(startX, btnY, btnW, btnH);
-		trainBtnDraft.set(startX + btnW + spacing, btnY, btnW, btnH);
-	}
-
-	drawCardChoicePanel(trainMenuRect, title, desc, trainBtnAP, trainBtnDraft,
-		"+3 AP Next Turn", "Draft Class 1",
-		apColor, draftColor, true, true);
 }
 //--------------------------------------------------------------
 void ofApp::exit() {
@@ -63491,8 +60799,6 @@ void ofApp::processNetworkPackets() {
 		localIt = s_pendingLocalChecksums.erase(localIt);
 		remoteIt = s_pendingRemoteChecksums.erase(remoteIt);
 
-		writeLockstepTrace(steamManager.isHost(), turnNumber, "CHECKSUM_CHECK Evaluated. Local: " + std::to_string(localSum) + " Remote: " + std::to_string(remoteSum));
-
 		if (localSum != remoteSum) {
 			if (g_isGameOver) {
 				ofLogNotice("Net") << "Checksum mismatch ignored because match is already over. Local: " << localSum << " Remote: " << remoteSum;
@@ -63502,8 +60808,6 @@ void ofApp::processNetworkPackets() {
 			}
 
 			ofLogError("Net") << "DESYNC DETECTED! Local: " << localSum << " vs Remote: " << remoteSum << ". Initiating Rollback.";
-			writeLockstepTrace(steamManager.isHost(), turnNumber, "*** DESYNC DETECTED! Local: " + std::to_string(localSum) + " vs Remote: " + std::to_string(remoteSum) + " ***");
-
 			std::string roleStr = steamManager.isHost() ? "host" : "client";
 			std::string dumpName = getUserDataDirPath() + "/latest_desync_dump_" + roleStr + ".txt";
 			std::string traceName = "lockstep_trace_" + roleStr + ".log";
@@ -63512,8 +60816,6 @@ void ofApp::processNetworkPackets() {
 			ofBuffer dumpBuf;
 			dumpBuf.set(dumpStr.c_str(), dumpStr.size());
 			ofBufferToFile(dumpName, dumpBuf);
-			writeLockstepTrace(steamManager.isHost(), globalTurnCounter, "Dumped full diverging state to: " + dumpName);
-
 			static float lastDesyncReportTime = 0.0f;
 			float nowTime = ofGetElapsedTimef();
 			if (steamManager.isHost() && matchHadHumanOpponents && (nowTime - lastDesyncReportTime > 10.0f)) {
@@ -63579,40 +60881,7 @@ void ofApp::processNetworkPackets() {
 } // <--- CRITICAL FIX: This safely closes processNetworkPackets()!
 
 // --- Networking helper implementations ---
-void ofApp::sendPlaceSummonedBegin(int minionType, int ownerPlayerID, int sourceX, int sourceY, int numToPlace) {
-	PlaceSummonedBeginPacket bp = {};
-	bp.type = PKT_PLACE_SUMMONED_BEGIN;
-	bp.playerID = myLocalPlayerID;
-	bp.minionType = (uint8_t)minionType;
-	bp.ownerPlayerID = ownerPlayerID;
-	bp.sourceX = sourceX;
-	bp.sourceY = sourceY;
-	bp.numToPlace = numToPlace;
-	steamManager.sendPacket(&bp, sizeof(bp));
-	ofLogNotice("Network") << "Host sent PlaceSummonedBegin (helper): type=" << (int)bp.minionType << " owner=" << bp.ownerPlayerID << " source=(" << bp.sourceX << "," << bp.sourceY << ") num=" << bp.numToPlace;
-}
 
-void ofApp::sendPlaceSummonedMinion(int minionType, int ownerPlayerID, int targetX, int targetY, int minionHP, int minionAP, int minionPlayerID) {
-	PlaceSummonedMinionPacket pkt = {};
-	pkt.type = PKT_PLACE_SUMMONED_MINION;
-	pkt.playerID = myLocalPlayerID;
-	pkt.minionType = (uint8_t)minionType;
-	pkt.ownerPlayerID = ownerPlayerID;
-	pkt.targetX = targetX;
-	pkt.targetY = targetY;
-	pkt.minionHP = minionHP;
-	pkt.minionAP = minionAP;
-	// In deterministic lockstep mode we no longer broadcast individual minion
-	// placement packets. Both peers spawn minions locally via the command
-	// execution path. Suppress network send to avoid duplicate spawns.
-	ofLogNotice("Network") << "Suppressed PlaceSummonedMinion send in lockstep mode: type=" << pkt.minionType << " owner=" << pkt.ownerPlayerID << " target=(" << pkt.targetX << "," << pkt.targetY << ")";
-}
-
-void ofApp::sendCardActionBegin(int cardType, int actorIndex, int targetX, int targetY, int p0, int p1, int p2, int p3, const std::string & label) {
-	// Suppressed under deterministic lockstep migration: keep call sites, but
-	// do not construct or send a CardActionBegin packet anymore.
-	ofLogNotice("Network") << "Suppressed sendCardActionBegin (no packet): card=" << cardType << " actor=" << actorIndex << " target=(" << targetX << "," << targetY << ") p0=" << p0 << " p1=" << p1 << " label=" << label;
-}
 
 // Send menu state for opponent visualization
 void ofApp::sendMenuState(int menuType, int targetIndex, int hoveredChoice, int cardIndex) {
@@ -63633,109 +60902,7 @@ void ofApp::sendMenuState(int menuType, int targetIndex, int hoveredChoice, int 
 }
 
 // When I click a card
-void ofApp::sendActionPacket(int cardIndex, int tx, int ty, int cost, int menuChoice, const std::string & cardNameOverride) {
-	// 1. Check if it's my turn or my minion's turn
-	if (currentPlayerIndex < 0 || currentPlayerIndex >= (int)players.size()) return;
-	const Player & currentPlayer = players[currentPlayerIndex];
 
-	// FIX: Explicitly check ownership for both Minions and Main Players!
-	int controlledPlayerID = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
-
-	if (isMultiplayer && controlledPlayerID != myLocalPlayerID) {
-		ofLogNotice("Network") << "sendActionPacket: abort - not controlling this player (controlledPlayerID=" << controlledPlayerID << " myLocalPlayerID=" << myLocalPlayerID << ")";
-		return;
-	}
-
-	// 2. Create deterministic InputCommandPacket representing this play
-	InputCommandPacket pkt = {};
-	pkt.type = PKT_INPUT_COMMAND;
-	pkt.playerID = myLocalPlayerID;
-	pkt.commandId = 0;
-	pkt.turnNumber = globalTurnCounter;
-	pkt.commandType = CMD_PLAY_CARD;
-	pkt.params[0] = cardIndex;
-	pkt.params[1] = tx;
-	pkt.params[2] = ty;
-	pkt.params[3] = menuChoice;
-	// store card name (for validation on host)
-	if (!cardNameOverride.empty()) {
-		strncpy(pkt.stringData, cardNameOverride.c_str(), sizeof(pkt.stringData) - 1);
-		pkt.stringData[sizeof(pkt.stringData) - 1] = '\0';
-	}
-
-	bool validSend = false;
-	// If no name yet, try to resolve from cardIndex
-	if (pkt.stringData[0] == '\0') {
-		if (cardIndex >= 0 && cardIndex < (int)currentPlayer.hand.size()) {
-			strncpy(pkt.stringData, currentPlayer.hand[cardIndex].name.c_str(), sizeof(pkt.stringData) - 1);
-			pkt.stringData[sizeof(pkt.stringData) - 1] = '\0';
-			validSend = true;
-		}
-	} else {
-		// If we have a name, try to find it in our hand and sync index if found
-		bool foundInHand = false;
-		for (int i = 0; i < (int)currentPlayer.hand.size(); ++i) {
-			if (currentPlayer.hand[i].name == pkt.stringData) {
-				// Found the named card in hand
-				validSend = true;
-				foundInHand = true;
-				if (cardIndex != i) pkt.params[0] = i;
-				break;
-			}
-		}
-		// If name not found in hand, allow name-only sends (caller may have removed card locally
-		// before sending; permit sending as long as a name was provided).
-		if (!foundInHand) {
-			validSend = true; // permit name-only send
-		}
-	}
-
-	if (!validSend) {
-		ofLogWarning("Network") << "sendActionPacket: Aborting send - card not found in hand: cardIndex=" << cardIndex << " name='" << pkt.stringData << "' menuChoice=" << menuChoice;
-		return;
-	}
-
-	ofLogNotice("Network") << "sendActionPacket: Sending card '" << pkt.stringData << "' (cardIndex=" << pkt.params[0] << ") to target=(" << tx << "," << ty << ") cost=" << cost;
-
-	// 3. Send to Network
-	// If we're a client, attach a clientActionID for ACK matching and record for resend
-	if (isClient()) {
-		pkt.clientActionID = ++actionClientActionCounter;
-		lastSentActionPacket = pkt;
-		lastSentActionValid = true;
-		lastSentActionTime = ofGetElapsedTimef();
-		lastSentActionResendCount = 0;
-	}
-	steamManager.sendPacket(&pkt, sizeof(pkt));
-
-	// Local execution is handled by the caller (playCard + result handling).
-}
-
-void ofApp::sendMagicHandResolutionPacket(int choice) {
-	if (!isMultiplayer) return;
-	if (currentPlayerIndex < 0 || currentPlayerIndex >= (int)players.size()) return;
-	const Player & currentPlayer = players[currentPlayerIndex];
-	int controlledPlayerID = currentPlayer.isMinion ? currentPlayer.ownerID : currentPlayer.playerID;
-	if (controlledPlayerID != myLocalPlayerID) return;
-	if (interactingCardIndex < 0 || interactingCardIndex >= (int)currentPlayer.hand.size()) return;
-
-	InputCommandPacket pkt = {};
-	pkt.type = PKT_INPUT_COMMAND;
-	pkt.playerID = myLocalPlayerID;
-	pkt.commandId = 0;
-	pkt.turnNumber = globalTurnCounter;
-	pkt.commandType = CMD_MENU_CHOICE;
-	pkt.params[0] = interactingCardIndex;
-	pkt.params[1] = magicHandTargetTile.x;
-	pkt.params[2] = magicHandTargetTile.y;
-	pkt.params[3] = choice;
-	strncpy(pkt.stringData, currentPlayer.hand[interactingCardIndex].name.c_str(), sizeof(pkt.stringData) - 1);
-	pkt.stringData[sizeof(pkt.stringData) - 1] = '\0';
-
-	ofLogNotice("Network") << "sendMagicHandResolutionPacket: Sending '" << pkt.stringData << "' choice=" << choice
-						   << " target=(" << pkt.params[1] << "," << pkt.params[2] << ")";
-	steamManager.sendPacket(&pkt, sizeof(pkt));
-}
 
 // executeAction/executeOpponentCardPlay removed: incoming ActionPacket are now converted
 // into `InputCommandPacket` inside `processNetworkPackets()` and queued for lockstep processing.
@@ -63894,14 +61061,9 @@ long long ofApp::calculateChecksum() {
 
 	if (isMultiplayer) {
 		std::string chkStr = "CHECKSUM COMPONENTS | Final: " + std::to_string(h) + " | Global: " + std::to_string(h_global) + " | State: " + std::to_string(h_state) + " | Board: " + std::to_string(h_board) + " | Players: " + std::to_string(h_players);
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, chkStr);
-
 		std::string stateDump = "STATE DUMP | AP: " + std::to_string(currentAP) + " | RNG Adv: " + std::to_string(gameplayRngAdvanceCount) + " | CurPlayer: " + std::to_string(currentPlayerIndex);
-		writeLockstepTrace(steamManager.isHost(), globalTurnCounter, stateDump);
-
 		for (const auto & p : players) {
 			std::string pStr = "  -> Unit " + std::to_string(p.playerID) + " (Own:" + std::to_string(p.ownerID) + ")" + " Pos:(" + std::to_string(p.x) + "," + std::to_string(p.y) + ")" + " HP:" + std::to_string(p.health) + "/" + std::to_string(p.maxHealth) + " D/H/D/P:" + std::to_string(p.deck.size()) + "/" + std::to_string(p.hand.size()) + "/" + std::to_string(p.discardPile.size()) + "/" + std::to_string(p.playedCardsPile.size()) + " B/W/F/B/HB:" + std::to_string(p.block) + "/" + std::to_string(p.ward) + "/" + std::to_string(p.fortification) + "/" + std::to_string(p.barrier) + "/" + std::to_string(p.holyBlock);
-			writeLockstepTrace(steamManager.isHost(), globalTurnCounter, pStr);
 		}
 	}
 
@@ -64332,24 +61494,6 @@ void ofApp::applyMovement(int playerIndex, int targetX, int targetY, int newAP, 
 }
 //--------------------------------------------------------------
 // Anti-cheat: Get deck state as string for logging
-std::string ofApp::getDeckStateString(const Player & p) {
-	std::string result = "Player" + std::to_string(p.playerID) + " Deck[" + std::to_string(p.deck.size()) + "]: ";
-	for (size_t i = 0; i < p.deck.size(); ++i) {
-		if (i > 0) result += ", ";
-		result += p.deck[i].name + "(" + std::to_string((int)p.deck[i].type) + ")";
-	}
-	result += " | Hand[" + std::to_string(p.hand.size()) + "]: ";
-	for (size_t i = 0; i < p.hand.size(); ++i) {
-		if (i > 0) result += ", ";
-		result += p.hand[i].name + "(" + std::to_string((int)p.hand[i].type) + ")";
-	}
-	result += " | Discard[" + std::to_string(p.discardPile.size()) + "]: ";
-	for (size_t i = 0; i < p.discardPile.size(); ++i) {
-		if (i > 0) result += ", ";
-		result += p.discardPile[i].name + "(" + std::to_string((int)p.discardPile[i].type) + ")";
-	}
-	return result;
-}
 //--------------------------------------------------------------
 // ==============================================================================
 // DEEP REINFORCEMENT LEARNING AI AGENT SCAFFOLDING
@@ -67927,8 +65071,6 @@ void ofApp::thinkRuleBasedAI() {
 			break;
 		}
 	}
-
-	bool isMainPlayerDying = (mainPlayer && mainPlayer->health <= 6);
 	bool hasKeysToCollect = !floatingKeyInstances.empty();
 
 	// DRAW CARDS IF WE HAVEN'T YET (Value-Net evaluated when deck is low)
@@ -69974,46 +67116,8 @@ void ofApp::executeAIAction(int actionIndex) {
 }
 
 // Anti-cheat: Log all player deck states to file and console
-void ofApp::logDeckStates(const std::string & reason) {
-	std::string timestamp = ofGetTimestampString("%Y-%m-%d %H:%M:%S");
-	std::string logEntry = "\n=== DECK STATE LOG ===\n";
-	logEntry += "Time: " + timestamp + "\n";
-	logEntry += "Reason: " + reason + "\n";
-	logEntry += "Turn: " + std::to_string(globalTurnCounter) + "\n";
-	logEntry += "Current Player: " + std::to_string(currentPlayerIndex) + "\n";
-	logEntry += "Local Player ID: " + std::to_string(myLocalPlayerID) + "\n";
-	logEntry += "Is Host: " + std::string(steamManager.isHost() ? "true" : "false") + "\n\n";
-
-	for (const auto & p : players) {
-		logEntry += getDeckStateString(p) + "\n";
-	}
-	logEntry += "=====================\n";
-
-	// Log to console
-	ofLogNotice("DeckState") << logEntry;
-
-	// Append to file
-	std::string filename = "deck_states_" + std::string(steamManager.isHost() ? "host" : "client") + ".log";
-	ofBuffer buffer;
-	buffer.set(logEntry.c_str(), logEntry.size());
-
-	ofBufferToFile(filename, buffer, true); // true = append mode
-}
 
 // Simple deterministic dice resolver used by a few inline spawn paths.
-int ofApp::resolveDiceRoll(int numDice, int sides) {
-	int total = 0;
-	std::string rollStr = "DICE ROLL: " + std::to_string(numDice) + "d" + std::to_string(sides) + " -> [";
-	for (int i = 0; i < numDice; ++i) {
-		int raw = getGameRandom(1, sides);
-		if (i > 0) rollStr += ", ";
-		rollStr += std::to_string(raw);
-		total += raw;
-	}
-	rollStr += "] = " + std::to_string(total) + " | RNG Advance: " + std::to_string(gameplayRngAdvanceCount);
-	if (isMultiplayer) writeLockstepTrace(steamManager.isHost(), globalTurnCounter, rollStr);
-	return total;
-}
 
 // Detailed resolver that returns per-die raw faces and the sum of raw faces.
 int ofApp::resolveDiceRollDetailed(int numDice, int sides, std::vector<int> & outRaw) {
@@ -70028,7 +67132,6 @@ int ofApp::resolveDiceRollDetailed(int numDice, int sides, std::vector<int> & ou
 		totalRaw += raw;
 	}
 	rollStr += "] = " + std::to_string(totalRaw) + " | RNG Advance: " + std::to_string(gameplayRngAdvanceCount);
-	if (isMultiplayer) writeLockstepTrace(steamManager.isHost(), globalTurnCounter, rollStr);
 	return totalRaw;
 }
 
@@ -70164,22 +67267,6 @@ void ofApp::saveH2HStats() {
 	}
 }
 
-void ofApp::recordH2HOutcome(const std::string & opponentSteamID, const std::string & opponentName, int outcome) {
-	if (opponentSteamID.empty() || opponentSteamID == "0") return;
-
-	H2HRecord & rec = h2hStatsMap[opponentSteamID];
-	if (!opponentName.empty() && opponentName != "Opponent") {
-		rec.opponentName = opponentName;
-	}
-	if (outcome == 1)
-		rec.wins++;
-	else if (outcome == 0)
-		rec.losses++;
-	else if (outcome == 2)
-		rec.draws++;
-
-	saveH2HStats();
-}
 CardGlowState ofApp::getCardGlowState(int playerIndex, int cardIndex) {
 	if (playerIndex < 0 || playerIndex >= (int)players.size()) return CARD_GLOW_NONE;
 	if (endTurnLocked || isProcessingEffect || isEarthquakeActive || !commandQueue.empty()) return CARD_GLOW_NONE;
