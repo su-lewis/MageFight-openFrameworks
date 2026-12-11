@@ -3178,15 +3178,15 @@ static void drawAnimatedWallBox(const ofTexture & topTex, const ofTexture & side
 
 // --- CRITICAL FIX: OVERRIDE EXTERNAL SHUFFLES ---
 // Guarantees all internal deck shuffles bypass external/broken C++ distributions
-#define shuffleGameVector(deck, pidx)                                                                                                                      \
-	do {                                                                                                                                                   \
-		robust_deterministic_shuffle((deck), gameplayRNG);                                                                                                 \
-		if ((int)(pidx) >= 0 && (int)(pidx) < (int)players.size()) players[(int)(pidx)].deckNeedsShuffle = false;                                          \
+#define shuffleGameVector(deck, pidx)                                                                             \
+	do {                                                                                                          \
+		robust_deterministic_shuffle((deck), gameplayRNG);                                                        \
+		if ((int)(pidx) >= 0 && (int)(pidx) < (int)players.size()) players[(int)(pidx)].deckNeedsShuffle = false; \
 	} while (0)
 
-#define deterministic_shuffle_gameplay(deck)                                                                                          \
-	do {                                                                                                                              \
-		robust_deterministic_shuffle((deck), gameplayRNG);                                                                            \
+#define deterministic_shuffle_gameplay(deck)               \
+	do {                                                   \
+		robust_deterministic_shuffle((deck), gameplayRNG); \
 	} while (0)
 // ------------------------------------------------
 
@@ -3607,7 +3607,6 @@ static std::pair<std::string, ofColor> getMageRank(int elo) {
 	if (elo < 1500) return { "Reality Warper", ofColor(148, 0, 211) }; // Deep Void Purple
 	return { "Architect of Fate", ofColor(0, 255, 255) }; // Blinding Cyan
 }
-
 
 // Forward declaration for helper used by persistCrashReason
 static void persistCrashReason(const std::string & tag, const std::string & reason) {
@@ -4270,9 +4269,11 @@ static void playSfx(ofSoundPlayer & snd, float baseVol, float pitchMin, float pi
 	if (g_sfxHeadless || isFastForwarding || !snd.isLoaded()) return;
 	float finalVol = std::clamp(g_sfxEffectiveVolume * baseVol, 0.0f, 1.0f);
 	if (finalVol <= 0.001f) return;
+	snd.setPan(0.0f);
 	snd.setVolume(finalVol);
 	snd.setSpeed(ofRandom(pitchMin, pitchMax));
 	snd.play();
+	snd.setPan(0.0f);
 }
 
 static void playSfxAtTile(ofSoundPlayer & snd, int tileX, int tileY, float baseVol, float pitchMin, float pitchMax) {
@@ -5560,9 +5561,11 @@ void ofApp::playHandFeedbackSfx(float speed, float volumeMul) {
 	if (headless || isFastForwarding || !s_sfx.cardHover.isLoaded()) return;
 	float vol = std::clamp(g_sfxEffectiveVolume * volumeMul * 2.2f, 0.0f, 1.0f);
 	if (vol <= 0.001f) return;
+	s_sfx.cardHover.setPan(0.0f);
 	s_sfx.cardHover.setVolume(vol);
 	s_sfx.cardHover.setSpeed(std::clamp(speed, 0.7f, 1.35f));
 	s_sfx.cardHover.play();
+	s_sfx.cardHover.setPan(0.0f);
 }
 
 static bool layoutRichEffectLines(const ofTrueTypeFont & font, const std::string & text, const ofRectangle & rect, float scale, float lineSpacing, std::vector<Line> & outLines, float & outLineH, float & outBoldDx) {
@@ -5721,7 +5724,6 @@ static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & 
 
 // Forward declaration so computeUniformBottomTextScale can parse markdown if needed
 static bool parseCardTemplateMarkdown(const std::string & markdownPath, std::unordered_map<std::string, CardTemplateRecord> & out);
-
 
 static void drawCardFaceDynamic(ofImage & sheet, const ofTrueTypeFont & font, const ofTrueTypeFont & titleFont, const Card & card, float drawX, float drawY, float w, float h, const Player * owner, bool isPlayable = false) {
 	ofPushStyle();
@@ -7105,9 +7107,7 @@ static std::string findCardTemplatePath() {
 	return "UI/Cards/Templates/Class1Bronze.PNG";
 }
 
-
 /* getTightCardBounds removed — unused helper. */
-
 
 // Pixel-precise card hover test removed; simpler bounding checks are used instead.
 static inline bool startsWith(const std::string & s, const std::string & prefix) {
@@ -7274,7 +7274,6 @@ static void drawCardPixelGlow(float drawX, float drawY, float w, float h, ofColo
 	s_cardGlowTexture.draw(gx, gy, gw, gh);
 	safePopStyle();
 }
-
 
 static void drawCardGlowAura(float drawX, float drawY, float w, float h, ofColor color, int layers = 4) {
 	if (g_isSecondPass) return;
@@ -7653,7 +7652,6 @@ static void drawArcCenteredTextScaledOutlined(const ofTrueTypeFont & font, const
 }
 
 // Text-drawing helpers consolidated into rendering utilities.
-
 
 static bool parseCardTemplateMarkdown(const std::string & markdownPath, std::unordered_map<std::string, CardTemplateRecord> & out) {
 	out.clear();
@@ -8315,7 +8313,6 @@ static bool rebuildCardSpriteSheetFromTemplate(const std::string & templatePath,
 	}
 	return outSpriteSheet.isAllocated();
 }
-
 
 bool containsSlur(const std::string & input) {
 	// Hardcoded list compiled directly into the binary.
@@ -9883,7 +9880,6 @@ void ofApp::resumeTurnTimerIfPausedForOpponent(int decidingPlayerIndex) {
 		}
 	}
 }
-
 
 //--------------------------------------------------------------
 
@@ -12413,6 +12409,7 @@ void ofApp::setup() {
 		// Load main menu music (data path: bin/data/Sounds/Music/...)
 		mainMenuMusic.load("Sounds/Music/Skeleton_Realm.mp3");
 		mainMenuMusic.setLoop(true);
+		mainMenuMusic.setPan(0.0f);
 		mainMenuMusic.setVolume(1.0f);
 		mainMenuMusic.setMultiPlay(false); // prevent overlapping multiple buffers
 		ofLogNotice("Audio") << "Main menu music loaded: " << (mainMenuMusic.isLoaded() ? "yes" : "no");
@@ -12836,10 +12833,13 @@ void ofApp::setup() {
 		if (draggingHandLoop.load(dragLoopRel)) {
 			draggingHandLoop.setMultiPlay(false);
 			draggingHandLoop.setLoop(true);
+			draggingHandLoop.setPan(0.0f);
 			draggingHandLoop.setVolume(0.0f);
 		}
 
 		cardHoverSound = s_sfx.cardHover;
+		if (cardHoverSound.isLoaded()) cardHoverSound.setPan(0.0f);
+		if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.setPan(0.0f);
 
 		// --- 6. MESH GENERATION (Walls & Floor) ---
 		// (This code remains unchanged as it generates geometry programmatically)
@@ -13743,18 +13743,14 @@ void ofApp::update() {
 	}
 
 	if (draggingHandLoop.isLoaded()) {
-		float currentVol = draggingHandLoop.getVolume();
-		if (currentVol != draggingHandTargetVolume) {
-			float dt = ofGetLastFrameTime();
-			if (currentVol < draggingHandTargetVolume) {
-				currentVol = std::min(draggingHandTargetVolume, currentVol + draggingHandFadeSpeed * dt);
-			} else {
-				currentVol = std::max(draggingHandTargetVolume, currentVol - draggingHandFadeSpeed * dt);
-			}
-			draggingHandLoop.setVolume(currentVol);
-			if (currentVol <= 0.01f && draggingHandTargetVolume == 0.0f) {
-				draggingHandLoop.stop();
-			}
+		float tv = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.6f, 0.0f, 1.0f);
+		draggingHandTargetVolume = tv;
+		draggingHandFadeSpeed = 8.0f; // fade-in speed
+		draggingHandLoop.setPan(0.0f);
+		if (!draggingHandLoop.isPlaying()) {
+			draggingHandLoop.setVolume(0.0f);
+			draggingHandLoop.play();
+			draggingHandLoop.setPan(0.0f);
 		}
 	}
 
@@ -16086,7 +16082,6 @@ void ofApp::draw() {
 				}
 			}
 
-
 			// --- DICE ROLL RESULT TEXT ---
 			if (!diceRollResultText.empty() && (ofGetElapsedTimef() - diceRollResultStartTime) < 5.0f) {
 				ofRectangle bbox = titleFont.getStringBoundingBox(diceRollResultText, 0, 0);
@@ -16977,7 +16972,6 @@ void ofApp::draw() {
 	} else {
 		drawUnshadedVignetteAndOverlays();
 	}
-
 }
 
 //--------------------------------------------------------------
@@ -17252,7 +17246,6 @@ void ofApp::updateMenuRects() {
 	}
 } // <-- This closing brace was missing!
 
-
 // ==============================================================================
 // --- STANDARDIZED BOOK TYPOGRAPHY ---
 static const float kBookHeaderScale = 1.50f; // Page titles (~36px)
@@ -17268,7 +17261,6 @@ static void drawBookSectionUnderline(const ofTrueTypeFont & font, const std::str
 	ofDrawLine(x, lineY, x + lineWidth, lineY);
 	yPos = lineY + (font.getLineHeight() * nextTextScale * 0.85f) + 8.0f;
 }
-
 
 void ofApp::draw2DMenuBackground() {
 	if (g_isSecondPass) return;
@@ -19153,7 +19145,6 @@ void ofApp::drawSaveBrowser() {
 	safePopStyle();
 }
 
-
 // Static rects for in-book lobby controls on the right page
 static ofRectangle s_bookLobbyModFoW;
 static ofRectangle s_bookLobbyModCustomHp;
@@ -20906,16 +20897,6 @@ static UnitFootstepWeight getUnitFootstepWeight(const Player & p) {
 	return UnitFootstepWeight::LIGHT;
 }
 
-// --- NEW: 3D SPATIAL AUDIO PANNER ---
-static void playOnBoardSound(ofCamera & cam, ofSoundPlayer & sound, glm::vec3 worldPos, float volume, float speed) {
-	if (!sound.isLoaded()) return;
-
-	// Dim the footsteps to sit in the background, and stretch them for a heavier, thud-like retro feel
-	sound.setVolume(std::clamp(volume * 0.5f, 0.0f, 1.0f));
-	sound.setSpeed(speed * 0.85f);
-	sound.play();
-}
-
 void ofApp::prepareGameVisualState() {
 	// --- CALCULATE FOG OF WAR ---
 	int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
@@ -21643,7 +21624,7 @@ void ofApp::prepareGameVisualState() {
 				if (t >= 0.999f) {
 					playerVisualPos = targetPos;
 
-					// Play footstep / swoosh sound based on moving unit weight
+					// Play footstep / swoosh sound based on moving unit weight (centered, non-3D)
 					if (currentPathIndex < static_cast<int>(animationPath.size()) && !isFastForwarding) {
 						UnitFootstepWeight weight = getUnitFootstepWeight(players[animatingPlayerIndex]);
 						float vol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.70f, 0.0f, 1.0f);
@@ -21652,10 +21633,11 @@ void ofApp::prepareGameVisualState() {
 							if (s_sfxGhostSwoosh.isLoaded()) {
 								std::uniform_real_distribution<float> swooshSpeed(0.92f, 1.08f);
 								float spd = swooshSpeed(visualRNG);
+								s_sfxGhostSwoosh.setPan(0.0f);
 								s_sfxGhostSwoosh.setVolume(std::clamp(vol * 0.65f, 0.0f, 1.0f));
 								s_sfxGhostSwoosh.setSpeed(spd);
 								s_sfxGhostSwoosh.play();
-								s_sfxGhostSwoosh.setSpeed(spd);
+								s_sfxGhostSwoosh.setPan(0.0f);
 							}
 						} else {
 							std::vector<ofSoundPlayer> * activeSteps = &footstepSounds;
@@ -21688,13 +21670,16 @@ void ofApp::prepareGameVisualState() {
 								float spd = footSpeed(visualRNG) * (usingBakedVariant ? 1.0f : fallbackPitch);
 								ofSoundPlayer & snd = (*activeSteps)[idx];
 
-								if (usingBakedVariant) {
-									snd.setVolume(std::clamp(vol * weightVol * 0.55f, 0.0f, 1.0f));
-									snd.setSpeed(spd);
+								if (snd.isLoaded()) {
+									float finalVol = usingBakedVariant
+										? std::clamp(vol * weightVol * 0.55f, 0.0f, 1.0f)
+										: std::clamp(vol * weightVol * 0.5f, 0.0f, 1.0f);
+									float finalSpd = usingBakedVariant ? spd : (spd * 0.85f);
+									snd.setPan(0.0f);
+									snd.setVolume(finalVol);
+									snd.setSpeed(finalSpd);
 									snd.play();
-									snd.setSpeed(spd);
-								} else {
-									playOnBoardSound(getActiveCamera(), snd, targetPos, std::clamp(vol * weightVol, 0.0f, 1.0f), spd);
+									snd.setPan(0.0f);
 								}
 							}
 						}
@@ -24176,49 +24161,49 @@ void ofApp::drawGame() {
 			// CRITICAL FIX: Re-enable Color Material per-player so OpenGL doesn't render them black!
 			glEnable(GL_COLOR_MATERIAL);
 			glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
-				// Draw shadow quad on ground slightly above to avoid z-fighting
-				float halfSize = (TILE_SIZE * 0.5f) * blobShadowSize;
-				glm::vec3 p0 = glm::vec3(p.x - halfSize, 0.01f, p.z - halfSize);
-				glm::vec3 p1 = glm::vec3(p.x + halfSize, 0.01f, p.z - halfSize);
-				glm::vec3 p2 = glm::vec3(p.x + halfSize, 0.01f, p.z + halfSize);
-				glm::vec3 p3 = glm::vec3(p.x - halfSize, 0.01f, p.z + halfSize);
+			// Draw shadow quad on ground slightly above to avoid z-fighting
+			float halfSize = (TILE_SIZE * 0.5f) * blobShadowSize;
+			glm::vec3 p0 = glm::vec3(p.x - halfSize, 0.01f, p.z - halfSize);
+			glm::vec3 p1 = glm::vec3(p.x + halfSize, 0.01f, p.z - halfSize);
+			glm::vec3 p2 = glm::vec3(p.x + halfSize, 0.01f, p.z + halfSize);
+			glm::vec3 p3 = glm::vec3(p.x - halfSize, 0.01f, p.z + halfSize);
 
-				static ofMesh sq;
-				sq.clear();
-				sq.setMode(OF_PRIMITIVE_TRIANGLES);
-				sq.addVertex(p0);
-				sq.addTexCoord(glm::vec2(0, 1));
-				sq.addVertex(p1);
-				sq.addTexCoord(glm::vec2(1, 1));
-				sq.addVertex(p2);
-				sq.addTexCoord(glm::vec2(1, 0));
-				sq.addVertex(p3);
-				sq.addTexCoord(glm::vec2(0, 0));
-				sq.addIndex(0);
-				sq.addIndex(1);
-				sq.addIndex(2);
-				sq.addIndex(0);
-				sq.addIndex(2);
-				sq.addIndex(3);
+			static ofMesh sq;
+			sq.clear();
+			sq.setMode(OF_PRIMITIVE_TRIANGLES);
+			sq.addVertex(p0);
+			sq.addTexCoord(glm::vec2(0, 1));
+			sq.addVertex(p1);
+			sq.addTexCoord(glm::vec2(1, 1));
+			sq.addVertex(p2);
+			sq.addTexCoord(glm::vec2(1, 0));
+			sq.addVertex(p3);
+			sq.addTexCoord(glm::vec2(0, 0));
+			sq.addIndex(0);
+			sq.addIndex(1);
+			sq.addIndex(2);
+			sq.addIndex(0);
+			sq.addIndex(2);
+			sq.addIndex(3);
 
-				// Draw with alpha blending, do not write depth so units and walls still occlude correctly
-				glEnable(GL_DEPTH_TEST);
-				glDepthMask(GL_FALSE);
-				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-				// Reduce shadow darkness slightly so units appear less heavy
-				int shadowAlpha = 180;
-				auto itRiseShadow = s_risingMinions.find(player.playerID);
-				if (itRiseShadow != s_risingMinions.end()) {
-					float rt = std::clamp((ofGetElapsedTimef() - itRiseShadow->second.startTime) / std::max(0.01f, itRiseShadow->second.duration), 0.0f, 1.0f);
-					shadowAlpha = (int)(180.0f * rt);
-				}
-				ofSetColor(255, shadowAlpha);
-				shadowTexture.bind();
-				sq.draw();
-				shadowTexture.unbind();
-				ofSetColor(255);
-				safeDisableBlendMode();
-				glDepthMask(GL_TRUE);
+			// Draw with alpha blending, do not write depth so units and walls still occlude correctly
+			glEnable(GL_DEPTH_TEST);
+			glDepthMask(GL_FALSE);
+			safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+			// Reduce shadow darkness slightly so units appear less heavy
+			int shadowAlpha = 180;
+			auto itRiseShadow = s_risingMinions.find(player.playerID);
+			if (itRiseShadow != s_risingMinions.end()) {
+				float rt = std::clamp((ofGetElapsedTimef() - itRiseShadow->second.startTime) / std::max(0.01f, itRiseShadow->second.duration), 0.0f, 1.0f);
+				shadowAlpha = (int)(180.0f * rt);
+			}
+			ofSetColor(255, shadowAlpha);
+			shadowTexture.bind();
+			sq.draw();
+			shadowTexture.unbind();
+			ofSetColor(255);
+			safeDisableBlendMode();
+			glDepthMask(GL_TRUE);
 
 			// continue to draw the player model below (existing code)
 			// 1. Determine Position
@@ -38307,9 +38292,11 @@ void ofApp::continueNewTurn() {
 		if (s_sfxTurnStart.isLoaded()) {
 			// Soften the aggressive bell chime
 			float vol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.45f, 0.0f, 1.0f);
+			s_sfxTurnStart.setPan(0.0f);
 			s_sfxTurnStart.setVolume(vol);
 			s_sfxTurnStart.setSpeed(0.85f);
 			s_sfxTurnStart.play();
+			s_sfxTurnStart.setPan(0.0f);
 		}
 		s_lastTurnSoundPlayedCycle = globalTurnCounter;
 	}
@@ -40445,7 +40432,6 @@ void ofApp::cancelAllTargeting() {
 	magicBlastChoicesRemaining = 0;
 	magicBlastSplashTargetIndices.clear();
 }
-
 
 int ofApp::computePassiveLuck(int playerIndex) {
 	if (playerIndex < 0 || playerIndex >= (int)players.size()) return 0;
@@ -44165,7 +44151,6 @@ bool ofApp::isEffectSequenceComplete() const {
 	return currentEffectSequence.isComplete;
 }
 
-
 void ofApp::updateEffectSequence() {
 	if (currentEffectSequence.currentOp >= currentEffectSequence.ops.size()) {
 		currentEffectSequence.isComplete = true;
@@ -46919,9 +46904,11 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				if (s_sfxHeal.isLoaded()) {
 					// Lower volume and pitch to make the chime softer
 					float sfxVol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.45f, 0.0f, 1.0f);
+					s_sfxHeal.setPan(0.0f);
 					s_sfxHeal.setVolume(sfxVol);
 					s_sfxHeal.setSpeed(0.80f);
 					s_sfxHeal.play();
+					s_sfxHeal.setPan(0.0f);
 				}
 
 				// FIX: Trigger only if the Tortoise ITSELF gains Health on its own turn!
@@ -47795,13 +47782,17 @@ void ofApp::startVisualDiceRoll(const VisualEvent & ev) {
 		if (playDiceSfx) {
 			float sfxVol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.45f, 0.0f, 1.0f);
 			if (sides == 2 && s_sfxCoinflip.isLoaded()) {
+				s_sfxCoinflip.setPan(0.0f);
 				s_sfxCoinflip.setVolume(sfxVol);
 				s_sfxCoinflip.setSpeed(0.80f); // Mellow metallic clink
 				s_sfxCoinflip.play();
+				s_sfxCoinflip.setPan(0.0f);
 			} else if (sides > 2 && s_sfxD6Roll.isLoaded()) {
+				s_sfxD6Roll.setPan(0.0f);
 				s_sfxD6Roll.setVolume(sfxVol * 0.7f); // Rattles are very sharp, dampen further
 				s_sfxD6Roll.setSpeed(0.75f); // Deeper, wood/bone-like rattle
 				s_sfxD6Roll.play();
+				s_sfxD6Roll.setPan(0.0f);
 			}
 		}
 	}
@@ -47901,7 +47892,6 @@ void ofApp::updateCardStateMachine() {
 void ofApp::advanceCardState(CardPlayState newState) {
 	cardPlayState = newState;
 }
-
 
 // NOTE: sendCardOutcomePacket was removed to enforce deterministic
 // processing of CARD_PLAY_STATE_OUTCOME on all peers. Outcomes are applied
@@ -50520,16 +50510,20 @@ CardPlayResult ofApp::playCard(int cardIndex, int targetX, int targetY) {
 		float sfxVol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.45f, 0.0f, 1.0f);
 		if (playedCard.type == CARD_CONSUME_HEALTH_POTION || playedCard.type == CARD_CONSUME_HEALTH_FLAGON) {
 			if (s_sfxPotion.isLoaded()) {
+				s_sfxPotion.setPan(0.0f);
 				s_sfxPotion.setVolume(sfxVol);
 				s_sfxPotion.setSpeed(0.85f); // Deeper glug sound
 				s_sfxPotion.play();
+				s_sfxPotion.setPan(0.0f);
 			}
 		}
 		if (playedCard.type == CARD_FIREBALL) {
 			if (s_sfxFireball.isLoaded()) {
+				s_sfxFireball.setPan(0.0f);
 				s_sfxFireball.setVolume(sfxVol * 0.8f); // Fireball is naturally loud
 				s_sfxFireball.setSpeed(0.70f); // Turn the harsh crackle into a deep retro boom
 				s_sfxFireball.play();
+				s_sfxFireball.setPan(0.0f);
 			}
 		}
 
@@ -51914,7 +51908,6 @@ void ofApp::applyPixelArtSettings() {
 	if (g_uiPostFbo.isAllocated()) g_uiPostFbo.getTexture().setTextureMinMagFilter(minFilter, magFilter);
 	if (g_textFbo.isAllocated()) g_textFbo.getTexture().setTextureMinMagFilter(minFilter, magFilter);
 
-
 	if (shadowTexture.isAllocated()) shadowTexture.getTexture().setTextureMinMagFilter(minFilter, magFilter);
 	if (fireTexture.isAllocated()) fireTexture.getTexture().setTextureMinMagFilter(minFilter, magFilter);
 	if (s_mainMenuBg.isAllocated()) {
@@ -51971,7 +51964,6 @@ void ofApp::clearHighlights() {
 }
 
 // --------------------------------------------------------------
-
 
 // resolveTargetAt was removed; targeting is handled via TargetingContext callbacks
 // assigned to `targetingContext.onSelected` and `enterTargetingMode()`.
@@ -53853,7 +53845,6 @@ void ofApp::spawnTracer(glm::vec3 start, glm::vec3 end, glm::ivec2 impactTile, o
 	}
 }
 
-
 // Compute tracer endpoints: start at caster tile face midpoint toward target,
 // end at the center of the impacted tile (always the tile center in world coords).
 static glm::vec2 getTileEdgeOrigin(glm::vec2 start, glm::vec2 end) {
@@ -53895,7 +53886,6 @@ glm::ivec2 ofApp::transformWorldToGrid(glm::vec3 worldPos) {
 	return glm::ivec2(gx, gy);
 }
 
-
 //--------------------------------------------------------------
 // TARGETING HELPERS - Consolidated targeting logic to unify client preview and host validation
 //--------------------------------------------------------------
@@ -53918,7 +53908,6 @@ bool ofApp::tileHasOtherThan(int tx, int ty, int excludePlayerIndex) {
 	}
 	return false;
 }
-
 
 bool ofApp::hasAssistantRerollAvailable(int playerIndex, int atX, int atY) {
 	if (!g_modifierExperimentalBalancing) return false;
@@ -54367,7 +54356,6 @@ void ofApp::drawDispelUI() {
 
 	// FIX: Use unified menu overlay to dim the text properly
 	drawMenuOverlay();
-
 
 	// Background
 	ofSetColor(50, 50, 50, 255 * g_menuAlphaMult);
@@ -57182,7 +57170,6 @@ void ofApp::applyActiveCardSet(bool useBalanced) {
 	minionTemplates = src.minionTemplates;
 	g_cardTemplateRecords = src.templateRecords;
 	clearTextCaches();
-
 }
 
 void ofApp::loadCardData(const std::string & filePath) {
@@ -57264,14 +57251,17 @@ void ofApp::updateAudioVolumes() {
 	float sfx = std::clamp(settingsSfxVolume, 0.0f, 1.0f);
 	g_sfxEffectiveVolume = master * sfx;
 	if (s_sfxHoverButton.isLoaded()) {
+		s_sfxHoverButton.setPan(0.0f);
 		s_sfxHoverButton.setVolume(g_sfxEffectiveVolume * 0.55f);
 	}
 
 	float finalMusicVol = master * music;
 	if (mainMenuMusic.isLoaded()) {
+		mainMenuMusic.setPan(0.0f);
 		mainMenuMusic.setVolume(finalMusicVol);
 	}
 	if (g_gameMusic.isLoaded()) {
+		g_gameMusic.setPan(0.0f);
 		g_gameMusic.setVolume(finalMusicVol);
 		g_gameMusic.setSpeed(1.0f);
 	}
@@ -57441,7 +57431,6 @@ CardType ofApp::stringToCardType(const std::string & str) {
 
 	return CARD_NONE;
 }
-
 
 //--------------------------------------------------------------
 void ofApp::drawMinionStatusBars(Player & minion, const std::string & name, float x, float y, float totalWidth, float preferredHpWidth, bool alignRight) {
@@ -60059,7 +60048,6 @@ void ofApp::scheduleDraftPickedMove(const DraftPickedMove & mv) {
 	activeDraftPickedMoves.push_back(mv);
 }
 
-
 void ofApp::drawPauseMenu() {
 	if (s_bookState != BOOK_IDLE_OPEN) return;
 
@@ -60882,7 +60870,6 @@ void ofApp::processNetworkPackets() {
 
 // --- Networking helper implementations ---
 
-
 // Send menu state for opponent visualization
 void ofApp::sendMenuState(int menuType, int targetIndex, int hoveredChoice, int cardIndex) {
 	if (!isMultiplayer) return;
@@ -60902,7 +60889,6 @@ void ofApp::sendMenuState(int menuType, int targetIndex, int hoveredChoice, int 
 }
 
 // When I click a card
-
 
 // executeAction/executeOpponentCardPlay removed: incoming ActionPacket are now converted
 // into `InputCommandPacket` inside `processNetworkPackets()` and queued for lockstep processing.
