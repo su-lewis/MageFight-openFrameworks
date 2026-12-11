@@ -1,8 +1,15 @@
 #include "ofApp.h"
 #include "GLFW/glfw3.h"
 #include "LockstepUtils.h"
+#include "ProceduralSfx.h"
 #include "SteamManager.h"
 #include "ofAppGLFWWindow.h"
+
+static ProceduralSfx::SoundBank s_sfx;
+static float g_sfxEffectiveVolume = 0.8f;
+static bool g_sfxHeadless = false;
+static void playSfx(ofSoundPlayer & snd, float baseVol = 0.65f, float pitchMin = 0.95f, float pitchMax = 1.05f);
+static void playSfxAtTile(ofSoundPlayer & snd, int tileX, int tileY, float baseVol = 0.65f, float pitchMin = 0.94f, float pitchMax = 1.06f);
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -1710,6 +1717,7 @@ static void loadBarrierAnimation() {
 
 static void triggerBarrierVfx(int playerID) {
 	s_barrierVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.defBarrier, 0.55f);
 }
 
 // --- HOLY PROJECTILE, BURST OF LIGHT & HEAL NOVA VFX SYSTEM ---
@@ -1783,11 +1791,13 @@ static void spawnBurstImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & t
 	b.startTime = ofGetElapsedTimef();
 	b.fps = kBoardVfxFps;
 	s_burstImpacts.push_back(b);
+	playSfxAtTile(s_sfx.burstOfLight, tile.x, tile.y, 0.65f);
 }
 
 static void triggerHealVfx(int playerID) {
 	loadHealVfx();
 	s_healVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.heal, 0.55f);
 }
 
 struct ChainImpactVfx {
@@ -1852,6 +1862,7 @@ static void spawnChainLightningImpactVfx(
 	const std::vector<std::pair<glm::ivec2, glm::vec3>> & splashTiles,
 	std::mt19937 & rng) {
 	loadChainLightningVfx();
+	playSfxAtTile(s_sfx.chainLightning, tile.x, tile.y, 0.70f);
 	float now = ofGetElapsedTimef();
 
 	ChainImpactVfx mainHit;
@@ -1896,6 +1907,7 @@ static void loadCleanseVfx() {
 static void triggerCleanseVfx(int playerID) {
 	loadCleanseVfx();
 	s_cleanseVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.cleanse, 0.60f);
 }
 
 static std::vector<ofImage> s_holyBlockFrames;
@@ -1918,6 +1930,7 @@ static void loadHolyBlockVfx() {
 static void triggerHolyBlockVfx(int playerID) {
 	loadHolyBlockVfx();
 	s_holyBlockVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.defHolyBlock, 0.55f);
 }
 
 static std::vector<ofImage> s_deathProjFrames; // frame0000..0049.png (50 frames)
@@ -1943,6 +1956,7 @@ static void loadDeathVfx() {
 static void triggerDeathSleepVfx(int playerID) {
 	loadDeathVfx();
 	s_deathSleepVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.sleepStatus, 0.60f);
 }
 
 struct DrainPunchVfx {
@@ -1967,6 +1981,7 @@ static void loadDrainPunchVfx() {
 static void triggerDrainPunchVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
 	loadDrainPunchVfx();
 	s_drainPunchVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.drainPunch, tile.x, tile.y, 0.70f);
 }
 
 static ofImage s_flailSheet; // 960x144 (8 top + 2 bottom = 10 frames)
@@ -1983,6 +1998,7 @@ static void loadFlailVfx() {
 static void triggerFlailVfx(int playerID) {
 	loadFlailVfx();
 	s_flailVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.flail, 0.65f);
 }
 
 struct EtherealImpactVfx {
@@ -2015,6 +2031,7 @@ static void loadEtherealJoltVfx() {
 static void triggerEtherealImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile) {
 	loadEtherealJoltVfx();
 	s_etherealImpacts.push_back({ worldPos, tile, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.etherealJolt, tile.x, tile.y, 0.65f);
 }
 
 struct FireburstVfx {
@@ -2053,6 +2070,7 @@ static void loadFireballVfx() {
 static void triggerFireburstVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
 	loadFireballVfx();
 	s_fireburstVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.fireBurst, tile.x, tile.y, 0.68f);
 }
 
 static ofImage s_fullRestoreSheet; // 512x288 (8 + 8 + 4 = 20 frames)
@@ -2069,6 +2087,7 @@ static void loadFullRestoreVfx() {
 static void triggerFullRestoreVfx(int playerID) {
 	loadFullRestoreVfx();
 	s_fullRestoreVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.fullRestore, 0.65f);
 }
 
 static ofImage s_hastenSheet; // 576x104 (8 + 8 = 16 frames)
@@ -2085,6 +2104,7 @@ static void loadHastenVfx() {
 static void triggerHastenVfx(int playerID) {
 	loadHastenVfx();
 	s_hastenVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.hasten, 0.60f);
 }
 
 struct PhysicalHitVfx {
@@ -2124,6 +2144,7 @@ static void loadPhysicalHitVfx() {
 static void triggerPhysicalHitVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID, bool isHeavy) {
 	loadPhysicalHitVfx();
 	s_physicalHitVfx.push_back({ worldPos, tile, targetPlayerID, isHeavy, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(isHeavy ? s_sfx.hitHeavy : s_sfx.hitLight, tile.x, tile.y, 0.70f);
 }
 
 struct KeyPickupVfxInstance {
@@ -2172,6 +2193,7 @@ static void loadMaxHealthVfx() {
 static void triggerMaxHealthVfx(int playerID) {
 	loadMaxHealthVfx();
 	s_maxHealthVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.maxHealth, 0.60f);
 }
 
 // --- MINION DEATH VFX (1152x96: 12 frames in a line - facing camera) ---
@@ -2197,6 +2219,7 @@ static void loadMinionDeathVfx() {
 static void triggerMinionDeathVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, bool isLarge) {
 	loadMinionDeathVfx();
 	s_minionDeathVfx.push_back({ worldPos, tile, isLarge, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.minionDeath, tile.x, tile.y, 0.60f);
 }
 
 // --- MINION SUMMON VFX (flat on tile underneath spawned minion: 8 windup + 12 ring + 7 fade) ---
@@ -2242,6 +2265,7 @@ static void loadMinionSummonVfx() {
 static void triggerMinionSummonVfx(int tileX, int tileY) {
 	loadMinionSummonVfx();
 	s_minionSummonVfx.push_back({ glm::ivec2(tileX, tileY), ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.summon, tileX, tileY, 0.65f);
 }
 
 // --- PARALYSIS VFX (400x104: 2 rows of 8 sprites - facing camera, drawn on top) ---
@@ -2300,6 +2324,7 @@ static void loadPoisonBurstVfx() {
 static void triggerPoisonBurstVfx(int playerID) {
 	loadPoisonBurstVfx();
 	s_poisonBurstVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.poison, 0.60f);
 }
 
 // --- POISONED STATUS VFX (24 frames [96x96] - looping flat on poisoned unit like Barrier) ---
@@ -2390,6 +2415,7 @@ static void loadReplicateVfx() {
 static void triggerReplicateVfx(int playerID) {
 	loadReplicateVfx();
 	s_replicateVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.replicate, 0.60f);
 }
 
 // --- RESURRECT VFX (384x240: 8 + 8 + 4 = 20 frames - upright on resurrected unit) ---
@@ -2407,6 +2433,7 @@ static void loadResurrectVfx() {
 static void triggerResurrectVfx(int playerID) {
 	loadResurrectVfx();
 	s_resurrectVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.resurrect, 0.70f);
 }
 
 // --- ROCK CRUSH VFX (1024x192: 8 + 8 + 5 = 21 frames - on target unit tile) ---
@@ -2432,6 +2459,7 @@ static void loadRockCrushVfx() {
 static void triggerRockCrushVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
 	loadRockCrushVfx();
 	s_rockCrushVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.rockCrush, tile.x, tile.y, 0.75f);
 }
 
 static void loadKeyPickupVfx() {
@@ -2448,6 +2476,12 @@ static void loadKeyPickupVfx() {
 static void triggerKeyPickupVfx(int playerID, int classTier) {
 	loadKeyPickupVfx();
 	s_keyPickupVfx[playerID] = { classTier, ofGetElapsedTimef(), kBoardVfxFps };
+	if (classTier >= 3)
+		playSfx(s_sfx.keyGold, 0.70f, 0.98f, 1.02f);
+	else if (classTier == 2)
+		playSfx(s_sfx.keySilver, 0.65f, 0.98f, 1.02f);
+	else
+		playSfx(s_sfx.keyBronze, 0.65f, 0.98f, 1.02f);
 }
 
 static std::vector<ofImage> s_luckFrames; // 18 frames [64x64]
@@ -2470,6 +2504,7 @@ static void loadLuckVfx() {
 static void triggerLuckVfx(int playerID) {
 	loadLuckVfx();
 	s_luckVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.luck, 0.60f);
 }
 
 struct MagicBlastImpactVfx {
@@ -2507,6 +2542,7 @@ static void loadMagicBlastVfx() {
 static void triggerMagicBlastImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile) {
 	loadMagicBlastVfx();
 	s_magicBlastImpacts.push_back({ worldPos, tile, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.magicBlast, tile.x, tile.y, 0.70f);
 }
 
 struct MagicBoltImpactVfx {
@@ -2544,6 +2580,7 @@ static void loadMagicBoltVfx() {
 static void triggerMagicBoltImpactVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile) {
 	loadMagicBoltVfx();
 	s_magicBoltImpacts.push_back({ worldPos, tile, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.magicBolt, tile.x, tile.y, 0.65f);
 }
 
 // --- SHIELD BASH VFX (576x104: 8 top + 5 bottom = 13 frames - flat on target) ---
@@ -2569,6 +2606,7 @@ static void loadShieldBashVfx() {
 static void triggerShieldBashVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
 	loadShieldBashVfx();
 	s_shieldBashVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.shieldBash, tile.x, tile.y, 0.70f);
 }
 
 // --- SHOCK VFX (1008x120: 8 top + 2 bottom = 10 frames - flat on target) ---
@@ -2594,6 +2632,7 @@ static void loadShockVfx() {
 static void triggerShockVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int targetPlayerID) {
 	loadShockVfx();
 	s_shockVfx.push_back({ worldPos, tile, targetPlayerID, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.shock, tile.x, tile.y, 0.65f);
 }
 
 // --- SHOOT ARROW PROJECTILE VFX (steel_projectile_00..07 [64x64], right-facing) ---
@@ -2656,6 +2695,7 @@ static void loadSlashVfx() {
 static void triggerSlashTargetVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, const glm::ivec2 & casterTile, int targetPlayerID) {
 	loadSlashVfx();
 	s_slashTargetVfx.push_back({ worldPos, tile, casterTile, targetPlayerID, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.slash, tile.x, tile.y, 0.65f);
 }
 
 static void triggerSlashHitVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, const glm::ivec2 & casterTile, int targetPlayerID) {
@@ -2704,6 +2744,7 @@ static void loadSmiteVfx() {
 static void triggerSmiteVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, const glm::ivec2 & casterTile, int targetPlayerID) {
 	loadSmiteVfx();
 	s_smiteVfx.push_back({ worldPos, tile, casterTile, targetPlayerID, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.smite, tile.x, tile.y, 0.70f);
 }
 
 // --- STAB VFX (576x64: 8 sprites in a row, right-facing, spans targeted unit & tile behind it) ---
@@ -2730,6 +2771,7 @@ static void loadStabVfx() {
 static void triggerStabVfx(const glm::ivec2 & casterTile, const glm::ivec2 & frontTile, const glm::ivec2 & backTile, int frontPlayerID) {
 	loadStabVfx();
 	s_stabVfx.push_back({ casterTile, frontTile, backTile, frontPlayerID, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.stab, frontTile.x, frontTile.y, 0.65f);
 }
 
 // --- TELEPORT VFX (blink step 12-frame sheet -> disappear -> arrival camera-facing frames -> reappear) ---
@@ -2814,11 +2856,13 @@ static void loadTeleportVfx() {
 static void triggerTeleportBlinkVfx(int casterPlayerID, const glm::ivec2 & tile, const glm::vec3 & worldPos) {
 	loadTeleportVfx();
 	s_teleportBlinkVfx.push_back({ casterPlayerID, tile, worldPos, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.teleportBlink, tile.x, tile.y, 0.65f);
 }
 
 static void triggerTeleportAppearVfx(int casterPlayerID, const glm::ivec2 & tile, const glm::vec3 & worldPos) {
 	loadTeleportVfx();
 	s_teleportAppearVfx.push_back({ casterPlayerID, tile, worldPos, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.teleportAppear, tile.x, tile.y, 0.65f);
 }
 
 // --- TIME VORTEX VFX (frame0000..0028 [128x128] - flat over caster) ---
@@ -2842,6 +2886,7 @@ static void loadTimeVortexVfx() {
 static void triggerTimeVortexVfx(int playerID) {
 	loadTimeVortexVfx();
 	s_timeVortexVfx[playerID] = ofGetElapsedTimef();
+	playSfx(s_sfx.timeVortex, 0.65f);
 }
 
 // --- TORTOISE SHELL SPIKE VFX (400x80: 8 top + 5 bottom = 13 frames - on caster tile after target press) ---
@@ -2867,6 +2912,7 @@ static void loadTortoiseSpikeVfx() {
 static void triggerTortoiseSpikeVfx(const glm::vec3 & worldPos, const glm::ivec2 & tile, int casterPlayerID) {
 	loadTortoiseSpikeVfx();
 	s_tortoiseSpikeVfx.push_back({ worldPos, tile, casterPlayerID, ofGetElapsedTimef(), kBoardVfxFps });
+	playSfxAtTile(s_sfx.tortoiseSpike, tile.x, tile.y, 0.68f);
 }
 
 static void clearAllBoardVfx() {
@@ -2958,6 +3004,7 @@ struct StoneChunk {
 static std::vector<StoneChunk> g_stoneChunks;
 
 static void spawnWallDebris(glm::vec3 worldPos, bool isMagic = false) {
+	playSfx(s_sfx.rockCrush, 0.65f);
 	int count = ofRandom(12, 16);
 	for (int i = 0; i < count; ++i) {
 		StoneChunk sc;
@@ -3943,237 +3990,7 @@ static ofSoundPlayer s_sfxGhostSwoosh;
 static std::vector<ofSoundPlayer> s_footstepMedSounds;
 static std::vector<ofSoundPlayer> s_footstepHeavySounds;
 
-static bool writeWav16PCM(const std::string & fullPath, const std::vector<float> & samples, uint16_t numChannels, uint32_t sampleRate) {
-	if (samples.empty() || numChannels == 0 || sampleRate == 0) return false;
-	try {
-		std::filesystem::create_directories(std::filesystem::path(fullPath).parent_path());
-	} catch (...) { }
-
-	std::ofstream ofs(fullPath, std::ios::binary | std::ios::trunc);
-	if (!ofs.is_open()) return false;
-
-	uint32_t dataBytes = (uint32_t)(samples.size() * sizeof(int16_t));
-	uint32_t riffSize = 36u + dataBytes;
-	uint16_t audioFmt = 1;
-	uint32_t fmtSize = 16;
-	uint16_t bitsPerSample = 16;
-	uint16_t blockAlign = numChannels * 2;
-	uint32_t byteRate = sampleRate * blockAlign;
-
-	auto writeU16 = [&](uint16_t v) {
-		unsigned char b[2] = { (unsigned char)(v & 0xFF), (unsigned char)((v >> 8) & 0xFF) };
-		ofs.write((const char *)b, 2);
-	};
-	auto writeU32 = [&](uint32_t v) {
-		unsigned char b[4] = { (unsigned char)(v & 0xFF), (unsigned char)((v >> 8) & 0xFF), (unsigned char)((v >> 16) & 0xFF), (unsigned char)((v >> 24) & 0xFF) };
-		ofs.write((const char *)b, 4);
-	};
-
-	ofs.write("RIFF", 4);
-	writeU32(riffSize);
-	ofs.write("WAVE", 4);
-	ofs.write("fmt ", 4);
-	writeU32(fmtSize);
-	writeU16(audioFmt);
-	writeU16(numChannels);
-	writeU32(sampleRate);
-	writeU32(byteRate);
-	writeU16(blockAlign);
-	writeU16(bitsPerSample);
-	ofs.write("data", 4);
-	writeU32(dataBytes);
-
-	std::vector<int16_t> pcm(samples.size());
-	for (size_t i = 0; i < samples.size(); ++i) {
-		float clamped = std::clamp(samples[i], -1.0f, 1.0f);
-		pcm[i] = (int16_t)std::round(clamped * 32767.0f);
-	}
-	ofs.write((const char *)pcm.data(), dataBytes);
-	return ofs.good();
-}
-
-static bool manufactureDeeperFootstepWav(const std::string & srcRelPath, const std::string & dstRelPath, float pitchFactor, float lpAlpha, float subMix, float startHz, float endHz, float decayRate) {
-	ofBuffer buf = ofBufferFromFile(srcRelPath, true);
-	if (buf.size() < 44) return false;
-	const unsigned char * raw = (const unsigned char *)buf.getData();
-	size_t len = buf.size();
-	if (std::memcmp(raw, "RIFF", 4) != 0 || std::memcmp(raw + 8, "WAVE", 4) != 0) return false;
-
-	auto readU16 = [&](size_t off) -> uint16_t { return (uint16_t)raw[off] | ((uint16_t)raw[off + 1] << 8); };
-	auto readU32 = [&](size_t off) -> uint32_t {
-		return (uint32_t)raw[off] | ((uint32_t)raw[off + 1] << 8) | ((uint32_t)raw[off + 2] << 16) | ((uint32_t)raw[off + 3] << 24);
-	};
-
-	uint16_t audioFmt = 0, numChannels = 0, bitsPerSample = 0;
-	uint32_t sampleRate = 0;
-	size_t pcmOffset = 0, pcmBytes = 0;
-
-	size_t off = 12;
-	while (off + 8 <= len) {
-		uint32_t cSize = readU32(off + 4);
-		size_t payload = off + 8;
-		size_t avail = std::min((size_t)cSize, len - payload);
-		if (std::memcmp(raw + off, "fmt ", 4) == 0 && avail >= 16) {
-			audioFmt = readU16(payload);
-			numChannels = readU16(payload + 2);
-			sampleRate = readU32(payload + 4);
-			bitsPerSample = readU16(payload + 14);
-			if (audioFmt == 0xFFFE && avail >= 40) audioFmt = readU16(payload + 24);
-		} else if (std::memcmp(raw + off, "data", 4) == 0) {
-			pcmOffset = payload;
-			pcmBytes = avail;
-		}
-		off = payload + cSize + (cSize & 1u);
-	}
-
-	if (pcmBytes == 0 || numChannels == 0 || sampleRate == 0) return false;
-	if (!((audioFmt == 1 && (bitsPerSample == 8 || bitsPerSample == 16 || bitsPerSample == 24 || bitsPerSample == 32))
-			|| (audioFmt == 3 && bitsPerSample == 32))) {
-		return false;
-	}
-
-	size_t bytesPerSample = bitsPerSample / 8;
-	int inFrames = (int)(pcmBytes / (numChannels * bytesPerSample));
-	if (inFrames < 4) return false;
-
-	std::vector<float> inSamples((size_t)inFrames * numChannels, 0.0f);
-	for (int f = 0; f < inFrames; ++f) {
-		for (int c = 0; c < (int)numChannels; ++c) {
-			size_t p = pcmOffset + ((size_t)f * numChannels + c) * bytesPerSample;
-			float v = 0.0f;
-			if (audioFmt == 1 && bitsPerSample == 16) {
-				int16_t s = (int16_t)((uint16_t)raw[p] | ((uint16_t)raw[p + 1] << 8));
-				v = (float)s / 32768.0f;
-			} else if (audioFmt == 1 && bitsPerSample == 24) {
-				int32_t s = (int32_t)raw[p] | ((int32_t)raw[p + 1] << 8) | ((int32_t)((int8_t)raw[p + 2]) << 16);
-				v = (float)s / 8388608.0f;
-			} else if (audioFmt == 1 && bitsPerSample == 32) {
-				int32_t s = (int32_t)readU32(p);
-				v = (float)s / 2147483648.0f;
-			} else if (audioFmt == 3 && bitsPerSample == 32) {
-				std::memcpy(&v, raw + p, sizeof(float));
-			} else if (audioFmt == 1 && bitsPerSample == 8) {
-				v = ((float)raw[p] - 128.0f) / 128.0f;
-			}
-			inSamples[(size_t)f * numChannels + c] = v;
-		}
-	}
-
-	float peakAmp = 0.0f;
-	for (int f = 0; f < inFrames; ++f) {
-		for (int c = 0; c < (int)numChannels; ++c) {
-			peakAmp = std::max(peakAmp, std::abs(inSamples[(size_t)f * numChannels + c]));
-		}
-	}
-	int onsetInFrame = 0;
-	for (int f = 0; f < inFrames; ++f) {
-		float a = 0.0f;
-		for (int c = 0; c < (int)numChannels; ++c)
-			a = std::max(a, std::abs(inSamples[(size_t)f * numChannels + c]));
-		if (a >= peakAmp * 0.35f) {
-			onsetInFrame = f;
-			break;
-		}
-	}
-
-	int outFrames = std::max(1, (int)std::ceil((double)inFrames / (double)pitchFactor));
-	int onsetOutFrame = (int)((double)onsetInFrame / (double)pitchFactor);
-	std::vector<float> outSamples((size_t)outFrames * numChannels, 0.0f);
-	std::vector<float> lp(numChannels, 0.0f);
-	float thumpPhase = 0.0f;
-	float maxOut = 0.0001f;
-
-	for (int f = 0; f < outFrames; ++f) {
-		double srcPos = (double)f * (double)pitchFactor;
-		int i0 = std::clamp((int)std::floor(srcPos), 0, inFrames - 1);
-		int i1 = std::min(i0 + 1, inFrames - 1);
-		float frac = (float)(srcPos - (double)i0);
-
-		float thump = 0.0f;
-		if (f >= onsetOutFrame && subMix > 0.0f) {
-			float tImpact = (float)(f - onsetOutFrame) / (float)sampleRate;
-			float attack = std::min(1.0f, tImpact / 0.004f);
-			float thumpEnv = std::exp(-tImpact * decayRate) * attack;
-			float freq = startHz + (endHz - startHz) * std::min(1.0f, tImpact / 0.09f);
-			thumpPhase += 2.0f * PI * freq / (float)sampleRate;
-			thump = std::sin(thumpPhase) * thumpEnv * subMix * peakAmp;
-		}
-
-		int fadeOutSamples = std::min(outFrames / 4, (int)(0.012f * (float)sampleRate));
-		float tailEnv = (f > outFrames - fadeOutSamples && fadeOutSamples > 0)
-			? (float)(outFrames - f) / (float)fadeOutSamples
-			: 1.0f;
-
-		for (int c = 0; c < (int)numChannels; ++c) {
-			float s0 = inSamples[(size_t)i0 * numChannels + c];
-			float s1 = inSamples[(size_t)i1 * numChannels + c];
-			float interp = s0 + (s1 - s0) * frac;
-			lp[c] = lp[c] + lpAlpha * (interp - lp[c]);
-			float mixed = (lp[c] + thump) * tailEnv;
-			outSamples[(size_t)f * numChannels + c] = mixed;
-			maxOut = std::max(maxOut, std::abs(mixed));
-		}
-	}
-
-	float normGain = (maxOut > 0.90f) ? (0.90f / maxOut) : std::min(1.35f, 0.85f / maxOut);
-	for (float & s : outSamples)
-		s = std::tanh(s * normGain);
-
-	return writeWav16PCM(ofToDataPath(dstRelPath, true), outSamples, numChannels, sampleRate);
-}
-
-static bool manufactureGhostSwooshWav(const std::string & dstRelPath) {
-	const uint32_t sampleRate = 44100;
-	const float durationSec = 0.24f;
-	const int totalFrames = (int)(sampleRate * durationSec);
-	std::vector<float> samples((size_t)totalFrames, 0.0f);
-
-	std::mt19937 rng(0x6405751u);
-	std::uniform_real_distribution<float> noiseDist(-1.0f, 1.0f);
-
-	float low = 0.0f;
-	float band = 0.0f;
-	float tonePhase1 = 0.0f;
-	float tonePhase2 = 0.0f;
-	float maxVal = 0.0001f;
-
-	for (int i = 0; i < totalFrames; ++i) {
-		float u = (float)i / (float)(totalFrames - 1);
-
-		// Smooth whoosh envelope: quick airy swell in, soft breathy tail out
-		float env = std::pow(std::sin(PI * u), 1.15f);
-
-		// Sweeping band-pass center frequency: 260 Hz -> 1150 Hz -> 300 Hz
-		float sweep = (u < 0.36f)
-			? (260.0f + (1150.0f - 260.0f) * std::sin((u / 0.36f) * (PI * 0.5f)))
-			: (300.0f + (1150.0f - 300.0f) * std::cos(((u - 0.36f) / 0.64f) * (PI * 0.5f)));
-
-		float f = 2.0f * std::sin(PI * sweep / (float)sampleRate);
-		const float q = 0.48f; // Q ~ 2.1
-
-		float noise = noiseDist(rng);
-		low += f * band;
-		float high = noise - low - q * band;
-		band += f * high;
-
-		// Faint hollow spectral shimmer underneath the air rush
-		float freq1 = 215.0f - 60.0f * u;
-		float freq2 = 430.0f - 120.0f * u;
-		tonePhase1 += 2.0f * PI * freq1 / (float)sampleRate;
-		tonePhase2 += 2.0f * PI * freq2 / (float)sampleRate;
-		float shimmer = (std::sin(tonePhase1) * 0.14f + std::sin(tonePhase2) * 0.05f);
-
-		float val = (band * 0.85f + shimmer) * env;
-		samples[i] = val;
-		maxVal = std::max(maxVal, std::abs(val));
-	}
-
-	float gain = 0.78f / maxVal;
-	for (float & s : samples)
-		s *= gain;
-
-	return writeWav16PCM(ofToDataPath(dstRelPath, true), samples, 1, sampleRate);
-}
+// Replaced by ProceduralSfx::SoundBank in src/ProceduralSfx.h
 static std::string g_hoveredButtonId = "";
 bool g_isHostingLobby = false;
 bool g_isConnectingToLobby = false;
@@ -4493,6 +4310,23 @@ static int getLocalFogViewerID(bool isMultiplayer, int myLocalPlayerID, bool isV
 		}
 	}
 	return s_lastHumanViewerID;
+}
+
+static void playSfx(ofSoundPlayer & snd, float baseVol, float pitchMin, float pitchMax) {
+	if (g_sfxHeadless || isFastForwarding || !snd.isLoaded()) return;
+	float finalVol = std::clamp(g_sfxEffectiveVolume * baseVol, 0.0f, 1.0f);
+	if (finalVol <= 0.001f) return;
+	snd.setVolume(finalVol);
+	snd.setSpeed(ofRandom(pitchMin, pitchMax));
+	snd.play();
+}
+
+static void playSfxAtTile(ofSoundPlayer & snd, int tileX, int tileY, float baseVol, float pitchMin, float pitchMax) {
+	if (g_sfxHeadless || isFastForwarding || !snd.isLoaded()) return;
+	if (g_modifierFogOfWar && tileX >= 0 && tileX < BOARD_WIDTH && tileY >= 0 && tileY < BOARD_HEIGHT) {
+		if (!g_visibleTiles[tileX][tileY]) return;
+	}
+	playSfx(snd, baseVol, pitchMin, pitchMax);
 }
 
 ofRectangle lobbyPlayersPanelRect;
@@ -5769,8 +5603,12 @@ static std::string getUserDataDirPath() {
 }
 
 void ofApp::playHandFeedbackSfx(float speed, float volumeMul) {
-	// Disabled: Footstep sounds should not play on cards.
-	return;
+	if (headless || isFastForwarding || !s_sfx.cardHover.isLoaded()) return;
+	float vol = std::clamp(g_sfxEffectiveVolume * volumeMul * 2.2f, 0.0f, 1.0f);
+	if (vol <= 0.001f) return;
+	s_sfx.cardHover.setVolume(vol);
+	s_sfx.cardHover.setSpeed(std::clamp(speed, 0.7f, 1.35f));
+	s_sfx.cardHover.play();
 }
 
 static bool layoutRichEffectLines(const ofTrueTypeFont & font, const std::string & text, const ofRectangle & rect, float scale, float lineSpacing, std::vector<Line> & outLines, float & outLineH, float & outBoldDx) {
@@ -12050,6 +11888,7 @@ static std::mt19937 s_aiExploreRng(0xA1E49102u);
 static int s_arenaP0Wins = 0;
 static int s_arenaP1Wins = 0;
 static int s_arenaDraws = 0;
+static float s_headlessGameStartTime = 0.0f;
 
 struct SelfPlaySample {
 	int ownerID = 0;
@@ -13235,6 +13074,7 @@ void ofApp::setup() {
 		headless = true;
 		ofSetLogLevel(OF_LOG_WARNING);
 	}
+	g_sfxHeadless = headless;
 
 	if (!headless) {
 #ifdef _WIN32
@@ -13385,27 +13225,22 @@ void ofApp::setup() {
 		// Game music is now a dynamic playlist handled in update()
 		ofLogNotice("Audio") << "Game music playlist initialized with " << s_ambienceTracks.size() << " tracks.";
 
-		// --- LOAD NEW SFX ---
-		s_sfxD6Roll.load("Sounds/SFX/DiceCoin/D6Roll.ogg");
-		s_sfxD6Roll.setMultiPlay(true);
-		s_sfxCoinflip.load("Sounds/SFX/DiceCoin/Coinflip.ogg");
-		s_sfxCoinflip.setMultiPlay(true);
-		s_sfxPotion.load("Sounds/SFX/Cards/Potion.ogg");
-		s_sfxPotion.setMultiPlay(true);
-		s_sfxHeal.load("Sounds/SFX/Cards/Heal.ogg");
-		s_sfxHeal.setMultiPlay(true);
-		s_sfxFireball.load("Sounds/SFX/Cards/Fireball.ogg");
-		s_sfxFireball.setMultiPlay(true);
-		s_sfxHoverButton.load("Sounds/SFX/Hand/HoverOverButton.ogg");
-		s_sfxHoverButton.setMultiPlay(true);
-		s_sfxTurnStart.load("Sounds/SFX/Player/TurnStart.ogg");
-		s_sfxTurnStart.setMultiPlay(true);
+		// --- GENERATE & LOAD PROCEDURAL SFX BANK ---
+		s_sfx.setupAll(headless);
+		s_sfxD6Roll = s_sfx.diceRoll;
+		s_sfxCoinflip = s_sfx.coinFlip;
+		s_sfxPotion = s_sfx.potion;
+		s_sfxHeal = s_sfx.heal;
+		s_sfxFireball = s_sfx.fireball;
+		s_sfxHoverButton = s_sfx.uiClick;
+		s_sfxTurnStart = s_sfx.turnStart;
 
 		// Initialize settings audio state to match loaded player
 		settingsMenuVolume = mainMenuMusic.getVolume();
 		// default master/sfx if not loaded from settings
 		settingsMasterVolume = 1.0f;
 		settingsSfxVolume = 0.8f;
+		g_sfxEffectiveVolume = settingsMasterVolume * settingsSfxVolume;
 
 		// Initialize default key bindings if empty — simplified: only Chat (Enter)
 		if (settingsKeyBindings.empty()) {
@@ -13781,61 +13616,35 @@ void ofApp::setup() {
 		coinFacesTexture.setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
 		coinFacesTexture.setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 
-		// --- 5. SOUNDS ---
-		// Note: Path points to Sounds/Player/
-		s_footstepMedSounds.clear();
-		s_footstepHeavySounds.clear();
-		for (int i = 1; i <= 6; i++) {
-			std::string srcRel = "Sounds/SFX/Player/step" + ofToString(i) + ".wav";
-			ofSoundPlayer step;
-			if (step.load(srcRel)) {
-				step.setMultiPlay(true);
-				step.setVolume(0.5f);
-				footstepSounds.push_back(step);
+		// --- 5. SOUNDS (Loaded from newly synthesized SFX bank) ---
+		footstepSounds = s_sfx.stepLight;
+		s_footstepMedSounds = s_sfx.stepMed;
+		s_footstepHeavySounds = s_sfx.stepHeavy;
+		s_sfxGhostSwoosh = s_sfx.ghostSwoosh;
 
-				std::string medRel = "Sounds/SFX/Player/step" + ofToString(i) + "_med.wav";
-				if (manufactureDeeperFootstepWav(srcRel, medRel, 0.62f, 0.45f, 0.25f, 75.0f, 42.0f, 40.0f)) {
-					ofSoundPlayer medStep;
-					if (medStep.load(medRel)) {
-						medStep.setMultiPlay(true);
-						s_footstepMedSounds.push_back(medStep);
-					}
-				}
-
-				std::string heavyRel = "Sounds/SFX/Player/step" + ofToString(i) + "_heavy.wav";
-				if (manufactureDeeperFootstepWav(srcRel, heavyRel, 0.40f, 0.28f, 0.50f, 62.0f, 32.0f, 26.0f)) {
-					ofSoundPlayer heavyStep;
-					if (heavyStep.load(heavyRel)) {
-						heavyStep.setMultiPlay(true);
-						s_footstepHeavySounds.push_back(heavyStep);
-					}
-				}
-			} else {
-				ofLogError("Sound") << "Could not load " << srcRel;
+		// Synthesize loopable parchment drag loop if missing
+		std::string dragLoopRel = "Sounds/SFX/Hand/card_drag.wav";
+		if (!ofFile(dragLoopRel).exists()) {
+			int n = (int)(0.65f * ProceduralSfx::kSampleRate);
+			std::vector<float> dragBuf(n, 0.0f);
+			std::mt19937 rng(606);
+			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
+			ProceduralSfx::SVFilter bp;
+			for (int i = 0; i < n; ++i) {
+				float u = (float)i / n;
+				float lfo = 0.75f + 0.25f * std::sin(ProceduralSfx::kTwoPi * 3.0f * u);
+				dragBuf[i] = bp.process(nd(rng), 1200.0f + 400.0f * std::sin(ProceduralSfx::kTwoPi * 2.0f * u), 0.7f, 1) * lfo;
 			}
+			ProceduralSfx::finalizeBuffer(dragBuf, 0.35f, 0.04f, 0.04f);
+			ProceduralSfx::writeWav16PCM(dragLoopRel, dragBuf);
 		}
-
-		std::string ghostSwooshRel = "Sounds/SFX/Player/ghost_swoosh.wav";
-		if (manufactureGhostSwooshWav(ghostSwooshRel) && s_sfxGhostSwoosh.load(ghostSwooshRel)) {
-			s_sfxGhostSwoosh.setMultiPlay(true);
-		} else if (s_sfxGhostSwoosh.load("Sounds/SFX/Hand/CardHover.ogg")) {
-			s_sfxGhostSwoosh.setMultiPlay(true);
-		}
-
-		// --- Dragging loop sound (Hand) ---
-		if (draggingHandLoop.load("Sounds/SFX/Hand/CardDragging.ogg")) {
+		if (draggingHandLoop.load(dragLoopRel)) {
 			draggingHandLoop.setMultiPlay(false);
 			draggingHandLoop.setLoop(true);
 			draggingHandLoop.setVolume(0.0f);
-		} else {
-			ofLogError("Sound") << "Could not load Sounds/SFX/Hand/CardDragging.ogg";
 		}
 
-		if (cardHoverSound.load("Sounds/SFX/Hand/CardHover.ogg")) {
-			cardHoverSound.setMultiPlay(true);
-		} else {
-			ofLogWarning("Sound") << "Could not load Sounds/SFX/Hand/CardHover.ogg";
-		}
+		cardHoverSound = s_sfx.cardHover;
 
 		// --- 6. MESH GENERATION (Walls & Floor) ---
 		// (This code remains unchanged as it generates geometry programmatically)
@@ -14681,6 +14490,7 @@ void ofApp::update() {
 			if (s_bookClosedTimer >= s_bookOpenDelay) {
 				s_animOpen.play();
 				s_bookState = BOOK_OPENING;
+				playSfx(s_sfx.bookOpen, 0.65f);
 			}
 		} else if (s_bookState == BOOK_OPENING) {
 			s_animOpen.update(dt);
@@ -14958,6 +14768,13 @@ void ofApp::update() {
 	// --- MATCH PROGRESSION & XP AWARDING (ALL MATCHES) ---
 	if (g_isGameOver && !progressionAwardedThisMatch && currentState != STATE_DESYNC) {
 		progressionAwardedThisMatch = true;
+		if (!headless) {
+			int localChkID = (myLocalPlayerID >= 0 && myLocalPlayerID <= 3) ? myLocalPlayerID : 0;
+			if (!g_isDraw && g_winnerID == localChkID)
+				playSfx(s_sfx.victory, 0.70f, 1.0f, 1.0f);
+			else
+				playSfx(s_sfx.defeat, 0.65f, 1.0f, 1.0f);
+		}
 
 		int localID = myLocalPlayerID;
 		if (localID < 0 || localID > 3) localID = 0;
@@ -16049,6 +15866,7 @@ void ofApp::startShuffleVisual(int playerIndex, float delaySeconds) {
 	anim.currentScale = 1.0f;
 	anim.rotation = 0.0f;
 	activeShuffleAnimations.push_back(anim);
+	playSfx(s_sfx.cardShuffle, 0.55f);
 }
 
 // Schedule generating draft options after a delay to allow animations to finish
@@ -18157,6 +17975,7 @@ void ofApp::navigateToMenu(int screenIndex, GameState newState) {
 		s_animTurnRight.play();
 		s_bookState = BOOK_TURNING_RIGHT;
 	}
+	playSfx(s_sfx.bookPageTurn, 0.60f);
 
 	// s_sfxHoverButton.play() removed here
 }
@@ -30623,6 +30442,12 @@ void ofApp::drawGame() {
 		float remainingSec = std::max(0.0f, durationSeconds - elapsedSeconds);
 		float currentBarHeight = barHeight;
 		if (remainingSec <= 10.0f) {
+			static int s_lastTimerTickSec = -1;
+			int wholeSec = (int)std::ceil(remainingSec);
+			if (wholeSec != s_lastTimerTickSec && wholeSec > 0) {
+				s_lastTimerTickSec = wholeSec;
+				playSfx(s_sfx.timerTick, 0.40f, 0.98f, 1.02f);
+			}
 			float freq = (remainingSec <= 4.0f) ? 14.0f : 8.0f;
 			float pulse = 0.55f + 0.45f * sin(ofGetElapsedTimef() * freq);
 			barColor = barColor.getLerped(ofColor(255, 255, 255), pulse * 0.45f);
@@ -36318,6 +36143,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						s_localActiveEmote.startTime = ofGetElapsedTimef();
 						s_localActiveEmote.duration = 3.5f;
 						s_isEmoteMenuOpen = false;
+						playSfx(s_sfx.emotePop, 0.60f);
 
 						if (isMultiplayer && !g_isSimulatedMultiplayer && !g_isSpectator && myLocalPlayerID != 255) {
 							ChatMessagePacket emotePkt = {};
@@ -39435,6 +39261,9 @@ void ofApp::startNewTurn() {
 
 		// --- A. CLEANUP HAND & BUFFS ---
 		float now = ofGetElapsedTimef();
+		if (!endingPlayer.hand.empty()) {
+			playSfx(s_sfx.cardDiscard, 0.45f);
+		}
 		for (size_t i = 0; i < endingPlayer.hand.size(); ++i) {
 			Card c = endingPlayer.hand[i];
 			DrawCardAnimation anim;
@@ -41241,6 +41070,7 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 		}
 		currentEffectSequence.blackboard[1] = wallUnitIdx;
 
+		playSfxAtTile(s_sfx.magicHand, wallPos.x, wallPos.y, 0.68f);
 		if (safeChoice == "push" || safeChoice == "PUSH") {
 			if (!headless && !isFastForwarding && isPlayer2DKnight(players[currentPlayerIndex])) {
 				trigger2DKnightAnim(players[currentPlayerIndex].playerID, KNIGHT_ATTACK1);
@@ -42501,6 +42331,7 @@ void ofApp::drawCard(bool sendPacket) {
 		anim.currentScale = anim.startScale;
 		anim.duration = 0.50f;
 		activeDrawCardAnimations.push_back(anim);
+		playSfx(s_sfx.cardDraw, 0.50f);
 		ofLogNotice("DrawDebug") << "drawCard(): pushed DrawCardAnimation ownerIndex=" << anim.ownerIndex << " card='" << newCard.name << "' startTime=" << anim.startTime;
 	}
 }
@@ -42771,8 +42602,6 @@ void ofApp::processCommandQueue() {
 		}
 	}
 }
-
-static float s_headlessGameStartTime = 0.0f;
 
 void ofApp::simulationTick() {
 	if (g_isGameOver) return; // FIX: Freeze simulation logic completely when match ends
@@ -44760,6 +44589,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 		break;
 	}
 	case CMD_ACCEPT_DRAFT: {
+		playSfx(s_sfx.draftPick, 0.60f);
 		int cmdDraftPlayerIdx = cmd.params[0];
 		int classTier = cmd.params[1];
 		int copiesPerCard = cmd.params[2];
@@ -45167,6 +44997,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 	}
 
 	case CMD_END_TURN: {
+		playSfx(s_sfx.endTurn, 0.55f);
 		int actorPlayerID = cmd.params[0];
 
 		// If the command carried a playerID, resolve it to the current index
@@ -46583,6 +46414,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 
 			if (!headless && !isFastForwarding && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
 				loadPsionicWaveVfx();
+				playSfxAtTile(s_sfx.psionicWave, players[currentPlayerIndex].x, players[currentPlayerIndex].y, 0.68f);
 				PsionicCastVfx cast;
 				cast.casterTile = { players[currentPlayerIndex].x, players[currentPlayerIndex].y };
 				cast.casterWorld = gridToWorld(cast.casterTile.x, cast.casterTile.y);
@@ -47988,6 +47820,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				board[x][y].hasPlayer = false;
 			}
 			if (!headless && !isFastForwarding && currentCardOutcome.cardType != CARD_GIANT_MAGIC_HAND) {
+				playSfxAtTile(s_sfx.wallRise, x, y, 0.65f);
 				s_risingWalls.erase(std::remove_if(s_risingWalls.begin(), s_risingWalls.end(),
 										[x, y](const RisingWallAnim & rw) { return rw.x == x && rw.y == y; }),
 					s_risingWalls.end());
@@ -48414,6 +48247,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 						|| (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size() && g_visibleTiles[players[currentPlayerIndex].x][players[currentPlayerIndex].y]);
 
 					if (!headless && (!hideDestroyedCard || casterVisible)) {
+						playSfxAtTile(s_sfx.cardBurn, target.x, target.y, 0.58f);
 						bool timerVis = isTopTimerBarVisible(currentState, turnTimerEnabled, draftOptions, isInGameDraft);
 						int dispSide = choosePlayedCardDisplaySide(currentPlayerIndex, players, getActiveCamera(), myLocalPlayerID, turnTimerEnabled, timerVis, TILE_SIZE);
 						ofRectangle dRect = getUnitDeckScreenRect(tidx);
@@ -48897,6 +48731,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.block += delta;
 				if (delta != 0) {
 					if (delta > 0) {
+						playSfxAtTile(s_sfx.defBlock, target.x, target.y, 0.58f);
 						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
 							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
 						}
@@ -48971,6 +48806,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.ward += delta;
 				if (delta != 0) {
 					if (delta > 0) {
+						playSfxAtTile(s_sfx.defWard, target.x, target.y, 0.60f);
 						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
 							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
 						}
@@ -49001,6 +48837,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				target.fortification += delta;
 				if (delta != 0) {
 					if (delta > 0) {
+						playSfxAtTile(s_sfx.defBlock, target.x, target.y, 0.60f, 0.80f, 0.90f);
 						if (!headless && !isFastForwarding && isPlayer2DKnight(target)) {
 							trigger2DKnightAnim(target.playerID, KNIGHT_DEFEND);
 						}
@@ -51496,6 +51333,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		return true;
 	}
 	case CARD_EARTHQUAKE: {
+		playSfx(s_sfx.earthquake, 0.75f);
 		triggerCameraShake(0.2f, 0.6f);
 		currentCardOutcome.cardIndex = -1;
 		isEarthquakeActive = true;
@@ -51613,6 +51451,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			currentPlayer.originalModelType = "player";
 
 		if (playedCard.transformForm == FORM_TORTOISE || playedCard.type == CARD_FORM_OF_TORTOISE) {
+			playSfxAtTile(s_sfx.transformTortoise, currentPlayer.x, currentPlayer.y, 0.70f);
 			int savedVal = currentPlayer.inTortoiseForm ? currentPlayer.tortoiseFormCard.value : 1;
 			currentPlayer.tortoiseFormCard = playedCard;
 			currentPlayer.tortoiseFormCard.value = savedVal;
@@ -51622,6 +51461,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 			apTort.data.status.statusType = STATUS_TORTOISE_FORM;
 			queueEffect(apTort);
 		} else {
+			playSfxAtTile(s_sfx.transformGhost, currentPlayer.x, currentPlayer.y, 0.68f);
 			currentPlayer.ghostFormCard = playedCard;
 			EffectOp apGhost = {};
 			apGhost.type = EffectOpType::APPLY_STATUS;
@@ -51730,6 +51570,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	case CARD_VAMPIRE_BITE: {
 		if (resolvedTargetIndex == -1) return true;
 		Player * target = getPlayer(resolvedTargetIndex);
+		playSfxAtTile(s_sfx.vampireBite, currentPlayer.x, currentPlayer.y, 0.68f);
 		int biteDamage = playedCard.baseDamage > 0 ? playedCard.baseDamage : 3;
 		int hpBefore = target ? target->health : 0;
 		bool applyPoisonBuff = currentPlayer.nextAttackAddPoison;
@@ -51892,6 +51733,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 				return true;
 		}
 		if (currentPlayer.deck.empty()) return true;
+		playSfxAtTile(s_sfx.shootArrow, currentPlayer.x, currentPlayer.y, 0.65f);
 		currentCardOutcome.destroyedCardType = CARD_NONE;
 		Card destroyed = currentPlayer.deck.back();
 		currentPlayer.deck.pop_back();
@@ -51951,6 +51793,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	case CARD_DEATH: {
 		if (resolvedTargetIndex == -1) return true;
 		currentCardOutcome.targetPlayerIndex = resolvedTargetIndex;
+		playSfxAtTile(s_sfx.deathSpell, currentPlayer.x, currentPlayer.y, 0.72f);
 
 		if (!headless && !isFastForwarding) {
 			glm::vec3 worldStart, worldEnd;
@@ -52335,6 +52178,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 	if (playedCard.stealsTopCard && resolvedTargetIndex != -1) {
 		Player * targetPlayer = getPlayer(resolvedTargetIndex);
 		if (targetPlayer && !targetPlayer->deck.empty()) {
+			playSfxAtTile(s_sfx.mindTheft, currentPlayer.x, currentPlayer.y, 0.65f);
 			Card stolenCard = targetPlayer->deck.back();
 			EffectOp removeOp = {};
 			removeOp.type = EffectOpType::REMOVE_TOP_CARD_FROM_DECK;
@@ -59771,6 +59615,12 @@ void ofApp::saveSettings() {
 void ofApp::updateAudioVolumes() {
 	float master = std::clamp(settingsMasterVolume, 0.0f, 1.0f);
 	float music = std::clamp(settingsMenuVolume, 0.0f, 1.0f);
+	float sfx = std::clamp(settingsSfxVolume, 0.0f, 1.0f);
+	g_sfxEffectiveVolume = master * sfx;
+	if (s_sfxHoverButton.isLoaded()) {
+		s_sfxHoverButton.setVolume(g_sfxEffectiveVolume * 0.55f);
+	}
+
 	float finalMusicVol = master * music;
 	if (mainMenuMusic.isLoaded()) {
 		mainMenuMusic.setVolume(finalMusicVol);
@@ -63435,6 +63285,7 @@ void ofApp::processNetworkPackets() {
 					}
 					if (emoteIdx >= 0 && emoteIdx < 7) {
 						s_activeEmotesByPlayerID[(int)pkt->playerID] = { emoteIdx, ofGetElapsedTimef(), 3.5f };
+						playSfx(s_sfx.emotePop, 0.55f);
 					}
 					continue;
 				}
