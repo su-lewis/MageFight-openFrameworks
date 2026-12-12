@@ -273,6 +273,8 @@ static ofImage s_hudTortoiseFormImg;
 static bool s_hudTortoiseFormLoaded = false;
 static ofImage s_hudGhostFormImg;
 static bool s_hudGhostFormLoaded = false;
+static ofImage s_hudDarkShieldImg;
+static bool s_hudDarkShieldLoaded = false;
 static bool s_healthSpritesLoaded = false;
 
 static void loadHudIconHelper(ofImage & img, bool & loadedFlag, const std::vector<std::string> & paths, bool useNearest = false) {
@@ -313,6 +315,7 @@ static void loadHudIcons() {
 	loadHudIconHelper(s_hudSleepingImg, s_hudSleepingLoaded, { "UI/HUD/Sleeping.png", "UI/HUD/sleeping.png", "UI/HUD/Sleeping.PNG", "data/UI/HUD/Sleeping.png", "bin/data/UI/HUD/Sleeping.png" });
 	loadHudIconHelper(s_hudTortoiseFormImg, s_hudTortoiseFormLoaded, { "UI/HUD/TortoiseForm.png", "UI/HUD/Tortoise Form.png", "UI/HUD/Tortoiseform.png", "UI/HUD/tortoiseform.png", "UI/HUD/TortoiseForm.PNG", "UI/HUD/Tortoise Form.PNG", "data/UI/HUD/TortoiseForm.png", "data/UI/HUD/Tortoise Form.png", "bin/data/UI/HUD/TortoiseForm.png", "bin/data/UI/HUD/Tortoise Form.png" }, true);
 	loadHudIconHelper(s_hudGhostFormImg, s_hudGhostFormLoaded, { "UI/HUD/GhostForm.png", "UI/HUD/Ghost Form.png", "UI/HUD/Ghostform.png", "UI/HUD/ghostform.png", "UI/HUD/GhostForm.PNG", "UI/HUD/Ghost Form.PNG", "data/UI/HUD/GhostForm.png", "data/UI/HUD/Ghost Form.png", "bin/data/UI/HUD/GhostForm.png", "bin/data/UI/HUD/Ghost Form.png" }, true);
+	loadHudIconHelper(s_hudDarkShieldImg, s_hudDarkShieldLoaded, { "UI/HUD/DarkShield.png", "UI/HUD/darkshield.png", "UI/HUD/DarkShield.PNG", "UI/HUD/darkshield.PNG", "data/UI/HUD/DarkShield.png", "bin/data/UI/HUD/DarkShield.png" });
 
 	auto cropTopLeftCardIcon = [](ofImage & img) {
 		if (!img.isAllocated() || img.getWidth() < 400 || img.getHeight() < 400) return;
@@ -12247,9 +12250,17 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 		for (const auto & c : w->deck) {
 			if (c.type == CARD_FOUR_LEAF_CLOVER) l++;
 		}
-		for (const auto & p : st.players) {
-			if (p.isAssistant && p.health > 0 && p.directSummonerID == w->playerID) {
-				if (!g_modifierExperimentalBalancing || std::abs(p.x - w->x) + std::abs(p.y - w->y) <= 1) l++;
+		for (const auto & a : st.players) {
+			if (!a.isAssistant || a.health <= 0) continue;
+			int aSummoner = (a.directSummonerID != -1) ? a.directSummonerID : a.ownerID;
+			if (aSummoner != w->playerID) continue;
+			for (const auto & b : st.players) {
+				if (&a == &b || !b.isAssistant || b.health <= 0) continue;
+				int bSummoner = (b.directSummonerID != -1) ? b.directSummonerID : b.ownerID;
+				if (bSummoner != w->playerID) continue;
+				if (std::abs(a.x - b.x) + std::abs(a.y - b.y) == 1) {
+					l++;
+				}
 			}
 		}
 		return l;
@@ -30039,10 +30050,17 @@ void ofApp::drawGame() {
 				int hoverGhostBrk = (u.ghostFormCard.formBreakDamage > 0) ? u.ghostFormCard.formBreakDamage : 4;
 				int hoverGhostRem = std::max(0, hoverGhostBrk - u.ghostDamageTaken);
 
+				bool hoverHasDarkShield = u.nextTurnBonusDiceFromMinions;
+				int hoverDarkShieldCount = u.storedDarkShieldDice;
+				if (u.undeadAPMaxDice > 0) hoverDarkShieldCount = std::min(hoverDarkShieldCount, u.undeadAPMaxDice);
+				int hoverDarkShieldSides = (u.undeadAPDieSides > 0) ? u.undeadAPDieSides : (u.undeadAPReplacesBase ? 6 : 4);
+				std::string hoverDarkShieldDiceStr = (u.undeadAPReplacesBase ? "" : "+") + ofToString(hoverDarkShieldCount) + "d" + ofToString(hoverDarkShieldSides);
+
 				if (totalLuck > 0 || hoverExtraDraws > 0 || hoverHasRep || hoverHasAttackUp || hoverHasApBuff
 					|| hoverHasFlurry || hoverHasNecro || hoverHasElem || hoverHasSummonSick
 					|| hoverHasRegen || hoverHasBurning || hoverHasParalysed || hoverHasPoisoned
-					|| hoverHasPoisonReady || hoverHasSleeping || hoverHasTortoise || hoverHasGhost) {
+					|| hoverHasPoisonReady || hoverHasSleeping || hoverHasTortoise || hoverHasGhost
+					|| hoverHasDarkShield) {
 					float hoverCloverSz = 42.0f * uiScaleLocal;
 					float hoverFanH = 40.0f * uiScaleLocal;
 					float hoverFanCardH = hoverFanH * 0.86f;
@@ -30085,6 +30103,7 @@ void ofApp::drawGame() {
 						: (20.0f / 30.0f);
 					float hoverGhostW = hoverGhostH * hoverGhostAspect;
 
+					float hoverDarkShieldSz = 40.0f * uiScaleLocal;
 					float iconGap = 10.0f * uiScaleLocal;
 
 					float rowW = 0.0f;
@@ -30101,6 +30120,7 @@ void ofApp::drawGame() {
 					if (hoverHasFlurry) addHoverItemW(hoverFlurryW);
 					if (hoverHasNecro) addHoverItemW(hoverNecroSz);
 					if (hoverHasElem) addHoverItemW(hoverElemW);
+					if (hoverHasDarkShield) addHoverItemW(hoverDarkShieldSz);
 					if (hoverHasRegen) addHoverItemW(hoverStatusSz);
 					if (hoverHasPoisonReady) addHoverItemW(hoverStatusSz);
 					if (hoverHasBurning) addHoverItemW(hoverStatusSz);
@@ -30120,6 +30140,7 @@ void ofApp::drawGame() {
 					if (hoverHasFlurry) rowH = std::max(rowH, hoverFlurrySz);
 					if (hoverHasNecro) rowH = std::max(rowH, hoverNecroSz);
 					if (hoverHasElem) rowH = std::max(rowH, hoverElemIconSz);
+					if (hoverHasDarkShield) rowH = std::max(rowH, hoverDarkShieldSz);
 					if (hoverHasRegen || hoverHasPoisonReady || hoverHasBurning || hoverHasPoisoned || hoverHasParalysed || hoverHasSleeping) {
 						rowH = std::max(rowH, hoverStatusSz);
 					}
@@ -30285,6 +30306,37 @@ void ofApp::drawGame() {
 						}
 						drawPixelTextCentered(uiFont, ofToString(u.strengthenElementsTurnsRemaining), elecRect.getRight() - 5.0f * uiScaleLocal, elecRect.getBottom() - 5.0f * uiScaleLocal, hoverNumScale, ofColor::white, 2, ofColor::black);
 						curX += hoverElemW + iconGap;
+					}
+
+					if (hoverHasDarkShield) {
+						ofRectangle dsRect(std::round(curX), std::round(rowCenterY - hoverDarkShieldSz * 0.5f), std::round(hoverDarkShieldSz), std::round(hoverDarkShieldSz));
+						if (s_hudDarkShieldImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofPushStyle();
+							ofSetColor(255, 255, 255, 255);
+							s_hudDarkShieldImg.draw(dsRect);
+							ofPopStyle();
+							TEXT_PASS_END()
+						}
+						float badgeScale = quantizePixelTextScale(std::clamp(textScale * 0.72f, 0.45f, 1.15f));
+						ofRectangle tb = uiFont.getStringBoundingBox(hoverDarkShieldDiceStr, 0, 0);
+						float padX = 4.0f * uiScaleLocal;
+						float padY = 2.0f * uiScaleLocal;
+						float boxW = tb.width * badgeScale + padX * 2.0f;
+						float boxH = tb.height * badgeScale + padY * 2.0f;
+						ofRectangle badgeRect(dsRect.getCenter().x - boxW * 0.5f, dsRect.getBottom() - boxH * 0.75f, boxW, boxH);
+						if (!(g_isFboPass && !g_renderText)) {
+							TEXT_PASS_BEGIN()
+							ofPushStyle();
+							ofFill();
+							ofSetColor(0, 0, 0, 195);
+							ofDrawRectRounded(badgeRect, 3.0f * uiScaleLocal);
+							ofPopStyle();
+							TEXT_PASS_END()
+						}
+						drawPixelTextCentered(uiFont, hoverDarkShieldDiceStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeScale, ofColor(255, 230, 100), 2, ofColor::black);
+
+						curX += hoverDarkShieldSz + iconGap;
 					}
 
 					auto drawHoverSimpleStatus = [&](bool active, const ofImage & img, int badgeNum, const ofColor & badgeCol) {
@@ -31054,14 +31106,6 @@ void ofApp::drawGame() {
 					hudDice.push_back({ tgtPlayer->extraAPDiceSides, tt });
 				}
 			}
-			if (tgtPlayer->nextTurnBonusDiceFromMinions && tgtPlayer->storedDarkShieldDice > 0) {
-				int dSides = (tgtPlayer->undeadAPDieSides > 0) ? tgtPlayer->undeadAPDieSides : 6;
-				std::string tt = "Dark Shield: " + ofToString(tgtPlayer->storedDarkShieldDice) + "d" + ofToString(dSides) + " AP next turn";
-				for (int k = 0; k < tgtPlayer->storedDarkShieldDice; ++k) {
-					hudDice.push_back({ dSides, tt });
-				}
-			}
-
 			int extraDrawTotal = 0;
 			if (tgtPlayer->nextTurnExtraDraw) {
 				int baseDraw = tgtPlayer->isDemon ? 3 : 2;
@@ -31069,6 +31113,12 @@ void ofApp::drawGame() {
 				if (stackedExtra <= 0) stackedExtra = 1;
 				extraDrawTotal = baseDraw + stackedExtra;
 			}
+
+			bool hasDarkShield = tgtPlayer->nextTurnBonusDiceFromMinions;
+			int darkShieldCount = tgtPlayer->storedDarkShieldDice;
+			if (tgtPlayer->undeadAPMaxDice > 0) darkShieldCount = std::min(darkShieldCount, tgtPlayer->undeadAPMaxDice);
+			int darkShieldSides = (tgtPlayer->undeadAPDieSides > 0) ? tgtPlayer->undeadAPDieSides : (tgtPlayer->undeadAPReplacesBase ? 6 : 4);
+			std::string darkShieldDiceStr = (tgtPlayer->undeadAPReplacesBase ? "" : "+") + ofToString(darkShieldCount) + "d" + ofToString(darkShieldSides);
 
 			bool hasRep = tgtPlayer->replicateQueued;
 			bool hasAttackUp = (tgtPlayer->freeKickTurns > 0 || tgtPlayer->nextBasicAttackDiscount > 0);
@@ -31133,7 +31183,8 @@ void ofApp::drawGame() {
 
 			bool hasIconRow = (totalLuck > 0 || extraDrawTotal > 0 || hasRep || !hudDice.empty()
 				|| hasAttackUp || hasApBuff || hasFlurry || hasNecro || hasElem || hasSummonSick || hasWeakness
-				|| hasRegen || hasBurning || hasParalysed || hasPoisoned || hasPoisonReady || hasSleeping || hasTortoise || hasGhost);
+				|| hasRegen || hasBurning || hasParalysed || hasPoisoned || hasPoisonReady || hasSleeping || hasTortoise || hasGhost
+				|| hasDarkShield);
 			if (!hasIconRow) return;
 
 			float curY = ceilingY - (8.0f * scale);
@@ -31151,6 +31202,7 @@ void ofApp::drawGame() {
 					: 1.0f;
 				float repW = hasRep ? (repH * repAspect) : 0.0f;
 				float atkUpSz = std::max(44.0f, 48.0f * scale);
+				float darkShieldSz = std::max(44.0f, 48.0f * scale);
 
 				int hudBuffFrameIdx = ((int)(ofGetElapsedTimef() * 2.5f)) % 3;
 				const ofRectangle & hudBuffSrc = getHudBuffFrameRect(hudBuffFrameIdx);
@@ -31195,6 +31247,7 @@ void ofApp::drawGame() {
 				if (hasFlurry) rowMaxH = std::max(rowMaxH, flurrySz);
 				if (hasNecro) rowMaxH = std::max(rowMaxH, necroSz);
 				if (hasElem) rowMaxH = std::max(rowMaxH, elemIconSz);
+				if (hasDarkShield) rowMaxH = std::max(rowMaxH, darkShieldSz);
 				if (hasRegen || hasPoisonReady || hasBurning || hasPoisoned || hasParalysed || hasSleeping) rowMaxH = std::max(rowMaxH, statusSz);
 				if (hasTortoise) rowMaxH = std::max(rowMaxH, tortH);
 				if (hasGhost) rowMaxH = std::max(rowMaxH, ghostH);
@@ -31216,6 +31269,7 @@ void ofApp::drawGame() {
 				if (hasFlurry) appendRowItemW(flurryW);
 				if (hasNecro) appendRowItemW(necroSz);
 				if (hasElem) appendRowItemW(elemW);
+				if (hasDarkShield) appendRowItemW(darkShieldSz);
 				if (hasRegen) appendRowItemW(statusSz);
 				if (hasPoisonReady) appendRowItemW(statusSz);
 				if (hasBurning) appendRowItemW(statusSz);
@@ -31376,7 +31430,6 @@ void ofApp::drawGame() {
 					}
 					cursorX += necroSz + iconGap;
 				}
-
 				if (hasElem) {
 					float elemTopY = curY - rowMaxH * 0.5f - elemIconSz * 0.5f;
 					ofRectangle fireRect(std::round(cursorX), std::round(elemTopY), std::round(elemIconSz), std::round(elemIconSz));
@@ -31397,6 +31450,43 @@ void ofApp::drawGame() {
 						tooltipText = "Strengthen Elements (" + ofToString(tgtPlayer->strengthenElementsTurnsRemaining) + " turns): Copies played Fire & Electric cards";
 					}
 					cursorX += elemW + iconGap;
+				}
+
+				if (hasDarkShield) {
+					float dsTopY = curY - rowMaxH * 0.5f - darkShieldSz * 0.5f;
+					ofRectangle dsRect(std::round(cursorX), std::round(dsTopY), std::round(darkShieldSz), std::round(darkShieldSz));
+					if (s_hudDarkShieldImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofSetColor(255, 255, 255, 255);
+						s_hudDarkShieldImg.draw(dsRect);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+					float badgeScale = quantizePixelTextScale(std::clamp(0.72f * scale, 0.45f, 1.15f));
+					ofRectangle tb = uiFont.getStringBoundingBox(darkShieldDiceStr, 0, 0);
+					float padX = 4.0f * scale;
+					float padY = 2.0f * scale;
+					float boxW = tb.width * badgeScale + padX * 2.0f;
+					float boxH = tb.height * badgeScale + padY * 2.0f;
+					ofRectangle badgeRect(dsRect.getCenter().x - boxW * 0.5f, dsRect.getBottom() - boxH * 0.75f, boxW, boxH);
+					if (!(g_isFboPass && !g_renderText)) {
+						TEXT_PASS_BEGIN()
+						ofPushStyle();
+						ofFill();
+						ofSetColor(0, 0, 0, 195);
+						ofDrawRectRounded(badgeRect, 3.0f * scale);
+						ofPopStyle();
+						TEXT_PASS_END()
+					}
+					drawPixelTextCentered(uiFont, darkShieldDiceStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeScale, ofColor(255, 230, 100), 2, ofColor::black);
+
+					if (dsRect.inside(ofGetMouseX(), ofGetMouseY())) {
+						isShowingTooltip = true;
+						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
+						tooltipText = "Dark Shield: Roll " + darkShieldDiceStr + " AP next turn";
+					}
+					cursorX += darkShieldSz + iconGap;
 				}
 
 				auto drawHudSimpleStatus = [&](bool active, const ofImage & img, int badgeNum, const ofColor & badgeCol, const std::string & tt) {
@@ -40747,14 +40837,20 @@ int ofApp::computePassiveLuck(int playerIndex) {
 		}
 	}
 
-	// Assistant auras: Base grants +1 while on board; Experimental requires adjacency
-	for (const auto & assistant : players) {
-		if (!assistant.isAssistant || assistant.health <= 0) continue;
-		for (const auto & summoner : players) {
-			if (summoner.playerID == assistant.directSummonerID) {
-				int dist = abs(assistant.x - summoner.x) + abs(assistant.y - summoner.y);
-				bool inAura = !g_modifierExperimentalBalancing || (dist <= 1);
-				if (inAura && summoner.playerID == players[playerIndex].playerID) count++;
+	// Each Assistant gives its Summoner +1 Luck per adjacent friendly Assistant (summoner does not need to be adjacent)
+	int targetID = players[playerIndex].playerID;
+	for (const auto & a : players) {
+		if (!a.isAssistant || a.health <= 0) continue;
+		int aSummoner = (a.directSummonerID != -1) ? a.directSummonerID : a.ownerID;
+		if (aSummoner != targetID) continue;
+
+		for (const auto & b : players) {
+			if (&a == &b || !b.isAssistant || b.health <= 0) continue;
+			int bSummoner = (b.directSummonerID != -1) ? b.directSummonerID : b.ownerID;
+			if (bSummoner != targetID) continue;
+
+			if (std::abs(a.x - b.x) + std::abs(a.y - b.y) == 1) {
+				count++;
 			}
 		}
 	}
@@ -47773,6 +47869,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					break;
 				case STATUS_NEXT_TURN_BONUS_DICE:
 					target.nextTurnBonusDiceFromMinions = false;
+					target.storedDarkShieldDice = 0;
 					break;
 				case STATUS_SLEEP:
 					target.sleepTurnsRemaining = 0;
@@ -49153,6 +49250,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		for (const auto & p : players) {
 			if ((p.isSkeleton || p.isHellhound) && p.health > 0) undeadCount++;
 		}
+		if (playedCard.undeadAPMaxDice > 0) undeadCount = std::min(undeadCount, playedCard.undeadAPMaxDice);
 		EffectOp countOp = {};
 		countOp.type = EffectOpType::MODIFY_STAT;
 		countOp.data.modifyStat.targetIndex = currentPlayerIndex;
@@ -58944,7 +59042,7 @@ void ofApp::drawEncyclopediaState() {
 				getRecField("Summon Assistant", 0, "Coin"),
 				getRecField("Summon Assistant", 1, "1"),
 				getRecField("Summon Assistant", 2, "1x Lesser Heal, 4x Hand Block"),
-				getRecField("Summon Assistant", 3, s_guideRebalancedMode ? "Adjacent allies gain +1 Luck. Rerolls 0 AP once per turn." : "Grants +1 Luck while on board."),
+				getRecField("Summon Assistant", 3, s_guideRebalancedMode ? "While adjacent to it, its summoner gains +1 Luck and may reroll their AP dice once per turn at 0 AP." : "+1 Luck to Summoner per adjacent friendly Assistant."),
 				&assistantModel, nullptr, false },
 			{ "FAERIE",
 				getRecField("Summon Faerie", 0, "1d4"),

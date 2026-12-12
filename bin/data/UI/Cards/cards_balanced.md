@@ -206,7 +206,7 @@
 - **AP Cost:** 2
 - **Class:** 2
 - **Picture:** 
-- **Effect Text:** Gain +7 **Holy Block**. Next turn, roll +Xd4 for AP (X = all Skeletons and Hellhounds, max 3).
+- **Effect Text:** Gain +7 **Holy Block**. Next turn, roll +Xd4 for AP (X = all Skeletons and Hellhounds on board when played, max 3).
 ---
 
 ## 27. Drain Punch

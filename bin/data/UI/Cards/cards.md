@@ -206,7 +206,7 @@
 - **AP Cost:** 2
 - **Class:** 2
 - **Picture:** 
-- **Effect Text:** Gain +7 **Holy Block**. Next turn, roll Xd6 for AP (X = all Skeletons and Hellhounds).
+- **Effect Text:** Gain +7 **Holy Block**. Next turn, roll Xd6 for AP (X = all Skeletons and Hellhounds on board when played).
 ---
 
 ## 27. Drain Punch
@@ -504,11 +504,11 @@
 - **AP Cost:** 4
 - **Class:** 1
 - **Picture:** 
-- **Effect Text:** **Summon** an Assistant in an adjacent empty tile. Its summoner gains +1 **Luck** while this is on board.
+- **Effect Text:** **Summon** an Assistant in an adjacent empty tile. Each Assistant gives its Summoner +1 **Luck** per adjacent friendly Assistant.
 - **Deck:** 1x Lesser Heal, 4x Hand Block 
 - **AP:** 1d2
 - **HP:** 1
----
+--- 
 
 ## 63. Constitution Boon
 - **AP Cost:** 4
