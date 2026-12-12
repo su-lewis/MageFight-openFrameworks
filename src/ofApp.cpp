@@ -9833,6 +9833,9 @@ Player * ofApp::spawnMinionDeterministically(int summonKind, int x, int y, int o
 	if (x >= 0 && x < BOARD_WIDTH && y >= 0 && y < BOARD_HEIGHT) {
 		board[x][y].hasPlayer = true;
 	}
+	if (!created.deck.empty()) {
+		deterministic_shuffle_gameplay(created.deck);
+	}
 	players.push_back(created);
 	return &players.back();
 }
@@ -38680,18 +38683,8 @@ void ofApp::continueNewTurn() {
 	}
 
 	// --- PLAY TURN START SOUND ---
-	static int s_lastTurnSoundPlayedCycle = -1;
-	if (!headless && currentTurnOwnerID == myLocalPlayerID && s_lastTurnSoundPlayedCycle != globalTurnCounter) {
-		if (s_sfxTurnStart.isLoaded()) {
-			// Soften the aggressive bell chime
-			float vol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.45f, 0.0f, 1.0f);
-			s_sfxTurnStart.setPan(0.0f);
-			s_sfxTurnStart.setVolume(vol);
-			s_sfxTurnStart.setSpeed(0.85f);
-			s_sfxTurnStart.play();
-			s_sfxTurnStart.setPan(0.0f);
-		}
-		s_lastTurnSoundPlayedCycle = globalTurnCounter;
+	if (!headless && !isFastForwarding && isMyTurn()) {
+		playSfx(s_sfx.turnStart, 0.80f, 0.96f, 1.02f);
 	}
 
 	hasDrawnCardsThisTurn = false;
@@ -43992,6 +43985,9 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			if (testUnit.health <= 0) {
 				testUnit.health = std::max(1, testUnit.maxHealth);
 			}
+			if (!testUnit.deck.empty()) {
+				deterministic_shuffle_gameplay(testUnit.deck);
+			}
 			board[gx][gy].hasPlayer = true;
 			players.push_back(testUnit);
 			ofLogNotice("Debug") << "Spawned test unit at (" << gx << "," << gy << ") ownerID=" << ownerID << " playerID=" << testUnit.playerID;
@@ -47288,10 +47284,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 							players[newIdx].minionTexture = &golemTexBase;
 					}
 
-					// Deterministic shuffle for newly spawned minion's deck
-					if (newIdx >= 0 && !players[newIdx].deck.empty()) {
-						deterministic_shuffle_gameplay(players[newIdx].deck);
-					}
 					addGameLog(getPlayerSteamName(op.data.spawnUnit.ownerPlayerID) + " summoned unit kind " + std::to_string(sk) + " at (" + std::to_string(tx) + "," + std::to_string(ty) + ")");
 				}
 			} else {
@@ -47362,17 +47354,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				queueEffect(healOp);
 				queueFloatingTextVisual(tPos, "+" + ofToString(healed) + " HP", ofColor::green);
 				spawnVfx(tPos + glm::vec3(0, 1.5f, 0), 2, 20); // Massive heal sparkle explosion
-
-				// --- PLAY HEAL SOUND ---
-				if (s_sfxHeal.isLoaded()) {
-					// Lower volume and pitch to make the chime softer
-					float sfxVol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.45f, 0.0f, 1.0f);
-					s_sfxHeal.setPan(0.0f);
-					s_sfxHeal.setVolume(sfxVol);
-					s_sfxHeal.setSpeed(0.80f);
-					s_sfxHeal.play();
-					s_sfxHeal.setPan(0.0f);
-				}
 
 				// FIX: Trigger only if the Tortoise ITSELF gains Health on its own turn!
 				bool isSpike = false;
