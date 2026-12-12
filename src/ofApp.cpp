@@ -20870,26 +20870,30 @@ void ofApp::setupGame() {
 
 	recomputeBoardCenterWorld(TILE_SIZE);
 
-	// --- CAMERA RESET (CENTERED ON ACTUAL NON-VOID BOARD) ---
+	// --- CAMERA RESET (INSTANT SNAP TO AVOID SCREEN OFFSET GLITCH) ---
 	cameraTargetZoom = 32.0f;
 	cameraCurrentZoom = 32.0f;
 	cameraTargetPan = g_boardCenterWorld;
 	cameraCurrentPan = g_boardCenterWorld;
 	isTopDownView = false;
 
-	// Apply Dynamic Orbit Rotation
-	float angle = getCameraAngleForPlayer(myLocalPlayerID);
-	glm::mat4 rot = glm::rotate(glm::mat4(1.0f), glm::radians(angle), glm::vec3(0, 1, 0));
+	// Reset any residual shake offset
+	cameraShakeTimer = 0.0f;
+	cameraShakeOffset = glm::vec3(0.0f);
 
-	// Base Offset: Backwards (+Z) and Upwards (+Y)
-	glm::vec3 baseOffset(0, cameraCurrentZoom * 1.35f, cameraCurrentZoom * 0.60f + 3.0f);
+	// Calculate rotation around actual board center
+	float angle = getCameraAngleForPlayer(myLocalPlayerID);
+	glm::mat4 rot = glm::rotate(glm::mat4(1.0f), glm::radians(angle), glm::vec3(0.0f, 1.0f, 0.0f));
+
+	glm::vec3 baseOffset(0.0f, cameraCurrentZoom * 1.35f, cameraCurrentZoom * 0.60f + 3.0f);
 	glm::vec3 rotatedOffset = glm::vec3(rot * glm::vec4(baseOffset, 1.0f));
 
-	cameraCurrentPos = cameraCurrentPan + rotatedOffset;
-	cameraCurrentLookAt = cameraCurrentPan;
+	cameraCurrentPos = g_boardCenterWorld + rotatedOffset;
+	cameraCurrentLookAt = g_boardCenterWorld;
 
 	cam.setPosition(cameraCurrentPos);
 	cam.lookAt(cameraCurrentLookAt);
+	cam.setAspectRatio((float)std::max(1, ofGetWidth()) / (float)std::max(1, ofGetHeight()));
 
 	if (!headless) {
 		buildLevelMesh();
@@ -26576,21 +26580,7 @@ void ofApp::drawGame() {
 			glDepthMask(GL_TRUE);
 			safePopStyle();
 		}
-
-		if (!activeCombinedPierceTargets.empty()) {
-			bool combinedTiles[BOARD_WIDTH][BOARD_HEIGHT];
-			memset(combinedTiles, 0, sizeof(combinedTiles));
-			for (const auto & pr : activeCombinedPierceTargets) {
-				if (pr.first.x >= 0 && pr.first.x < BOARD_WIDTH && pr.first.y >= 0 && pr.first.y < BOARD_HEIGHT)
-					combinedTiles[pr.first.x][pr.first.y] = true;
-				if (pr.second.x >= 0 && pr.second.x < BOARD_WIDTH && pr.second.y >= 0 && pr.second.y < BOARD_HEIGHT)
-					combinedTiles[pr.second.x][pr.second.y] = true;
-			}
-
-			ofColor greenColor(0, 255, 0, 220);
-			float avgSurfaceY = 0.04f;
-			drawJoinedOutlines(combinedTiles, greenColor, avgSurfaceY);
-		}
+		activeCombinedPierceTargets.clear();
 
 		// Draw purple outlines for magic wall effect areas (adjacent and diagonal tiles)
 		{
@@ -32046,7 +32036,7 @@ void ofApp::drawGame() {
 				ofPushStyle();
 				ofFill();
 
-				CardGlowState cardGlow = !isOpponentUnit ? getCardGlowState(currentPlayerIndex, index) : CARD_GLOW_NONE;
+				CardGlowState cardGlow = getCardGlowState(currentPlayerIndex, index);
 				auto drawAppropriateOutline = [&](ofColor col) {
 					if (isEnemyHand)
 						drawCardBackGlowAura(drawX, drawY, w, h, col);
@@ -32065,16 +32055,15 @@ void ofApp::drawGame() {
 					if (s_opponentRiMask & (1U << index)) {
 						drawAppropriateOutline(ofColor::green);
 					}
-				} else if (!isOpponentUnit) {
-					// FOG OF WAR / STEALTH: Only draw playability glows for YOUR units, never for enemies!
+				} else {
 					if (cardGlow == CARD_GLOW_YELLOW) {
-						drawCardGlowAura(drawX, drawY, w, h, ofColor(255, 215, 0, 240), 6);
+						drawAppropriateOutline(ofColor(255, 215, 0, 240));
 					} else if (cardGlow == CARD_GLOW_GREEN) {
-						drawCardGlowAura(drawX, drawY, w, h, ofColor(0, 255, 120, 220), 5);
+						drawAppropriateOutline(ofColor(0, 255, 120, 220));
 					}
 
 					if (index == selectedCardIndex || (isTopCard && index == draggedCardIndex)) {
-						drawCardGlowAura(drawX, drawY, w, h, ofColor(0, 255, 120, 255), 7);
+						drawAppropriateOutline(ofColor(0, 255, 120, 255));
 					}
 				}
 				if (currentState != STATE_DRAFTING && isMultiplayer && (opponentHoverType == HOVER_HAND_CARD || static_cast<int>(opponentHoverType) == 4) && opponentHoverCardIndex == index) {
@@ -32096,7 +32085,7 @@ void ofApp::drawGame() {
 				if (isEnemyHand) {
 					drawCardBackSafe(cardBackImage, drawX, drawY, w, h);
 				} else {
-					bool canPlayCardNow = !isOpponentUnit && (cardGlow == CARD_GLOW_GREEN || cardGlow == CARD_GLOW_YELLOW);
+					bool canPlayCardNow = (cardGlow == CARD_GLOW_GREEN || cardGlow == CARD_GLOW_YELLOW);
 					drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, card, drawX, drawY, w, h, &currentPlayer, canPlayCardNow);
 				}
 
@@ -51292,27 +51281,9 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 	// Clear any combined pierce targets from previous frames
 	activeCombinedPierceTargets.clear();
 
-	// Precompute combined 2x1 pierce areas for Stab-like cards so the
-	// UI can render a single combined outline and treat clicks on either
-	// tile as the same logical target when both tiles contain units.
-	if (card.targeting == TARGET_LINEAR_PIERCE) {
-		glm::vec2 dirs[] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-		for (auto & d : dirs) {
-			int t1x = px + (int)d.x;
-			int t1y = py + (int)d.y;
-			int t2x = px + (int)(d.x * 2.0f);
-			int t2y = py + (int)(d.y * 2.0f);
-			if (t1x < 0 || t1x >= BOARD_WIDTH || t1y < 0 || t1y >= BOARD_HEIGHT) continue;
-			if (t2x < 0 || t2x >= BOARD_WIDTH || t2y < 0 || t2y >= BOARD_HEIGHT) continue;
-			// Both tiles must contain a player and not be walls; also ensure t2 isn't blocked by a wall at t1
-			if (board[t1x][t1y].hasPlayer && board[t2x][t2y].hasPlayer && !board[t1x][t1y].hasWall && !board[t2x][t2y].hasWall && !isTileWall(t1x, t1y)) {
-				activeCombinedPierceTargets.push_back({ { t1x, t1y }, { t2x, t2y } });
-				// mark as targetable so the joined-outline pass will include them
-				board[t1x][t1y].isTargetable = true;
-				board[t2x][t2y].isTargetable = true;
-			}
-		}
-	}
+	// Linear pierce cards now use the universal spell circle & glyph system.
+	// Legacy combined pierce outline vectors are cleared and no longer drawn.
+	activeCombinedPierceTargets.clear();
 
 	// Check AP (Targeting modes imply AP check passed already)
 	bool inTargetingMode = (cardToCalculate < 0) && ((cardInteractionState == CARD_INTERACTION_STATE_TARGETING) || (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_TELEPORT) || (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_AMNESIA) || (selectedCardIndex != -1));
@@ -51824,6 +51795,10 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 			case TARGET_ADJACENT_OR_SELF_UNIT: {
 				int distGrid = abs(x - px) + abs(y - py);
 				if (distGrid == 0 || distGrid == 1) {
+					if (!g_voidTiles[x][y] && !board[x][y].hasWall) {
+						isPreview = true;
+					}
+
 					if (card.type == CARD_DISPEL && interactionMenuChoice == "Purge") {
 						bool hasStatus = false;
 						for (auto & p : players) {
@@ -51832,17 +51807,14 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 							}
 						}
 						if (hasStatus) {
-							isPreview = true;
 							isValidTarget = true;
 						}
 					} else if (card.type == CARD_WISDOM_BOON && interactionMenuChoice == "damage") {
 						if (distGrid == 1 && board[x][y].hasPlayer && !board[x][y].hasWall) {
-							isPreview = true;
 							isValidTarget = true;
 						}
 					} else if (card.type == CARD_AMNESIA) {
 						if (!g_voidTiles[x][y] && !board[x][y].hasWall) {
-							isPreview = true;
 							if (board[x][y].hasPlayer || distGrid == 0) {
 								bool hasDeckCards = false;
 								for (const auto & p : players) {
@@ -51856,10 +51828,14 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 								}
 							}
 						}
+					} else if (card.type == CARD_DOUBLE_HANDED) {
+						// Double Handed targets self or any adjacent unit/tile
+						if (!g_voidTiles[x][y] && !board[x][y].hasWall) {
+							isValidTarget = true;
+						}
 					} else {
 						if (board[x][y].hasPlayer || (distGrid == 0)) {
 							if (!board[x][y].hasWall) {
-								isPreview = true;
 								isValidTarget = true;
 							}
 						}
@@ -52431,6 +52407,7 @@ void ofApp::clearHighlights() {
 			board[x][y].isTargetPreview = false; // <--- ADD THIS
 		}
 	hoverPath.clear();
+	activeCombinedPierceTargets.clear();
 }
 
 // --------------------------------------------------------------
@@ -61046,12 +61023,14 @@ void ofApp::processNetworkPackets() {
 					} catch (...) {
 						emoteIdx = -1;
 					}
-					if (steamManager.isHost() && header->playerID != myLocalPlayerID) {
+					// Host broadcasts to all clients
+					if (steamManager.isHost() && pkt->playerID != (uint32_t)myLocalPlayerID) {
 						steamManager.sendPacket(buffer.data(), buffer.size());
 					}
 					if (emoteIdx >= 0 && emoteIdx < 7) {
-						s_activeEmotesByPlayerID[(int)pkt->playerID] = { emoteIdx, ofGetElapsedTimef(), 3.5f };
-						playSfx(s_sfx.emotePop, 0.55f);
+						int senderID = (int)pkt->playerID;
+						s_activeEmotesByPlayerID[senderID] = { emoteIdx, ofGetElapsedTimef(), 3.5f };
+						playSfx(s_sfx.emotePop, 0.70f);
 					}
 					continue;
 				}
