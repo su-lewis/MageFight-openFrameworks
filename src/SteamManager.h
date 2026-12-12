@@ -51,6 +51,7 @@ public:
 		m_lobbyCreationSucceeded = false;
 		m_lobbyCreationFailed = false;
 	}
+	void markLastClientAsSpectator();
 
 	// Data Logic
 	bool sendPacket(const void * data, uint32_t size);

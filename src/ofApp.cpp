@@ -13733,20 +13733,20 @@ void ofApp::updateStateMachine() {
 					lastChatInteractionTime = ofGetElapsedTimef();
 				}
 
-				// 45-second timer runs during the opponent's turn/draft
-				int disconnectedOwner = (myLocalPlayerID == 0) ? 1 : 0;
-				bool isOpponentsTurn = false;
-
+				// Multi-player disconnect detection: check if active actor belongs to any remote opponent
+				int activeActorOwner = -1;
 				if (opponentDecisionTimerActive && opponentDecisionPlayerIndex >= 0) {
-					if (getOwnerIdForActorIndex(opponentDecisionPlayerIndex) == disconnectedOwner) isOpponentsTurn = true;
+					activeActorOwner = getOwnerIdForActorIndex(opponentDecisionPlayerIndex);
 				} else if (currentState == STATE_DRAFTING) {
 					if (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size()) {
-						int draftOwner = players[draftPlayerIndex].isMinion ? players[draftPlayerIndex].ownerID : players[draftPlayerIndex].playerID;
-						if (draftOwner == disconnectedOwner) isOpponentsTurn = true;
+						activeActorOwner = players[draftPlayerIndex].isMinion ? players[draftPlayerIndex].ownerID : players[draftPlayerIndex].playerID;
 					}
 				} else if (currentState == STATE_GAMEPLAY && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-					if (getOwnerIdForActorIndex(currentPlayerIndex) == disconnectedOwner) isOpponentsTurn = true;
+					activeActorOwner = getOwnerIdForActorIndex(currentPlayerIndex);
 				}
+
+				bool isOpponentsTurn = (activeActorOwner != -1 && activeActorOwner != myLocalPlayerID);
+				int disconnectedOwner = activeActorOwner;
 
 				// The client must accumulate disconnect time regardless of whose turn it is if connection to host is severed
 				bool shouldAccumulateDisconnect = (!isHost()) || (isHost() && isOpponentsTurn);
@@ -14072,9 +14072,16 @@ void ofApp::update() {
 						break;
 					}
 				}
-				// Also check if the global HUD names are stuck on the fallbacks
-				if (myLocalPlayerID == 0 && player0SteamName != actualName && player0SteamName == "Player 1") needsSync = true;
-				if (myLocalPlayerID == 1 && player1SteamName != actualName && player1SteamName == "Player 2") needsSync = true;
+				// Check if this client's name in the lobby roster is missing or still a generic placeholder
+				if (myLocalPlayerID >= 0 && myLocalPlayerID < 4) {
+					std::string defaultPlaceholder = "Player " + std::to_string(myLocalPlayerID + 1);
+					for (const auto & lp : g_lobbyPlayers) {
+						if ((int)lp.playerID == myLocalPlayerID && (lp.name == defaultPlaceholder || lp.name != actualName)) {
+							needsSync = true;
+							break;
+						}
+					}
+				}
 
 				if (needsSync && myLocalPlayerID != 255) {
 					ChatMessagePacket syncPkt = {};
@@ -15106,7 +15113,7 @@ void ofApp::update() {
 				// Only transition to Spectator if we explicitly joined as a spectator from the menu
 				if (g_isSpectator) {
 					ofLogNotice("Spectator") << "Joining as spectator and requesting snapshot...";
-					myLocalPlayerID = 2; // Spectator ID
+					myLocalPlayerID = 255; // Keep 255 so we don't collide with Player 2 (3rd player)
 					isMultiplayer = true;
 					hasReceivedHandshake = true;
 					g_isConnectingToLobby = false;
@@ -15276,7 +15283,7 @@ void ofApp::beginInitiativeDrafting(int winnerIndex) {
 	}
 
 	initialDraftComplete = false;
-	draftingCameraLockedToClient = (isMultiplayer && myLocalPlayerID == 1);
+	draftingCameraLockedToClient = (isMultiplayer && myLocalPlayerID != 0 && myLocalPlayerID != 255);
 	draftPlayerIndex = winnerIndex;
 	draftStage = 0;
 
@@ -29269,8 +29276,8 @@ void ofApp::drawGame() {
 	float p1_profileX = ofGetWidth() - sideInset - profileW;
 
 	int viewID = (myLocalPlayerID == 255) ? 0 : myLocalPlayerID;
-	string p0Name = (viewID == 0) ? player0SteamName : player1SteamName;
-	string p1Name = (viewID == 0) ? player1SteamName : player0SteamName;
+	string p0Name = getPlayerNameByID(viewID);
+	string p1Name = getPlayerNameByID(g_viewedOpponentID);
 	if (!isMultiplayer) {
 		p0Name = "Player 1";
 		p1Name = "Player 2";
@@ -31850,7 +31857,7 @@ void ofApp::drawGame() {
 				float margin = 10 * scale;
 
 				int activeOwnerID = curr.isMinion ? curr.ownerID : curr.playerID;
-				int viewID = (myLocalPlayerID == 2) ? 0 : myLocalPlayerID;
+				int viewID = (g_isSpectator || myLocalPlayerID == 255) ? 0 : myLocalPlayerID;
 
 				float baseBtnX = 0.0f;
 				float baseBtnY = 0.0f;
@@ -35588,13 +35595,12 @@ void ofApp::mousePressed(int x, int y, int button) {
 				cmd.commandType = CMD_ACCEPT_DRAFT;
 				cmd.params[0] = draftPlayerIndex;
 				cmd.params[1] = currentDraftClassTier;
-				// copiesPerCard was computed earlier; use params[2]
 				cmd.params[2] = (!isInGameDraft && draftStage == 0) ? 2 : 1;
-				// Initialize pick params to -1 (meaning "no pick") to avoid accidental pool index 0
 				cmd.params[3] = cmd.params[4] = cmd.params[5] = -1;
 				for (int i = 0; i < std::min(3, (int)selectedDraftIndices.size()); ++i) {
 					cmd.params[3 + i] = selectedDraftIndices[i];
 				}
+				cmd.seq = pkt.clientActionID;
 				cmd.clientActionID = pkt.clientActionID;
 
 				// Queue locally and send to host/peers
@@ -42484,9 +42490,10 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			std::iota(indices.begin(), indices.end(), 0);
 
 			draftGenerationCounter++;
+			int targetStableID = (targetIndex >= 0 && targetIndex < (int)players.size()) ? players[targetIndex].playerID : targetIndex;
 			uint32_t derivedSeed = currentMapSeed;
 			derivedSeed ^= (uint32_t)classTier * 2654435761u;
-			derivedSeed ^= ((uint32_t)targetIndex << 16);
+			derivedSeed ^= ((uint32_t)targetStableID << 16);
 			derivedSeed ^= ((uint32_t)draftStage << 24);
 			derivedSeed ^= draftGenerationCounter * 1103515245u;
 
@@ -53708,12 +53715,10 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 		if (steamManager.isConnected()) {
 			if (steamManager.isHost()) {
 				myLocalPlayerID = 0;
-			} else {
-				if (g_isSpectator) {
-					myLocalPlayerID = 2; // Protect Spectator identity to prevent input desyncs!
-				} else {
-					myLocalPlayerID = 1;
-				}
+			} else if (g_isSpectator || myLocalPlayerID == 255) {
+				myLocalPlayerID = 255; // Spectators must stay 255
+			} else if (myLocalPlayerID < 0 || myLocalPlayerID > 3) {
+				myLocalPlayerID = 1; // Fallback only if unassigned; keep 2 and 3 intact
 			}
 			// Restore names so the Turn Indicator text is correct
 			if (!g_isSpectator) {
@@ -59440,9 +59445,10 @@ void ofApp::generateDraftOptions(int classTier, const std::vector<int> * forcedI
 		}
 	} else {
 		draftGenerationCounter++;
+		int drafterStableID = (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size()) ? players[draftPlayerIndex].playerID : draftPlayerIndex;
 		uint32_t derivedSeed = currentMapSeed;
 		derivedSeed ^= (uint32_t)classTier * 2654435761u;
-		derivedSeed ^= ((uint32_t)draftPlayerIndex << 16);
+		derivedSeed ^= ((uint32_t)drafterStableID << 16);
 		derivedSeed ^= ((uint32_t)draftStage << 24);
 		derivedSeed ^= draftGenerationCounter * 1103515245u;
 
@@ -60823,9 +60829,15 @@ void ofApp::processNetworkPackets() {
 
 						g_lobbyPlayers.push_back(lp);
 
-						// NEW FIX: Ensure global steam names are synced immediately when lobby updates!
 						if (lp.playerID == 0) player0SteamName = lp.name;
 						if (lp.playerID == 1) player1SteamName = lp.name;
+					}
+					// Ensure local name for Player 3 or 4 is also updated
+					if (myLocalPlayerID < g_lobbyPlayers.size()) {
+						if (myLocalPlayerID == 0)
+							player0SteamName = g_lobbyPlayers[0].name;
+						else if (myLocalPlayerID == 1)
+							player1SteamName = g_lobbyPlayers[1].name;
 					}
 				}
 				continue;
@@ -60848,8 +60860,7 @@ void ofApp::processNetworkPackets() {
 
 				// 1. HOST RECEIVES HANDSHAKE
 				if (steamManager.isHost()) {
-					// CRITICAL FIX: Accept ID 0 (fresh clients defaulting to singleplayer ID)
-					if (pkt->playerID == 255 || pkt->playerID == 1 || pkt->playerID == 0) {
+					if (pkt->playerID == 255 || (pkt->playerID >= 0 && pkt->playerID <= 3)) {
 						int assignedID = -1;
 						// Reconnect check by seed
 						for (auto & lp : g_lobbyPlayers) {
@@ -60889,6 +60900,11 @@ void ofApp::processNetworkPackets() {
 									}
 								}
 							}
+						}
+
+						// If assigned as spectator, move connection to the spectator pool
+						if (assignedID == 255) {
+							steamManager.markLastClientAsSpectator();
 						}
 
 						// Ensure Host's own Steam name is saved in lobby entry 0

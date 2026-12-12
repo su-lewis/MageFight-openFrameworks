@@ -336,7 +336,8 @@ bool SteamManager::createLobby() {
 	}
 	if (m_bIsHost) return true;
 
-	SteamAPI_ISteamMatchmaking_CreateLobby((intptr_t)SteamMatchmaking(), k_ELobbyTypePublic, 4);
+	// Set lobby limit to 32 (4 players + up to 28 spectators)
+	SteamAPI_ISteamMatchmaking_CreateLobby((intptr_t)SteamMatchmaking(), k_ELobbyTypePublic, 32);
 	m_bIsHost = true;
 	return true;
 }
@@ -948,4 +949,13 @@ CSteamID SteamManager::getLobbyOwner() const {
 
 bool SteamManager::isLocalLobbyOwner() const {
 	return getLobbyOwner() == m_LocalID;
+}
+void SteamManager::markLastClientAsSpectator() {
+	if (g_activeClientConnections.empty()) return;
+	HSteamNetConnection conn = g_activeClientConnections.back();
+	g_activeClientConnections.pop_back();
+	if (std::find(g_spectatorConnections.begin(), g_spectatorConnections.end(), conn) == g_spectatorConnections.end()) {
+		g_spectatorConnections.push_back(conn);
+	}
+	ofLogNotice("Steam") << "Moved connection to spectator pool. Spectators count: " << g_spectatorConnections.size();
 }
