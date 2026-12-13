@@ -616,19 +616,34 @@ static void loadAltCardSheet() {
 		"UI/Cards/AltCards.png", "UI/Cards/AltCards.jpg",
 		"data/UI/Cards/AltCards.png", "bin/data/UI/Cards/AltCards.png"
 	};
+	auto tryLoadAltPixels = [&](const std::string & path) -> bool {
+		ofPixels pix;
+		if (!ofLoadImage(pix, path)) return false;
+		if (pix.getWidth() < 2000 || pix.getHeight() < 2000) return false;
+		pix.setImageType(OF_IMAGE_COLOR_ALPHA);
+
+		GLint glMaxTex = 4096;
+		glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMaxTex);
+		if (glMaxTex <= 0) glMaxTex = 4096;
+
+		int w = (int)pix.getWidth();
+		int h = (int)pix.getHeight();
+		if (w > glMaxTex || h > glMaxTex) {
+			float s = std::min((float)glMaxTex / (float)w, (float)glMaxTex / (float)h);
+			pix.resize(std::max(1, (int)std::floor(w * s)), std::max(1, (int)std::floor(h * s)));
+		}
+
+		s_altCardSheetImg.setFromPixels(pix);
+		s_altCardSheetImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+		s_altCardSheetImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+		return true;
+	};
+
 	for (const auto & p : paths) {
 		std::string fp = ofToDataPath(p, true);
-		if (ofFile(p).exists() || ofFile(fp).exists()) {
-			if (s_altCardSheetImg.load(p) || s_altCardSheetImg.load(fp)) {
-				if (s_altCardSheetImg.getWidth() >= 2000 && s_altCardSheetImg.getHeight() >= 2000) {
-					s_altCardSheetImg.setImageType(OF_IMAGE_COLOR_ALPHA);
-					s_altCardSheetImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
-					s_altCardSheetImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
-					ofLogNotice("Cards") << "Loaded alternate card sheet: " << p << " (" << s_altCardSheetImg.getWidth() << "x" << s_altCardSheetImg.getHeight() << ")";
-					return;
-				}
-				s_altCardSheetImg.clear();
-			}
+		if ((ofFile(p).exists() && tryLoadAltPixels(p)) || (ofFile(fp).exists() && tryLoadAltPixels(fp))) {
+			ofLogNotice("Cards") << "Loaded alternate card sheet: " << p << " (" << s_altCardSheetImg.getWidth() << "x" << s_altCardSheetImg.getHeight() << ")";
+			return;
 		}
 	}
 
@@ -646,12 +661,7 @@ static void loadAltCardSheet() {
 			std::string fname = ofToLower(cardsDir.getName(i));
 			if (fname == "card_back.png") continue;
 			if (fname.find("orignal") != std::string::npos || fname.find("original") != std::string::npos || fname.find("alt") != std::string::npos) {
-				ofImage probe;
-				if (probe.load(cardsDir.getPath(i)) && probe.getWidth() >= 2000 && probe.getHeight() >= 2000) {
-					s_altCardSheetImg = std::move(probe);
-					s_altCardSheetImg.setImageType(OF_IMAGE_COLOR_ALPHA);
-					s_altCardSheetImg.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
-					s_altCardSheetImg.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+				if (tryLoadAltPixels(cardsDir.getPath(i))) {
 					ofLogNotice("Cards") << "Auto-detected alternate card sheet: " << cardsDir.getPath(i)
 										 << " (" << s_altCardSheetImg.getWidth() << "x" << s_altCardSheetImg.getHeight() << ")";
 					return;
@@ -955,7 +965,6 @@ static void loadSpellUiAssets() {
 							}
 						}
 
-						// Fallback: split by transparent vertical gaps into contiguous sprite rectangles
 						if (bestAvgSeam > 12.0) {
 							std::vector<std::pair<int, int>> rawSegs;
 							bool inSeg = false;
@@ -6020,29 +6029,54 @@ static bool layoutRichEffectLines(const ofTrueTypeFont & font, const std::string
 	return (outLineH * (float)outLines.size()) <= std::max(1.0f, rect.height - 4.0f);
 }
 
+struct CachedRichLayout {
+	std::vector<Line> lines;
+	float lineH = 1.0f;
+	float boldDx = 1.35f;
+	ofRectangle refB;
+};
+static std::unordered_map<std::string, CachedRichLayout> s_richLayoutCache;
+
 static void drawRichEffectText(const ofTrueTypeFont & font, const std::string & text, const ofRectangle & rect, float scale, float lineSpacing, const ofColor & fillColor) {
 	if (!g_renderText || g_suppressText || text.empty() || !font.isLoaded()) return;
 
 	TEXT_PASS_BEGIN()
 
-	std::vector<Line> lines;
-	float lineH = 1.0f;
-	float boldDx = 1.35f;
-	layoutRichEffectLines(font, text, rect, scale, lineSpacing, lines, lineH, boldDx);
+	if (g_wordWidthCache.empty() && !s_richLayoutCache.empty()) {
+		s_richLayoutCache.clear(); // Follow clearTextCaches() on font/language reload
+	}
+	if (s_richLayoutCache.size() > 512) {
+		s_richLayoutCache.clear();
+	}
+
+	std::string cacheKey = text + "|" + std::to_string((uintptr_t)&font) + "|" + std::to_string((int)std::round(rect.width)) + "|" + std::to_string((int)std::round(scale * 1000.0f));
+	auto itLay = s_richLayoutCache.find(cacheKey);
+	if (itLay == s_richLayoutCache.end()) {
+		CachedRichLayout entry;
+		layoutRichEffectLines(font, text, rect, scale, lineSpacing, entry.lines, entry.lineH, entry.boldDx);
+		for (auto & l : entry.lines) {
+			while (!l.toks.empty() && l.toks.back().text == " ") {
+				l.width -= l.toks.back().w;
+				l.toks.pop_back();
+			}
+		}
+		entry.refB = font.getStringBoundingBox("Ag", 0, 0);
+		itLay = s_richLayoutCache.emplace(std::move(cacheKey), std::move(entry)).first;
+	}
+
+	const auto & lines = itLay->second.lines;
+	float lineH = itLay->second.lineH;
+	float boldDx = itLay->second.boldDx;
+	const ofRectangle & refB = itLay->second.refB;
 
 	float drawScale = std::max(0.25f, scale);
 	float fitW = std::max(1.0f, rect.width - 2.0f);
-	ofRectangle refB = font.getStringBoundingBox("Ag", 0, 0);
 	float blockCenterY = rect.y + rect.height * 0.5f;
 	float firstLineCenterY = blockCenterY - ((float)(lines.size() - 1) * 0.5f) * lineH;
 
 	for (size_t li = 0; li < lines.size(); ++li) {
-		auto & l = lines[li];
+		const auto & l = lines[li];
 		float lineWidth = l.width;
-		while (!l.toks.empty() && l.toks.back().text == " ") {
-			lineWidth -= l.toks.back().w;
-			l.toks.pop_back();
-		}
 
 		float cursorX = rect.x + 1.0f + (fitW - lineWidth) * 0.5f;
 		float ty = firstLineCenterY + (float)li * lineH - (refB.y + refB.height * 0.5f) * drawScale;
@@ -13422,26 +13456,26 @@ void ofApp::setup() {
 		diceMaterial.setEmissiveColor(ofColor(0, 0, 0));
 
 		// --- BALANCED CONTRAST DUNGEON LIGHTING ---
-		ofSetGlobalAmbientColor(ofColor(130, 130, 140));
+		ofSetGlobalAmbientColor(ofColor(95, 100, 120));
 
 		lights.clear();
 
-		// Primary Key Light
+		// Primary Key Light (Warm Torch Amber)
 		keyLight.setup();
 		keyLight.setPointLight();
 		keyLight.setPosition(25, 95, 40);
-		keyLight.setDiffuseColor(ofColor(175, 175, 185));
-		keyLight.setSpecularColor(ofColor(30, 30, 35));
-		keyLight.setAttenuation(1.0f, 0.0022f, 0.00006f);
+		keyLight.setDiffuseColor(ofColor(225, 180, 125));
+		keyLight.setSpecularColor(ofColor(45, 32, 18));
+		keyLight.setAttenuation(1.0f, 0.0018f, 0.000045f);
 		lights.push_back(keyLight);
 
-		// Soft Back Fill
+		// Back Rim Light (Cool Dungeon Blue Moonlight)
 		rimLight.setup();
 		rimLight.setPointLight();
 		rimLight.setPosition(-35, 80, -45);
-		rimLight.setDiffuseColor(ofColor(105, 105, 120));
-		rimLight.setSpecularColor(ofColor(15, 15, 20));
-		rimLight.setAttenuation(1.0f, 0.0028f, 0.00006f);
+		rimLight.setDiffuseColor(ofColor(75, 115, 185));
+		rimLight.setSpecularColor(ofColor(20, 35, 60));
+		rimLight.setAttenuation(1.0f, 0.0018f, 0.00004f);
 		rimLight.enable();
 		lights.push_back(rimLight);
 
@@ -17372,8 +17406,8 @@ void ofApp::draw() {
 			pixelArtShader.setUniform2f("uResolution", ofGetWidth(), ofGetHeight());
 			float uiDownscale = 2.0f;
 			pixelArtShader.setUniform2f("uLowRes", ofGetWidth() / uiDownscale, ofGetHeight() / uiDownscale);
-			pixelArtShader.setUniform3f("edgeColor", 0.0f, 0.0f, 0.0f);
-			pixelArtShader.setUniform1f("edgeStrength", 0.0f);
+			pixelArtShader.setUniform3f("edgeColor", 0.03f, 0.02f, 0.05f);
+			pixelArtShader.setUniform1f("edgeStrength", 0.55f);
 			g_uiPostFbo.getTexture().draw(0, 0, ofGetWidth(), ofGetHeight());
 			pixelArtShader.end();
 
@@ -23537,15 +23571,19 @@ void ofApp::buildFloorMesh() {
 		mesh.addVertex(p1 + offset);
 		mesh.addTexCoord(t00);
 		mesh.addNormal({ 0, 1, 0 });
+		mesh.addColor(ofColor(255, 255, 255));
 		mesh.addVertex(p2 + offset);
 		mesh.addTexCoord(t10);
 		mesh.addNormal({ 0, 1, 0 });
+		mesh.addColor(ofColor(255, 255, 255));
 		mesh.addVertex(p3 + offset);
 		mesh.addTexCoord(t11);
 		mesh.addNormal({ 0, 1, 0 });
+		mesh.addColor(ofColor(255, 255, 255));
 		mesh.addVertex(p4 + offset);
 		mesh.addTexCoord(t01);
 		mesh.addNormal({ 0, 1, 0 });
+		mesh.addColor(ofColor(255, 255, 255));
 
 		mesh.addIndex(idx + 0);
 		mesh.addIndex(idx + 1);
@@ -23555,20 +23593,25 @@ void ofApp::buildFloorMesh() {
 		mesh.addIndex(idx + 3);
 		idx += 4;
 
-		// --- SIDES ---
+		// --- SIDES (Darkened stone slab edges) ---
 		auto addSide = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d, glm::vec3 n) {
+			const ofColor sideTint(105, 100, 118);
 			mesh.addVertex(a + offset);
 			mesh.addTexCoord(t00);
 			mesh.addNormal(n);
+			mesh.addColor(sideTint);
 			mesh.addVertex(b + offset);
 			mesh.addTexCoord(t10);
 			mesh.addNormal(n);
+			mesh.addColor(sideTint);
 			mesh.addVertex(c + offset);
 			mesh.addTexCoord(t11);
 			mesh.addNormal(n);
+			mesh.addColor(sideTint);
 			mesh.addVertex(d + offset);
 			mesh.addTexCoord(t01);
 			mesh.addNormal(n);
+			mesh.addColor(sideTint);
 			mesh.addIndex(idx);
 			mesh.addIndex(idx + 1);
 			mesh.addIndex(idx + 2);
@@ -23794,27 +23837,48 @@ void ofApp::drawGame() {
 			float sHalfW = isNewKeyStyle ? (TILE_SIZE * 0.22f) : (halfW * 0.85f);
 			float sHalfH = isNewKeyStyle ? (TILE_SIZE * 0.22f) : (halfH * 0.70f);
 
-			static ofMesh shadowQuad;
-			shadowQuad.clear();
-			shadowQuad.setMode(OF_PRIMITIVE_TRIANGLES);
-			shadowQuad.addVertex(glm::vec3(-sHalfW, 0, -sHalfH));
-			shadowQuad.addTexCoord(glm::vec2(0, 0));
-			shadowQuad.addVertex(glm::vec3(sHalfW, 0, -sHalfH));
-			shadowQuad.addTexCoord(glm::vec2(1, 0));
-			shadowQuad.addVertex(glm::vec3(sHalfW, 0, sHalfH));
-			shadowQuad.addTexCoord(glm::vec2(1, 1));
-			shadowQuad.addVertex(glm::vec3(-sHalfW, 0, sHalfH));
-			shadowQuad.addTexCoord(glm::vec2(0, 1));
-			shadowQuad.addIndex(0);
-			shadowQuad.addIndex(1);
-			shadowQuad.addIndex(2);
-			shadowQuad.addIndex(0);
-			shadowQuad.addIndex(2);
-			shadowQuad.addIndex(3);
+			static ofVboMesh s_unitKeyShadowQuad;
+			static ofVboMesh s_unitKeyQuad;
+			static bool s_keyQuadsBuilt = false;
+			if (!s_keyQuadsBuilt) {
+				s_keyQuadsBuilt = true;
+				s_unitKeyShadowQuad.setMode(OF_PRIMITIVE_TRIANGLES);
+				s_unitKeyShadowQuad.addVertex(glm::vec3(-1.0f, 0.0f, -1.0f));
+				s_unitKeyShadowQuad.addTexCoord(glm::vec2(0.0f, 0.0f));
+				s_unitKeyShadowQuad.addVertex(glm::vec3(1.0f, 0.0f, -1.0f));
+				s_unitKeyShadowQuad.addTexCoord(glm::vec2(1.0f, 0.0f));
+				s_unitKeyShadowQuad.addVertex(glm::vec3(1.0f, 0.0f, 1.0f));
+				s_unitKeyShadowQuad.addTexCoord(glm::vec2(1.0f, 1.0f));
+				s_unitKeyShadowQuad.addVertex(glm::vec3(-1.0f, 0.0f, 1.0f));
+				s_unitKeyShadowQuad.addTexCoord(glm::vec2(0.0f, 1.0f));
+				s_unitKeyShadowQuad.addIndex(0);
+				s_unitKeyShadowQuad.addIndex(1);
+				s_unitKeyShadowQuad.addIndex(2);
+				s_unitKeyShadowQuad.addIndex(0);
+				s_unitKeyShadowQuad.addIndex(2);
+				s_unitKeyShadowQuad.addIndex(3);
+
+				s_unitKeyQuad.setMode(OF_PRIMITIVE_TRIANGLES);
+				s_unitKeyQuad.addVertex(glm::vec3(-1.0f, -1.0f, 0.0f));
+				s_unitKeyQuad.addTexCoord(glm::vec2(0.0f, 1.0f));
+				s_unitKeyQuad.addVertex(glm::vec3(1.0f, -1.0f, 0.0f));
+				s_unitKeyQuad.addTexCoord(glm::vec2(1.0f, 1.0f));
+				s_unitKeyQuad.addVertex(glm::vec3(1.0f, 1.0f, 0.0f));
+				s_unitKeyQuad.addTexCoord(glm::vec2(1.0f, 0.0f));
+				s_unitKeyQuad.addVertex(glm::vec3(-1.0f, 1.0f, 0.0f));
+				s_unitKeyQuad.addTexCoord(glm::vec2(0.0f, 0.0f));
+				s_unitKeyQuad.addIndex(0);
+				s_unitKeyQuad.addIndex(1);
+				s_unitKeyQuad.addIndex(2);
+				s_unitKeyQuad.addIndex(0);
+				s_unitKeyQuad.addIndex(2);
+				s_unitKeyQuad.addIndex(3);
+			}
 
 			ofPushMatrix();
 			ofTranslate(worldPos.x, 0.025f, worldPos.z + (isNewKeyStyle ? 0.0f : 0.12f));
 			ofRotateYDeg(yaw);
+			ofScale(sHalfW, 1.0f, sHalfH);
 
 			ofEnableDepthTest();
 			glDepthMask(GL_FALSE); // Shadows must NEVER write depth!
@@ -23823,7 +23887,7 @@ void ofApp::drawGame() {
 
 			const ofTexture & shTex = isNewKeyStyle ? shadowTexture.getTexture() : *activeKeyTex;
 			shTex.bind();
-			shadowQuad.draw();
+			s_unitKeyShadowQuad.draw();
 			shTex.unbind();
 
 			ofPopMatrix();
@@ -23833,33 +23897,11 @@ void ofApp::drawGame() {
 			// -----------------------------------------------------------------
 			glm::vec3 pos = worldPos + glm::vec3(0.0f, halfH + 0.45f + floatBob, 0.0f);
 
-			glm::vec3 p0(-halfW, -halfH, 0);
-			glm::vec3 p1(halfW, -halfH, 0);
-			glm::vec3 p2(halfW, halfH, 0);
-			glm::vec3 p3(-halfW, halfH, 0);
-
-			static ofMesh quad;
-			quad.clear();
-			quad.setMode(OF_PRIMITIVE_TRIANGLES);
-			quad.addVertex(p0);
-			quad.addTexCoord(glm::vec2(0, 1));
-			quad.addVertex(p1);
-			quad.addTexCoord(glm::vec2(1, 1));
-			quad.addVertex(p2);
-			quad.addTexCoord(glm::vec2(1, 0));
-			quad.addVertex(p3);
-			quad.addTexCoord(glm::vec2(0, 0));
-			quad.addIndex(0);
-			quad.addIndex(1);
-			quad.addIndex(2);
-			quad.addIndex(0);
-			quad.addIndex(2);
-			quad.addIndex(3);
-
 			ofPushMatrix();
 			ofTranslate(pos.x, pos.y, pos.z);
 			ofRotateYDeg(spinDeg);
 			if (!isNewKeyStyle) ofRotateXDeg(-15.0f);
+			ofScale(halfW, halfH, 1.0f);
 
 			glDisable(GL_CULL_FACE);
 			glEnable(GL_ALPHA_TEST);
@@ -23875,7 +23917,7 @@ void ofApp::drawGame() {
 				s_foilShader.begin();
 				s_foilShader.setUniform1f("uTime", nowKeyT);
 				s_foilShader.setUniform1i("uClass", foilClass);
-				s_foilShader.setUniform4f("uDrawRect", -halfW, -halfH, widthWorld, heightWorld);
+				s_foilShader.setUniform4f("uDrawRect", -1.0f, -1.0f, 2.0f, 2.0f);
 				s_foilShader.setUniform4f("uMaskRect", 0.0f, 0.0f, 1.0f, 1.0f);
 				s_foilShader.setUniform4f("uAtlasCardRect", 0.0f, 0.0f, 1.0f, 1.0f);
 				s_foilShader.setUniform1i("uHasMask", 0);
@@ -23888,7 +23930,7 @@ void ofApp::drawGame() {
 			}
 
 			activeKeyTex->bind();
-			quad.draw();
+			s_unitKeyQuad.draw();
 			activeKeyTex->unbind();
 
 			if (useFoilOnKey) {
@@ -23978,6 +24020,36 @@ void ofApp::drawGame() {
 	auto renderWorld3D = [&](bool drawCoins) {
 		if (g_isSecondPass) return; // Skip heavy 3D geometry in text-only pass
 
+		// Soft midnight-slate radial backdrop behind the floating 3D arena
+		{
+			ofRectangle vp = ofGetCurrentViewport();
+			ofPushStyle();
+			ofDisableDepthTest();
+			ofDisableLighting();
+			glDepthMask(GL_FALSE);
+			glBindTexture(GL_TEXTURE_2D, 0);
+
+			ofMesh bgGrad;
+			bgGrad.setMode(OF_PRIMITIVE_TRIANGLE_FAN);
+			bgGrad.addVertex(glm::vec3(vp.width * 0.5f, vp.height * 0.48f, 0.0f));
+			bgGrad.addColor(ofColor(34, 37, 52, 255));
+			const ofColor outerCol(10, 11, 16, 255);
+			bgGrad.addVertex(glm::vec3(0.0f, 0.0f, 0.0f));
+			bgGrad.addColor(outerCol);
+			bgGrad.addVertex(glm::vec3(vp.width, 0.0f, 0.0f));
+			bgGrad.addColor(outerCol);
+			bgGrad.addVertex(glm::vec3(vp.width, vp.height, 0.0f));
+			bgGrad.addColor(outerCol);
+			bgGrad.addVertex(glm::vec3(0.0f, vp.height, 0.0f));
+			bgGrad.addColor(outerCol);
+			bgGrad.addVertex(glm::vec3(0.0f, 0.0f, 0.0f));
+			bgGrad.addColor(outerCol);
+			bgGrad.draw();
+
+			glDepthMask(GL_TRUE);
+			safePopStyle();
+		}
+
 		auto getModelForPlayer = [&](const Player & p) -> ofxAssimpModelLoader * {
 			if (p.inTortoiseForm) return &tortoiseModel;
 			if (p.inGhostForm) return &ghostModel;
@@ -24038,7 +24110,7 @@ void ofApp::drawGame() {
 		activeCam.begin();
 		// --- MINIMAL LIGHTING SETUP ---
 		uiLight.disable();
-		rimLight.disable();
+		rimLight.enable();
 		headlight.disable();
 		keyLight.enable();
 
@@ -24608,6 +24680,7 @@ void ofApp::drawGame() {
 			glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
 			// Draw shadow quad on ground slightly above to avoid z-fighting
 			float halfSize = (TILE_SIZE * 0.5f) * blobShadowSize;
+			if (player.isDemon) halfSize *= 1.5f;
 			glm::vec3 p0 = glm::vec3(p.x - halfSize, 0.01f, p.z - halfSize);
 			glm::vec3 p1 = glm::vec3(p.x + halfSize, 0.01f, p.z - halfSize);
 			glm::vec3 p2 = glm::vec3(p.x + halfSize, 0.01f, p.z + halfSize);
@@ -24694,31 +24767,64 @@ void ofApp::drawGame() {
 			int effectiveOwner = player.isMinion ? player.ownerID : player.playerID;
 			ofColor unitTint = getPlayerThemeColor(effectiveOwner);
 
-			// --- DRAW TEAM INDICATOR RING ---
-			// This explicitly shows which team the unit is on without ruining the model's texture.
-			ofPushStyle();
-			ofFill();
-			ofSetColor(unitTint.r, unitTint.g, unitTint.b, 200);
-			ofPushMatrix();
-			ofTranslate(pos.x, 0.05f, pos.z);
-			ofRotateXDeg(90);
+			// --- DRAW TEAM INDICATOR RING + ACTIVE PULSING HALO ---
+			{
+				static ofVboMesh s_teamRingMesh;
+				static ofVboMesh s_activeHaloMesh;
+				static bool s_ringMeshesBuilt = false;
+				if (!s_ringMeshesBuilt) {
+					s_ringMeshesBuilt = true;
+					s_teamRingMesh.setMode(OF_PRIMITIVE_TRIANGLE_STRIP);
+					s_activeHaloMesh.setMode(OF_PRIMITIVE_TRIANGLE_STRIP);
 
-			// Use a triangle strip mesh for Windows-proof thickness
-			ofMesh teamRing;
-			teamRing.setMode(OF_PRIMITIVE_TRIANGLE_STRIP);
-			float ringRad = TILE_SIZE * 0.32f;
-			float ringThick = TILE_SIZE * 0.03f;
-			for (int i = 0; i <= 32; ++i) {
-				float angle = TWO_PI * i / 32.0f;
-				float cx = cos(angle);
-				float cy = sin(angle);
-				teamRing.addVertex(glm::vec3(cx * (ringRad - ringThick), cy * (ringRad - ringThick), 0));
-				teamRing.addVertex(glm::vec3(cx * (ringRad + ringThick), cy * (ringRad + ringThick), 0));
+					const float ringRad = TILE_SIZE * 0.33f;
+					const float ringThick = TILE_SIZE * 0.032f;
+					const float haloIn = TILE_SIZE * 0.28f;
+					const float haloOut = TILE_SIZE * 0.45f;
+
+					for (int i = 0; i <= 32; ++i) {
+						float a = TWO_PI * (float)i / 32.0f;
+						float cx = std::cos(a);
+						float cy = std::sin(a);
+						s_teamRingMesh.addVertex(glm::vec3(cx * (ringRad - ringThick), cy * (ringRad - ringThick), 0.0f));
+						s_teamRingMesh.addVertex(glm::vec3(cx * (ringRad + ringThick), cy * (ringRad + ringThick), 0.0f));
+
+						s_activeHaloMesh.addVertex(glm::vec3(cx * haloIn, cy * haloIn, 0.0f));
+						s_activeHaloMesh.addColor(ofColor(255, 255, 255, 160));
+						s_activeHaloMesh.addVertex(glm::vec3(cx * haloOut, cy * haloOut, 0.0f));
+						s_activeHaloMesh.addColor(ofColor(255, 255, 255, 0));
+					}
+				}
+
+				bool isActiveTurnUnit = (opaquePlayerIdx == currentPlayerIndex);
+				ofPushStyle();
+				ofDisableLighting();
+				glBindTexture(GL_TEXTURE_2D, 0);
+				glDepthMask(GL_FALSE);
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+				ofFill();
+
+				ofPushMatrix();
+				ofTranslate(pos.x, 0.045f, pos.z);
+				ofRotateXDeg(90);
+
+				if (isActiveTurnUnit) {
+					float pulse = 1.0f + 0.06f * std::sin(ofGetElapsedTimef() * 4.5f);
+					ofPushMatrix();
+					ofScale(pulse, pulse, 1.0f);
+					ofSetColor(unitTint.r, unitTint.g, unitTint.b, 210);
+					s_activeHaloMesh.draw();
+					ofPopMatrix();
+				}
+
+				ofSetColor(unitTint.r, unitTint.g, unitTint.b, isActiveTurnUnit ? 245 : 195);
+				s_teamRingMesh.draw();
+
+				ofPopMatrix();
+				glDepthMask(GL_TRUE);
+				ofEnableLighting();
+				safePopStyle();
 			}
-			teamRing.draw();
-
-			ofPopMatrix();
-			safePopStyle();
 
 			if (isPlayer2DKnight(player)) {
 				load2DKnightSprites();
@@ -25265,17 +25371,6 @@ void ofApp::drawGame() {
 			// Dynamic stacking height for overhead icons so they don't overlap
 			float currentOverheadY = headHeight + 0.5f;
 
-			// 3. DRAW SHADOW
-			ofEnableDepthTest();
-			ofPushMatrix();
-			ofTranslate(pos.x, 0.02f, pos.z);
-			ofRotateXDeg(90);
-			float shadowSize = TILE_SIZE * 0.8f;
-			if (player.isDemon) shadowSize *= 1.5f;
-			safeEnableBlendMode(OF_BLENDMODE_ALPHA);
-			shadowTexture.draw(-shadowSize / 2, -shadowSize / 2, shadowSize, shadowSize);
-			safeDisableBlendMode();
-			ofPopMatrix();
 			ofDisableDepthTest(); // Draw all unit VFX on top of units, walls, and tiles
 
 			// --- REGENERATION (8x2 Looping Sprite Sheet VFX) ---
@@ -29197,8 +29292,8 @@ void ofApp::drawGame() {
 			pixelArtShader.setUniform2f("uResolution", ofGetWidth(), ofGetHeight());
 			float uiDownscale = 2.0f; // Scale down for retro look
 			pixelArtShader.setUniform2f("uLowRes", ofGetWidth() / uiDownscale, ofGetHeight() / uiDownscale);
-			pixelArtShader.setUniform3f("edgeColor", 0.0f, 0.0f, 0.0f);
-			pixelArtShader.setUniform1f("edgeStrength", 0.0f);
+			pixelArtShader.setUniform3f("edgeColor", 0.03f, 0.02f, 0.05f);
+			pixelArtShader.setUniform1f("edgeStrength", 0.55f);
 
 			pixelLowFbo.getTexture().draw(0, 0, ofGetWidth(), ofGetHeight());
 			pixelArtShader.end();
@@ -29434,13 +29529,13 @@ void ofApp::drawGame() {
 		ofColor teamColor = getPlayerThemeColor(playerID);
 		ofColor strokeColor = (isActive && currentState == STATE_GAMEPLAY) ? teamColor : ofColor(teamColor.r * 0.45f, teamColor.g * 0.45f, teamColor.b * 0.45f, 190);
 
-		ofPath p;
-		p.rectangle(x, y, w, h);
-		p.setFilled(false);
-		p.setStrokeWidth((isActive && currentState == STATE_GAMEPLAY ? 3.0f : 2.0f) * scale);
-		p.setStrokeColor(strokeColor);
-		if (logThisDraw) persistCrashReason("drawProfile", "before p.draw()");
-		p.draw();
+		if (logThisDraw) persistCrashReason("drawProfile", "before border draw");
+		ofPushStyle();
+		ofNoFill();
+		ofSetLineWidth((isActive && currentState == STATE_GAMEPLAY ? 3.0f : 2.0f) * scale);
+		ofSetColor(strokeColor);
+		ofDrawRectangle(x, y, w, h);
+		safePopStyle();
 
 		float borderPadding = 3.0f * scale;
 		float avatarSize = std::max(1.0f, h - (borderPadding * 2.0f));
@@ -32017,12 +32112,12 @@ void ofApp::drawGame() {
 						ofSetColor(47, 79, 79, 255 * currentAlpha);
 						ofDrawRectRounded(bRect, 8);
 
-						ofPath p;
-						p.rectRounded(bRect, 8);
-						p.setFilled(false);
-						p.setStrokeWidth(3 * scale);
-						p.setStrokeColor(ofColor(0, 255, 0, 255 * currentAlpha));
-						p.draw();
+						ofPushStyle();
+						ofNoFill();
+						ofSetLineWidth(3 * scale);
+						ofSetColor(0, 255, 0, 255 * currentAlpha);
+						ofDrawRectRounded(bRect, 8);
+						safePopStyle();
 
 						std::string txt = (availableAssistants.size() > 1) ? ("Reroll (#" + ofToString(num) + ")") : "Reroll AP";
 						drawStatText(uiFont, txt, baseBtnX, bY, btnW, btnH, ofColor(0, 255, 255, 255 * currentAlpha), 1.0f);
@@ -58169,21 +58264,21 @@ void ofApp::drawMinionManagerUI() {
 
 		if (isActive) {
 			ofColor outlineColor = players[ui.playerIndex].isMinion ? ofColor::yellow : ofColor::white;
-			ofPath p;
-			p.rectRounded(ui.bounds, 10 * scale);
-			p.setFilled(false);
-			p.setStrokeWidth(3 * scale);
-			p.setStrokeColor(outlineColor);
-			p.draw();
+			ofPushStyle();
+			ofNoFill();
+			ofSetLineWidth(3 * scale);
+			ofSetColor(outlineColor);
+			ofDrawRectRounded(ui.bounds, 10 * scale);
+			safePopStyle();
 		}
 
 		if (isHovered && !isActive) {
-			ofPath p;
-			p.rectRounded(ui.bounds, 10 * scale);
-			p.setFilled(false);
-			p.setStrokeWidth(3 * scale);
-			p.setStrokeColor(ofColor::white);
-			p.draw();
+			ofPushStyle();
+			ofNoFill();
+			ofSetLineWidth(3 * scale);
+			ofSetColor(ofColor::white);
+			ofDrawRectRounded(ui.bounds, 10 * scale);
+			safePopStyle();
 		}
 
 		// --- DETERMINE NAME ---
@@ -58275,13 +58370,18 @@ void ofApp::drawMinionManagerUI() {
 		// --- RENDER 3D MODEL DIRECTLY OVER UI ---
 		// =========================================================
 		ofEnableDepthTest();
-		// Only clear the depth buffer on the first actually-drawn visible minion
 		if (!clearedMinionDepth) {
 			glClear(GL_DEPTH_BUFFER_BIT);
 			clearedMinionDepth = true;
 		}
-		ofDisableLighting();
-		uiLight.disable();
+		keyLight.disable();
+		rimLight.disable();
+		headlight.disable();
+		ofEnableLighting();
+		uiLight.setDiffuseColor(ofColor(240, 232, 218));
+		uiLight.setSpecularColor(ofColor(40, 35, 30));
+		uiLight.setPosition(modelX - modelW * 0.5f, modelY - modelH * 0.4f, 260.0f);
+		uiLight.enable();
 
 		int effectiveOwner = minion.isMinion ? minion.ownerID : minion.playerID;
 		ofColor unitTint = getPlayerThemeColor(effectiveOwner);
@@ -58460,6 +58560,8 @@ void ofApp::drawMinionManagerUI() {
 		glDisable(GL_NORMALIZE);
 		ofPopMatrix();
 
+		uiLight.disable();
+		ofDisableLighting();
 		// Clean up 3D State so UI rendering can resume
 		ofDisableDepthTest();
 		ofSetColor(255, 255, 255, 255);
@@ -60235,12 +60337,12 @@ void ofApp::drawActiveDraftPickedMoves() {
 			ofRectangle deckRect = (ownerID == myLocalPlayerID) ? p0_deckRect : p1_deckRect;
 			if (!isMultiplayer) deckRect = (ownerID == 0) ? p0_deckRect : p1_deckRect;
 			float a = (1.0f - t) * 200.0f;
-			ofPath p;
-			p.rectRounded(deckRect.x - 4, deckRect.y - 4, deckRect.width + 8, deckRect.height + 8, 8);
-			p.setFilled(false);
-			p.setStrokeWidth(6.0f);
-			p.setStrokeColor(ofColor(255, 220, 120, (int)a));
-			p.draw();
+			ofPushStyle();
+			ofNoFill();
+			ofSetLineWidth(6.0f);
+			ofSetColor(255, 220, 120, (int)a);
+			ofDrawRectRounded(deckRect.x - 4, deckRect.y - 4, deckRect.width + 8, deckRect.height + 8, 8);
+			safePopStyle();
 		} else {
 			deckFlashStartFrame = 0;
 			deckFlashOwnerIndex = -1;
@@ -67870,12 +67972,63 @@ CardGlowState ofApp::getCardGlowState(int playerIndex, int cardIndex) {
 	Player & p = players[playerIndex];
 	if (cardIndex < 0 || cardIndex >= (int)p.hand.size()) return CARD_GLOW_NONE;
 
+	// Hash all inputs that can change card playability/combos
+	uint64_t key = 14695981039346656037ULL;
+	auto mixG = [&](uint64_t v) { key ^= v; key *= 1099511628211ULL; };
+	mixG((uint64_t)playerIndex);
+	mixG((uint64_t)cardIndex);
+	mixG((uint64_t)globalTurnCounter);
+	mixG((uint64_t)currentAP);
+	mixG((uint64_t)cardInteractionState);
+	mixG((uint64_t)interactingCardIndex);
+	mixG((uint64_t)graveyard.size());
+	mixG((uint64_t)p.hand.size());
+	for (const auto & hc : p.hand) {
+		mixG((uint64_t)hc.type);
+		mixG((uint64_t)hc.cost);
+	}
+	mixG((uint64_t)p.block + (uint64_t)p.barrier + (uint64_t)p.ward + (uint64_t)p.holyBlock + (uint64_t)p.fortification);
+	mixG((uint64_t)p.maxHealth);
+	mixG((uint64_t)p.health);
+	mixG((uint64_t)(p.inGhostForm ? 1 : 0));
+	mixG((uint64_t)(p.nextAttackAddPoison ? 1 : 0));
+	mixG((uint64_t)p.freeKickTurns);
+	mixG((uint64_t)p.flurryOfFistsStacks);
+	mixG((uint64_t)p.strengthenElementsTurnsRemaining);
+	mixG((uint64_t)p.shocksPlayedThisTurn);
+	mixG((uint64_t)players.size());
+	for (const auto & u : players) {
+		mixG((uint64_t)u.x);
+		mixG((uint64_t)u.y);
+		mixG((uint64_t)u.health);
+		mixG((uint64_t)(u.inGhostForm ? 1 : 0));
+	}
+	for (int bx = 0; bx < BOARD_WIDTH; ++bx) {
+		for (int by = 0; by < BOARD_HEIGHT; ++by) {
+			if (board[bx][by].hasWall) mixG((uint64_t)(by * BOARD_WIDTH + bx + 1));
+		}
+	}
+
+	static std::unordered_map<uint64_t, CardGlowState> s_glowCache;
+	static int s_glowCacheTurn = -1;
+	if (s_glowCacheTurn != globalTurnCounter || s_glowCache.size() > 256) {
+		s_glowCache.clear();
+		s_glowCacheTurn = globalTurnCounter;
+	}
+	auto itCached = s_glowCache.find(key);
+	if (itCached != s_glowCache.end()) {
+		return itCached->second;
+	}
+
 	const Card & card = p.hand[cardIndex];
 	int cost = getEffectiveCardCostForPlayer(p, card);
 	if (currentAP < cost) return CARD_GLOW_NONE;
 
 	// Verify the card actually has a valid target or usage on the board
-	if (!hasValidTargetForGlow(playerIndex, cardIndex)) return CARD_GLOW_NONE;
+	if (!hasValidTargetForGlow(playerIndex, cardIndex)) {
+		s_glowCache[key] = CARD_GLOW_NONE;
+		return CARD_GLOW_NONE;
+	}
 
 	bool isCombo = false;
 
@@ -67995,7 +68148,9 @@ CardGlowState ofApp::getCardGlowState(int playerIndex, int cardIndex) {
 		}
 	}
 
-	return isCombo ? CARD_GLOW_YELLOW : CARD_GLOW_GREEN;
+	CardGlowState res = isCombo ? CARD_GLOW_YELLOW : CARD_GLOW_GREEN;
+	s_glowCache[key] = res;
+	return res;
 }
 
 bool ofApp::hasValidTargetForGlow(int playerIndex, int cardIndex) {
