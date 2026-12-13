@@ -794,8 +794,9 @@ static int s_spellTargetLastCardIdx = -1;
 static int s_spellTargetLastState = -1;
 static bool s_spellTargetHasTransitionedToIdle = false;
 static float s_runeVisibilityAlpha = 0.0f; // Smooth fade in to 1.0, stay, fade out
-static float s_circleHoverScale[BOARD_WIDTH][BOARD_HEIGHT] = { { 1.0f } };
-static float s_circleIdleClock[BOARD_WIDTH][BOARD_HEIGHT] = { { 0.0f } };
+static float s_circleHoverScale[BOARD_WIDTH][BOARD_HEIGHT] = {};
+static float s_circleIdleClock[BOARD_WIDTH][BOARD_HEIGHT] = {};
+static bool s_circleHoverScaleInit = false;
 
 static bool s_splashTiles[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
 static float s_splashAlpha = 0.0f;
@@ -900,109 +901,224 @@ static void loadSpellUiAssets() {
 		for (const auto & cd : defs) {
 			auto loadCircleSheet = [&](const char * file, int frames, float fps, SpellCircleSheet & outSheet) -> bool {
 				for (const auto & d : dirs) {
-					std::string full = d + file;
-					if (ofFile(full).exists() && outSheet.img.load(full)) {
-						outSheet.img.setImageType(OF_IMAGE_COLOR_ALPHA);
-						outSheet.img.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
-						outSheet.img.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
-						outSheet.frameRects.clear();
+					std::string rel = d + file;
+					std::string dp = ofToDataPath(rel, true);
+					std::string full = ofFile(rel).exists() ? rel : (ofFile(dp).exists() ? dp : "");
+					if (full.empty()) continue;
 
-						int imgW = (int)outSheet.img.getWidth();
-						int imgH = (int)outSheet.img.getHeight();
-						outSheet.frameH = (float)imgH;
+					ofPixels srcPix;
+					if (!ofLoadImage(srcPix, full)) continue;
+					srcPix.setImageType(OF_IMAGE_COLOR_ALPHA);
+					outSheet.frameRects.clear();
 
-						if (imgH > 0 && (imgW % imgH) == 0) {
-							outSheet.frameW = outSheet.frameH;
-							int calculatedFrames = imgW / imgH;
-							outSheet.numFrames = std::max(1, (frames > 0 && frames <= calculatedFrames) ? frames : calculatedFrames);
-						} else if (imgH > 0) {
-							// Non-square strip (e.g. RedAppear.png 15624x512): test all frame counts 12..80
-							const ofPixels & pix = outSheet.img.getPixels();
-							int bestN = std::max(1, frames);
-							double bestAvgSeam = 1e18;
-							double bestScore = 1e18;
+					int imgW = (int)srcPix.getWidth();
+					int imgH = (int)srcPix.getHeight();
+					outSheet.frameH = (float)imgH;
 
-							for (int n = 12; n <= 80; ++n) {
-								double fw = (double)imgW / (double)n;
-								if (fw < imgH * 0.45 || fw > imgH * 2.0) continue;
+					std::vector<ofRectangle> srcRects;
 
-								double seamAlpha = 0.0;
-								int samples = 0;
-								for (int f = 1; f < n; ++f) {
-									int cutX = std::clamp((int)std::round((double)f * fw), 1, imgW - 1);
-									for (int y = 0; y < imgH; y += 2) {
-										seamAlpha += pix.getColor(cutX - 1, y).a;
-										seamAlpha += pix.getColor(cutX, y).a;
-										samples += 2;
-									}
-								}
-								double avgSeam = seamAlpha / (double)std::max(1, samples);
-								double aspectPenalty = std::abs(fw - (double)imgH) * 0.15;
-								double intPenalty = (imgW % n == 0) ? 0.0 : 1.5;
-								double score = avgSeam + aspectPenalty + intPenalty;
-								if (score < bestScore) {
-									bestScore = score;
-									bestAvgSeam = avgSeam;
-									bestN = n;
+					if (imgH > 0 && (imgW % imgH) == 0) {
+						outSheet.frameW = outSheet.frameH;
+						int calculatedFrames = imgW / imgH;
+						int nFrames = std::max(1, (frames > 0 && frames <= calculatedFrames) ? frames : calculatedFrames);
+						for (int f = 0; f < nFrames; ++f) {
+							srcRects.push_back(ofRectangle((float)(f * imgH), 0.0f, (float)imgH, (float)imgH));
+						}
+					} else if (imgH > 0) {
+						// Non-square strip (e.g. RedAppear.png 15624x512): test all frame counts 12..80
+						int bestN = std::max(1, frames);
+						double bestAvgSeam = 1e18;
+						double bestScore = 1e18;
+
+						for (int n = 12; n <= 80; ++n) {
+							double fw = (double)imgW / (double)n;
+							if (fw < imgH * 0.45 || fw > imgH * 2.0) continue;
+
+							double seamAlpha = 0.0;
+							int samples = 0;
+							for (int f = 1; f < n; ++f) {
+								int cutX = std::clamp((int)std::round((double)f * fw), 1, imgW - 1);
+								for (int y = 0; y < imgH; y += 2) {
+									seamAlpha += srcPix.getColor(cutX - 1, y).a;
+									seamAlpha += srcPix.getColor(cutX, y).a;
+									samples += 2;
 								}
 							}
-
-							// Fallback: if no uniform stride aligned cleanly (e.g. trimmed variable-width frames),
-							// split by transparent vertical gaps into contiguous sprite rectangles
-							if (bestAvgSeam > 12.0) {
-								std::vector<std::pair<int, int>> rawSegs;
-								bool inSeg = false;
-								int segStart = 0;
-								for (int x = 0; x < imgW; ++x) {
-									bool opaque = false;
-									for (int y = 0; y < imgH; y += 2) {
-										if (pix.getColor(x, y).a > 10) {
-											opaque = true;
-											break;
-										}
-									}
-									if (opaque && !inSeg) {
-										inSeg = true;
-										segStart = x;
-									} else if (!opaque && inSeg) {
-										inSeg = false;
-										rawSegs.push_back({ segStart, x - 1 });
-									}
-								}
-								if (inSeg) rawSegs.push_back({ segStart, imgW - 1 });
-
-								std::vector<std::pair<int, int>> merged;
-								for (const auto & s : rawSegs) {
-									if (!merged.empty() && (s.first - merged.back().second) <= 16) {
-										merged.back().second = s.second;
-									} else {
-										merged.push_back(s);
-									}
-								}
-								if ((int)merged.size() >= 10) {
-									for (const auto & s : merged) {
-										int w = std::max(1, s.second - s.first + 1);
-										outSheet.frameRects.push_back(ofRectangle((float)s.first, 0.0f, (float)w, (float)imgH));
-									}
-									outSheet.numFrames = (int)outSheet.frameRects.size();
-									outSheet.frameW = (float)imgH;
-								}
+							double avgSeam = seamAlpha / (double)std::max(1, samples);
+							double aspectPenalty = std::abs(fw - (double)imgH) * 0.15;
+							double intPenalty = (imgW % n == 0) ? 0.0 : 1.5;
+							double score = avgSeam + aspectPenalty + intPenalty;
+							if (score < bestScore) {
+								bestScore = score;
+								bestAvgSeam = avgSeam;
+								bestN = n;
 							}
-
-							if (outSheet.frameRects.empty()) {
-								outSheet.numFrames = bestN;
-								outSheet.frameW = (float)imgW / (float)bestN;
-							}
-						} else {
-							outSheet.frameW = outSheet.frameH;
-							outSheet.numFrames = std::max(1, frames);
 						}
 
-						outSheet.fps = fps;
-						ofLogNotice("SpellUI") << "Loaded " << file << " (" << imgW << "x" << imgH
-											   << ") -> numFrames=" << outSheet.numFrames << ", frameW=" << outSheet.frameW;
-						return true;
+						// Fallback: split by transparent vertical gaps into contiguous sprite rectangles
+						if (bestAvgSeam > 12.0) {
+							std::vector<std::pair<int, int>> rawSegs;
+							bool inSeg = false;
+							int segStart = 0;
+							for (int x = 0; x < imgW; ++x) {
+								bool opaque = false;
+								for (int y = 0; y < imgH; y += 2) {
+									if (srcPix.getColor(x, y).a > 10) {
+										opaque = true;
+										break;
+									}
+								}
+								if (opaque && !inSeg) {
+									inSeg = true;
+									segStart = x;
+								} else if (!opaque && inSeg) {
+									inSeg = false;
+									rawSegs.push_back({ segStart, x - 1 });
+								}
+							}
+							if (inSeg) rawSegs.push_back({ segStart, imgW - 1 });
+
+							std::vector<std::pair<int, int>> merged;
+							for (const auto & s : rawSegs) {
+								if (!merged.empty() && (s.first - merged.back().second) <= 16) {
+									merged.back().second = s.second;
+								} else {
+									merged.push_back(s);
+								}
+							}
+							if ((int)merged.size() >= 10) {
+								for (const auto & s : merged) {
+									int w = std::max(1, s.second - s.first + 1);
+									srcRects.push_back(ofRectangle((float)s.first, 0.0f, (float)w, (float)imgH));
+								}
+							}
+						}
+
+						if (srcRects.empty()) {
+							double fw = (double)imgW / (double)bestN;
+							for (int f = 0; f < bestN; ++f) {
+								float x0 = (float)std::floor((double)f * fw);
+								float x1 = (f == bestN - 1) ? (float)imgW : (float)std::floor((double)(f + 1) * fw);
+								srcRects.push_back(ofRectangle(x0, 0.0f, std::max(1.0f, x1 - x0), (float)imgH));
+							}
+						}
 					}
+
+					if (srcRects.empty()) {
+						srcRects.push_back(ofRectangle(0.0f, 0.0f, (float)std::max(1, imgW), (float)std::max(1, imgH)));
+					}
+
+					GLint glMaxTex = 4096;
+					glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMaxTex);
+					if (glMaxTex <= 0) glMaxTex = 4096;
+					int safeMaxDim = std::clamp((int)glMaxTex, 2048, 4096);
+
+					if (imgW > safeMaxDim || imgH > safeMaxDim) {
+						int nFrames = (int)srcRects.size();
+						int maxSrcW = 1, maxSrcH = 1;
+						for (const auto & sr : srcRects) {
+							maxSrcW = std::max(maxSrcW, (int)std::ceil(sr.width));
+							maxSrcH = std::max(maxSrcH, (int)std::ceil(sr.height));
+						}
+
+						const int gutter = 2;
+						int bestCols = 1;
+						int bestMaxDim = std::numeric_limits<int>::max();
+						for (int c = 1; c <= nFrames; ++c) {
+							int r = (nFrames + c - 1) / c;
+							int gw = c * (maxSrcW + gutter) + gutter;
+							int gh = r * (maxSrcH + gutter) + gutter;
+							int md = std::max(gw, gh);
+							if (md < bestMaxDim) {
+								bestMaxDim = md;
+								bestCols = c;
+							}
+						}
+
+						int cols = bestCols;
+						int rows = (nFrames + cols - 1) / cols;
+						float packScale = 1.0f;
+						if (bestMaxDim > safeMaxDim) {
+							int availW = std::max(cols, safeMaxDim - (cols + 1) * gutter);
+							int availH = std::max(rows, safeMaxDim - (rows + 1) * gutter);
+							packScale = std::min((float)availW / (float)(cols * maxSrcW), (float)availH / (float)(rows * maxSrcH));
+							packScale = std::clamp(packScale, 0.05f, 1.0f);
+						}
+
+						int cellW = std::max(1, (int)std::floor((float)maxSrcW * packScale));
+						int cellH = std::max(1, (int)std::floor((float)maxSrcH * packScale));
+						int dstW = std::min(safeMaxDim, cols * (cellW + gutter) + gutter);
+						int dstH = std::min(safeMaxDim, rows * (cellH + gutter) + gutter);
+
+						ofPixels dstPix;
+						dstPix.allocate(dstW, dstH, OF_PIXELS_RGBA);
+						std::memset(dstPix.getData(), 0, dstPix.getTotalBytes());
+
+						const unsigned char * srcPtr = srcPix.getData();
+						unsigned char * dstPtr = dstPix.getData();
+
+						for (int i = 0; i < nFrames; ++i) {
+							int c = i % cols;
+							int r = i / cols;
+							int dstX = gutter + c * (cellW + gutter);
+							int dstY = gutter + r * (cellH + gutter);
+
+							int sx = std::clamp((int)std::round(srcRects[i].x), 0, imgW - 1);
+							int sy = std::clamp((int)std::round(srcRects[i].y), 0, imgH - 1);
+							int sw = std::clamp((int)std::round(srcRects[i].width), 1, imgW - sx);
+							int sh = std::clamp((int)std::round(srcRects[i].height), 1, imgH - sy);
+
+							int fw = std::max(1, std::min(dstW - dstX, (int)std::round((float)sw * packScale)));
+							int fh = std::max(1, std::min(dstH - dstY, (int)std::round((float)sh * packScale)));
+
+							if (fw == sw && fh == sh) {
+								for (int rowY = 0; rowY < fh; ++rowY) {
+									std::memcpy(
+										dstPtr + ((size_t)(dstY + rowY) * dstW + dstX) * 4,
+										srcPtr + ((size_t)(sy + rowY) * imgW + sx) * 4,
+										(size_t)fw * 4);
+								}
+							} else {
+								ofPixels framePix;
+								framePix.allocate(sw, sh, OF_PIXELS_RGBA);
+								unsigned char * frmPtr = framePix.getData();
+								for (int rowY = 0; rowY < sh; ++rowY) {
+									std::memcpy(
+										frmPtr + (size_t)rowY * sw * 4,
+										srcPtr + ((size_t)(sy + rowY) * imgW + sx) * 4,
+										(size_t)sw * 4);
+								}
+								framePix.resize(fw, fh);
+								const unsigned char * resPtr = framePix.getData();
+								for (int rowY = 0; rowY < fh; ++rowY) {
+									std::memcpy(
+										dstPtr + ((size_t)(dstY + rowY) * dstW + dstX) * 4,
+										resPtr + (size_t)rowY * fw * 4,
+										(size_t)fw * 4);
+								}
+							}
+
+							outSheet.frameRects.push_back(ofRectangle((float)dstX, (float)dstY, (float)fw, (float)fh));
+						}
+
+						outSheet.img.setFromPixels(dstPix);
+						outSheet.frameW = (float)cellW;
+						outSheet.frameH = (float)cellH;
+					} else {
+						outSheet.img.setFromPixels(srcPix);
+						outSheet.frameRects = srcRects;
+						outSheet.frameW = srcRects.empty() ? (float)imgH : srcRects[0].width;
+						outSheet.frameH = (float)imgH;
+					}
+
+					outSheet.img.getTexture().setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+					outSheet.img.getTexture().setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+					outSheet.numFrames = std::max(1, (int)outSheet.frameRects.size());
+					outSheet.fps = fps;
+					ofLogNotice("SpellUI") << "Loaded " << file << " (src " << imgW << "x" << imgH
+										   << ", tex " << outSheet.img.getWidth() << "x" << outSheet.img.getHeight()
+										   << ", GL_MAX=" << glMaxTex << ") -> numFrames=" << outSheet.numFrames;
+					return true;
 				}
 				return false;
 			};
@@ -17618,8 +17734,9 @@ void ofApp::draw2DMenuBackground() {
 	float singleFrameW = s_animOpen.sheet.isAllocated() ? (s_animOpen.sheet.getWidth() / 4.0f) : 256.0f;
 	float singleFrameH = s_animOpen.sheet.isAllocated() ? (s_animOpen.sheet.getHeight() / 3.0f) : 192.0f;
 
-	float baseScale = std::floor((ofGetHeight() * 0.90f) / singleFrameH);
-	float scaleMultiplier = std::max(1.0f, baseScale + 1.0f);
+	float maxBookScaleH = (ofGetHeight() * 0.92f) / std::max(1.0f, singleFrameH);
+	float maxBookScaleW = (ofGetWidth() * 0.88f) / std::max(1.0f, singleFrameW);
+	float scaleMultiplier = std::max(1.0f, std::floor(std::min(maxBookScaleH, maxBookScaleW)));
 
 	float targetW = singleFrameW * scaleMultiplier;
 	float targetH = singleFrameH * scaleMultiplier;
@@ -23820,6 +23937,43 @@ void ofApp::drawGame() {
 		activeCam.end();
 	};
 
+	auto computePreviewChanceForUnit = [&](const Card & card, const Player & unit) -> float {
+		if (card.type == CARD_NONE) return 0.0f;
+		if (unit.x < 0 || unit.x >= BOARD_WIDTH || unit.y < 0 || unit.y >= BOARD_HEIGHT) return 0.0f;
+
+		bool isSplashCard = card.isAoe || card.type == CARD_MAGIC_BLAST || card.type == CARD_CHAIN_LIGHTNING || card.type == CARD_MAGIC_BOLT;
+
+		// AoE cards cannot hit units standing inside a wall (e.g., Ghosts)
+		if (isSplashCard && board[unit.x][unit.y].hasWall) return 0.0f;
+
+		bool isCaster = (&unit == &players[currentPlayerIndex]);
+		if (isCaster && !isSplashCard) return 0.0f;
+
+		// Psionic Wave originates from the caster only
+		if (card.type == CARD_PSIONIC_WAVE) {
+			if (isCaster) return 0.0f;
+			int minRoll = getRequiredRollForDistance(glm::vec2(players[currentPlayerIndex].x, players[currentPlayerIndex].y), glm::vec2(unit.x, unit.y));
+			if (minRoll < 2) minRoll = 2;
+			if (minRoll > 40) return 0.0f;
+			// 2d20 hit chance
+			int successCount = 0;
+			for (int d1 = 1; d1 <= 20; ++d1) {
+				for (int d2 = 1; d2 <= 20; ++d2) {
+					if (d1 + d2 >= minRoll) successCount++;
+				}
+			}
+			return (float)successCount / 400.0f;
+		}
+
+		// For all other cards, the "Preview Chance" shown over the unit's head
+		// should simply be the chance of hitting that unit DIRECTLY if you clicked on them.
+		if (board[unit.x][unit.y].hasTooltipInfo && board[unit.x][unit.y].isTargetable && !isCaster) {
+			return board[unit.x][unit.y].hitChance;
+		}
+
+		return 0.0f;
+	};
+
 	// --- RENDER WORLD 3D ---
 	auto renderWorld3D = [&](bool drawCoins) {
 		if (g_isSecondPass) return; // Skip heavy 3D geometry in text-only pass
@@ -23882,42 +24036,6 @@ void ofApp::drawGame() {
 
 		ofCamera & activeCam = getActiveCamera();
 		activeCam.begin();
-		auto computePreviewChanceForUnit = [&](const Card & card, const Player & unit) -> float {
-			if (card.type == CARD_NONE) return 0.0f;
-			if (unit.x < 0 || unit.x >= BOARD_WIDTH || unit.y < 0 || unit.y >= BOARD_HEIGHT) return 0.0f;
-
-			bool isSplashCard = card.isAoe || card.type == CARD_MAGIC_BLAST || card.type == CARD_CHAIN_LIGHTNING || card.type == CARD_MAGIC_BOLT;
-
-			// AoE cards cannot hit units standing inside a wall (e.g., Ghosts)
-			if (isSplashCard && board[unit.x][unit.y].hasWall) return 0.0f;
-
-			bool isCaster = (&unit == &players[currentPlayerIndex]);
-			if (isCaster && !isSplashCard) return 0.0f;
-
-			// Psionic Wave originates from the caster only
-			if (card.type == CARD_PSIONIC_WAVE) {
-				if (isCaster) return 0.0f;
-				int minRoll = getRequiredRollForDistance(glm::vec2(players[currentPlayerIndex].x, players[currentPlayerIndex].y), glm::vec2(unit.x, unit.y));
-				if (minRoll < 2) minRoll = 2;
-				if (minRoll > 40) return 0.0f;
-				// 2d20 hit chance
-				int successCount = 0;
-				for (int d1 = 1; d1 <= 20; ++d1) {
-					for (int d2 = 1; d2 <= 20; ++d2) {
-						if (d1 + d2 >= minRoll) successCount++;
-					}
-				}
-				return (float)successCount / 400.0f;
-			}
-
-			// For all other cards, the "Preview Chance" shown over the unit's head
-			// should simply be the chance of hitting that unit DIRECTLY if you clicked on them.
-			if (board[unit.x][unit.y].hasTooltipInfo && board[unit.x][unit.y].isTargetable && !isCaster) {
-				return board[unit.x][unit.y].hitChance;
-			}
-
-			return 0.0f;
-		};
 		// --- MINIMAL LIGHTING SETUP ---
 		uiLight.disable();
 		rimLight.disable();
@@ -26489,6 +26607,13 @@ void ofApp::drawGame() {
 				}
 			}
 
+			if (!s_circleHoverScaleInit) {
+				s_circleHoverScaleInit = true;
+				for (int cx = 0; cx < BOARD_WIDTH; ++cx)
+					for (int cy = 0; cy < BOARD_HEIGHT; ++cy)
+						s_circleHoverScale[cx][cy] = 1.0f;
+			}
+
 			// 2. Playable Right Now Tiles -> Appear plays once, then Idle rests static until hovered (enlarges & animates on hover)
 			if (circleSet.loaded) {
 				const float circleSize = TILE_SIZE * 0.90f;
@@ -29013,44 +29138,6 @@ void ofApp::drawGame() {
 		ofEnableLighting();
 		activeCam.end();
 
-		if (!players.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-			const Player & previewCaster = players[currentPlayerIndex];
-			int previewCardIndex = -1;
-			if (draggedCardIndex >= 0 && draggedCardIndex < (int)previewCaster.hand.size()) {
-				previewCardIndex = draggedCardIndex;
-			} else if (hoveredCardIndex >= 0 && hoveredCardIndex < (int)previewCaster.hand.size()) {
-				previewCardIndex = hoveredCardIndex;
-			}
-
-			if (previewCardIndex >= 0 && previewCardIndex < (int)previewCaster.hand.size()) {
-				const Card & previewCard = previewCaster.hand[previewCardIndex];
-				std::vector<PreviewLabel> previewLabelsToDraw;
-				int previewLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
-				for (size_t i = 0; i < players.size(); ++i) {
-					const Player & unit = players[i];
-					if (g_modifierFogOfWar && previewLocalTeam != 255) {
-						int uOwner = unit.isMinion ? unit.ownerID : unit.playerID;
-						if (uOwner != previewLocalTeam && !g_visibleTiles[unit.x][unit.y]) continue;
-					}
-					float chance = computePreviewChanceForUnit(previewCard, unit);
-					if (chance <= 0.0f) continue;
-					glm::vec3 headWorld = gridToWorld(unit.x, unit.y) + glm::vec3(0, 3.2f, 0);
-					glm::vec3 screen = activeCam.worldToScreen(headWorld);
-					previewLabelsToDraw.push_back({ glm::vec2(screen.x, screen.y - 14.0f), ofToString((int)round(chance * 100.0f)) + "%", ofColor::white });
-				}
-
-				ofDisableDepthTest(); // <--- CRITICAL FIX: Prevent 3D scene from occluding the 2D text, causing it to render black!
-				ofDisableLighting();
-				glDisable(GL_LIGHTING);
-				glDisable(GL_COLOR_MATERIAL);
-				safeEnableAlphaBlending();
-				for (const auto & label : previewLabelsToDraw) {
-					// Use 1.0f scale for a set size, and pure white/black colors
-					drawPixelTextCentered(titleFont, label.text, label.screenPos.x, label.screenPos.y, 1.0f, ofColor::white, 2, ofColor::black);
-				}
-			}
-		}
-
 		ofDisableLighting();
 		ofDisableDepthTest();
 	};
@@ -29165,6 +29252,46 @@ void ofApp::drawGame() {
 
 	// === FIX 3: ENSURE LIGHTING IS OFF BEFORE ANY UI ===
 	ofDisableLighting();
+
+	// Draw hit-chance % labels in 2D UI pass so they render cleanly in both standard and Pixel/C64 Pass 2
+	if (g_renderText && !players.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+		const Player & previewCaster = players[currentPlayerIndex];
+		int previewCardIndex = -1;
+		if (draggedCardIndex >= 0 && draggedCardIndex < (int)previewCaster.hand.size()) {
+			previewCardIndex = draggedCardIndex;
+		} else if (hoveredCardIndex >= 0 && hoveredCardIndex < (int)previewCaster.hand.size()) {
+			previewCardIndex = hoveredCardIndex;
+		}
+
+		if (previewCardIndex >= 0 && previewCardIndex < (int)previewCaster.hand.size()) {
+			const Card & previewCard = previewCaster.hand[previewCardIndex];
+			ofCamera & previewCam = getActiveCamera();
+			ofRectangle windowVp(0.0f, 0.0f, (float)ofGetWidth(), (float)ofGetHeight());
+			std::vector<PreviewLabel> previewLabelsToDraw;
+			int previewLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+			for (size_t i = 0; i < players.size(); ++i) {
+				const Player & unit = players[i];
+				if (g_modifierFogOfWar && previewLocalTeam != 255) {
+					int uOwner = unit.isMinion ? unit.ownerID : unit.playerID;
+					if (uOwner != previewLocalTeam && !g_visibleTiles[unit.x][unit.y]) continue;
+				}
+				float chance = computePreviewChanceForUnit(previewCard, unit);
+				if (chance <= 0.0f) continue;
+				glm::vec3 headWorld = gridToWorld(unit.x, unit.y) + glm::vec3(0, 3.2f, 0);
+				glm::vec3 screen = previewCam.worldToScreen(headWorld, windowVp);
+				previewLabelsToDraw.push_back({ glm::vec2(screen.x, screen.y - 14.0f), ofToString((int)round(chance * 100.0f)) + "%", ofColor::white });
+			}
+
+			ofDisableDepthTest();
+			ofDisableLighting();
+			glDisable(GL_LIGHTING);
+			glDisable(GL_COLOR_MATERIAL);
+			safeEnableAlphaBlending();
+			for (const auto & label : previewLabelsToDraw) {
+				drawPixelTextCentered(titleFont, label.text, label.screenPos.x, label.screenPos.y, 1.0f, ofColor::white, 2, ofColor::black);
+			}
+		}
+	}
 
 	// --- 8. DRAW UI ---
 
@@ -40568,12 +40695,16 @@ void ofApp::drawActiveCardInteractionUI() {
 				amnesiaScrollOffset = std::clamp(amnesiaScrollOffset, 0.0f, maxScroll);
 
 				ofPushStyle();
-				if (!g_isFboPass) glEnable(GL_SCISSOR_TEST);
-				int scX = (int)(panelX + padX);
-				int scW = (int)(panelWidth - 2 * padX);
-				int scY = (int)(ofGetHeight() - (startY + visibleContentHeight));
-				int scH = (int)visibleContentHeight;
-				glScissor(scX, scY, scW, scH);
+				if (!g_isFboPass) {
+					float sfX = (float)ofGetViewportWidth() / std::max(1.0f, (float)ofGetWidth());
+					float sfY = (float)ofGetViewportHeight() / std::max(1.0f, (float)ofGetHeight());
+					glEnable(GL_SCISSOR_TEST);
+					int scX = (int)((panelX + padX) * sfX);
+					int scW = (int)((panelWidth - 2 * padX) * sfX);
+					int scY = (int)((ofGetHeight() - (startY + visibleContentHeight)) * sfY);
+					int scH = (int)(visibleContentHeight * sfY);
+					glScissor(scX, scY, std::max(1, scW), std::max(1, scH));
+				}
 
 				amnesiaCardRects.clear();
 				for (size_t i = 0; i < amnesiaDeckCopy.size(); ++i) {
@@ -55141,12 +55272,16 @@ void ofApp::drawCardEncyclopediaUI() {
 	}
 
 	ofPushStyle();
-	if (!g_isFboPass) glEnable(GL_SCISSOR_TEST);
-	int scX = (int)panelX;
-	int scW = (int)panelWidth;
-	int scY = (int)(ofGetHeight() - (contentY + contentHeight));
-	int scH = (int)contentHeight;
-	glScissor(scX, scY, scW, scH);
+	if (!g_isFboPass) {
+		float sfX = (float)ofGetViewportWidth() / std::max(1.0f, (float)ofGetWidth());
+		float sfY = (float)ofGetViewportHeight() / std::max(1.0f, (float)ofGetHeight());
+		glEnable(GL_SCISSOR_TEST);
+		int scX = (int)(panelX * sfX);
+		int scW = (int)(panelWidth * sfX);
+		int scY = (int)((ofGetHeight() - (contentY + contentHeight)) * sfY);
+		int scH = (int)(contentHeight * sfY);
+		glScissor(scX, scY, std::max(1, scW), std::max(1, scH));
+	}
 
 	bool hasHoveredEncyRect = false;
 	ofRectangle hoveredEncyRect;
@@ -57985,6 +58120,7 @@ void ofApp::drawMinionManagerUI() {
 	float scale = getUIScaleFromHeight(ofGetHeight());
 	float sfX = (float)ofGetViewportWidth() / ofGetWidth();
 	float sfY = (float)ofGetViewportHeight() / ofGetHeight();
+	bool clearedMinionDepth = false;
 
 	for (size_t i = 0; i < activeMinionUIs.size(); i++) {
 		auto & ui = activeMinionUIs[i];
@@ -58139,9 +58275,10 @@ void ofApp::drawMinionManagerUI() {
 		// --- RENDER 3D MODEL DIRECTLY OVER UI ---
 		// =========================================================
 		ofEnableDepthTest();
-		// Only clear the depth buffer on the first visible minion to avoid GPU pipeline flushes
-		if (i == 0) {
+		// Only clear the depth buffer on the first actually-drawn visible minion
+		if (!clearedMinionDepth) {
 			glClear(GL_DEPTH_BUFFER_BIT);
+			clearedMinionDepth = true;
 		}
 		ofDisableLighting();
 		uiLight.disable();
