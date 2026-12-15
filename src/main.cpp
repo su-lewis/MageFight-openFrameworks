@@ -43,6 +43,9 @@ int main(int argc, char * argv[]) {
 #if defined(_WIN32)
 	SetUnhandledExceptionFilter(mageFightUnhandledException);
 
+	// Ensure high-DPI scaling doesn't letterbox or offset coordinates under Windows & Proton
+	SetProcessDPIAware();
+
 	// Ensure CWD is the executable's directory (handles Steam launch working-dir mismatches)
 	char exePath[MAX_PATH] = { 0 };
 	if (GetModuleFileNameA(nullptr, exePath, MAX_PATH) > 0) {

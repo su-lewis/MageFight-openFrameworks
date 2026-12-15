@@ -14168,19 +14168,7 @@ void ofApp::update() {
 		updateMenuRects();
 	}
 
-// --- WINDOWS ALT-TAB BUG FIX ---
-#ifdef _WIN32
-	// Ensure GLFW doesn't keep the window topmost without destroying/recreating fullscreen mode.
-	static bool s_bootFullscreenToggle = false;
-	if (!s_bootFullscreenToggle && ofGetFrameNum() > 5) {
-		s_bootFullscreenToggle = true;
-		if (g_windowModeState == 1 && ofGetWindowPtr() && ofGetWindowPtr()->getWindowContext()) {
-			GLFWwindow * win = (GLFWwindow *)ofGetWindowPtr()->getWindowContext();
-			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
-			glfwSetWindowAttrib(win, GLFW_AUTO_ICONIFY, GLFW_TRUE);
-		}
-	}
-#endif
+	// (Startup window attribute fix superseded by SetProcessDPIAware and clean applySettings)
 
 	// --- DELAYED CARD REBUILD (Fixes Settings Menu Lag) ---
 	if (g_cardsNeedTranslationRebuild && ofGetElapsedTimef() - g_languageChangedTime > 0.5f) {
@@ -14701,7 +14689,14 @@ void ofApp::update() {
 		} else {
 			if (gameSuspendedDueToInactivity) {
 				gameSuspendedDueToInactivity = false;
-				applySettings(); // FIX: Safely restores both VSync and custom Framerates
+				// Restore framerate and vsync directly without re-triggering window geometry changes
+				if (settingsUseVSync) {
+					ofSetVerticalSync(true);
+				} else {
+					ofSetVerticalSync(false);
+					int targetFPS = s_fpsPresets[std::clamp(s_currentFpsIndex, 0, (int)s_fpsPresets.size() - 1)];
+					ofSetFrameRate(targetFPS);
+				}
 				ofLogNotice("Power") << "Singleplayer active: visuals resumed.";
 			}
 		}
@@ -20354,17 +20349,18 @@ void ofApp::applySettings() {
 	int finalW = monitorW;
 	int finalH = monitorH;
 
-	if (win) {
-		glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
-		glfwSetWindowAttrib(win, GLFW_AUTO_ICONIFY, GLFW_TRUE);
-		glfwSetWindowAttrib(win, GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
-	}
-
 	if (g_windowModeState == 1) {
 		// --- 1. TRUE FULLSCREEN ---
-		if (win) glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_TRUE);
-		ofSetFullscreen(true);
+		if (win) {
+			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
+			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
+		}
+		if (ofGetWindowMode() != OF_FULLSCREEN) {
+			ofSetFullscreen(true);
+		}
 		isFullscreen = true;
+		finalW = ofGetScreenWidth();
+		finalH = ofGetScreenHeight();
 
 	} else if (g_windowModeState == 2) {
 		// --- 2. BORDERLESS FULLSCREEN ---
@@ -20373,11 +20369,20 @@ void ofApp::applySettings() {
 		}
 		if (win) {
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
-			glfwSetWindowMonitor(win, NULL, monitorX, monitorY, monitorW, monitorH, 0);
+			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
+#ifdef _WIN32
+			HWND hwnd = glfwGetWin32Window(win);
+			if (hwnd) {
+				SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+				SetWindowPos(hwnd, HWND_TOP, monitorX, monitorY, monitorW, monitorH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+			}
+#endif
 			glfwSetWindowPos(win, monitorX, monitorY);
 			glfwSetWindowSize(win, monitorW, monitorH);
 		}
 		isFullscreen = true;
+		finalW = monitorW;
+		finalH = monitorH;
 
 	} else {
 		// --- 3. STANDARD WINDOWED ---
@@ -20390,7 +20395,6 @@ void ofApp::applySettings() {
 		}
 		glm::vec2 res = availableResolutions[std::clamp(currentResolutionIndex, 0, (int)availableResolutions.size() - 1)];
 
-		// Prevent window from overflowing the monitor by leaving room for title bars
 		finalW = std::clamp((int)res.x, 800, monitorW - 60);
 		finalH = std::clamp((int)res.y, 600, monitorH - 90);
 
@@ -20399,9 +20403,17 @@ void ofApp::applySettings() {
 
 		if (win) {
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_TRUE);
-			glfwSetWindowMonitor(win, NULL, targetX, targetY, finalW, finalH, 0);
-			glfwSetWindowSize(win, finalW, finalH);
+			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
+#ifdef _WIN32
+			HWND hwnd = glfwGetWin32Window(win);
+			if (hwnd) {
+				// Re-enable caption, sysmenu, minimize, maximize buttons
+				SetWindowLongPtr(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+				SetWindowPos(hwnd, HWND_NOTOPMOST, targetX, targetY, finalW, finalH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+			}
+#endif
 			glfwSetWindowPos(win, targetX, targetY);
+			glfwSetWindowSize(win, finalW, finalH);
 		}
 		isFullscreen = false;
 	}
