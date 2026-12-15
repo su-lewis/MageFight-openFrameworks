@@ -14189,21 +14189,21 @@ void ofApp::update() {
 	}
 
 	// --- AUDIO FADES ---
-	// Bulletproof fix: ALWAYS fade out the dragging sound if we aren't dragging a card!
-	if (draggedCardIndex == -1 && draggingHandTargetVolume > 0.0f) {
-		draggingHandTargetVolume = 0.0f;
-		draggingHandFadeSpeed = 24.0f; // Fast fade out
-	}
-
 	if (draggingHandLoop.isLoaded()) {
-		float tv = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.6f, 0.0f, 1.0f);
-		draggingHandTargetVolume = tv;
-		draggingHandFadeSpeed = 8.0f; // fade-in speed
-		draggingHandLoop.setPan(0.0f);
-		if (!draggingHandLoop.isPlaying()) {
-			draggingHandLoop.setVolume(0.0f);
-			draggingHandLoop.play();
+		if (draggedCardIndex == -1) {
+			if (draggingHandLoop.isPlaying()) {
+				draggingHandLoop.stop();
+			}
+			draggingHandTargetVolume = 0.0f;
+		} else {
+			float tv = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.6f, 0.0f, 1.0f);
+			draggingHandTargetVolume = tv;
 			draggingHandLoop.setPan(0.0f);
+			draggingHandLoop.setVolume(tv);
+			if (!draggingHandLoop.isPlaying()) {
+				draggingHandLoop.play();
+				draggingHandLoop.setPan(0.0f);
+			}
 		}
 	}
 
@@ -20432,9 +20432,13 @@ void ofApp::allocateWorldFbo(int w, int h) {
 void ofApp::recalculateUI(int w, int h) {
 	if (w <= 0 || h <= 0) return; // Prevent breaking UI hitboxes on minimize
 
-	// 1. Update Camera Aspect Ratio
-	cam.setAspectRatio((float)w / (float)h);
-	cam2.setAspectRatio((float)w / (float)h);
+	// 1. Update Camera Aspect Ratio & FOV
+	float aspect = (float)w / (float)h;
+	float fov = std::clamp(60.0f * (aspect / 1.333f), 50.0f, 85.0f);
+	cam.setFov(fov);
+	cam2.setFov(fov);
+	cam.setAspectRatio(aspect);
+	cam2.setAspectRatio(aspect);
 	lastWindowWidth = w;
 	lastWindowHeight = h;
 
@@ -21482,11 +21486,29 @@ void ofApp::prepareGameVisualState() {
 			float panSpeed = TILE_SIZE * 5.0f * std::clamp(settingsCameraSensitivity, 0.4f, 2.5f);
 			cameraTargetPan += (rht * moveInput.x + fwd * moveInput.y) * (panSpeed * deltaTime);
 
-			float maxPanX = BOARD_WIDTH * TILE_SIZE * 0.75f;
-			float maxPanZ = BOARD_HEIGHT * TILE_SIZE * 0.75f;
+			float maxPanX = BOARD_WIDTH * TILE_SIZE * 0.45f;
+			float maxPanZ = BOARD_HEIGHT * TILE_SIZE * 0.45f;
 			cameraTargetPan.x = std::clamp(cameraTargetPan.x, g_boardCenterWorld.x - maxPanX, g_boardCenterWorld.x + maxPanX);
 			cameraTargetPan.z = std::clamp(cameraTargetPan.z, g_boardCenterWorld.z - maxPanZ, g_boardCenterWorld.z + maxPanZ);
 		}
+	}
+
+	auto isFiniteVec3 = [](const glm::vec3 & v) {
+		return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+	};
+	if (!isFiniteVec3(cameraTargetPan)) cameraTargetPan = g_boardCenterWorld;
+	if (!isFiniteVec3(cameraCurrentPan)) cameraCurrentPan = g_boardCenterWorld;
+	if (!isFiniteVec3(cameraCurrentPos)) cameraCurrentPos = g_boardCenterWorld + glm::vec3(0.0f, 40.0f, 22.0f);
+	if (!isFiniteVec3(cameraCurrentLookAt)) cameraCurrentLookAt = g_boardCenterWorld;
+	if (!std::isfinite(cameraTargetZoom)) cameraTargetZoom = 32.0f;
+	if (!std::isfinite(cameraCurrentZoom)) cameraCurrentZoom = 32.0f;
+
+	{
+		float maxPanX = BOARD_WIDTH * TILE_SIZE * 0.45f;
+		float maxPanZ = BOARD_HEIGHT * TILE_SIZE * 0.45f;
+		cameraTargetPan.x = std::clamp(cameraTargetPan.x, g_boardCenterWorld.x - maxPanX, g_boardCenterWorld.x + maxPanX);
+		cameraTargetPan.z = std::clamp(cameraTargetPan.z, g_boardCenterWorld.z - maxPanZ, g_boardCenterWorld.z + maxPanZ);
+		cameraTargetPan.y = g_boardCenterWorld.y;
 	}
 
 	// Smooth exponential interpolation for high-refresh-rate displays
@@ -26432,9 +26454,34 @@ void ofApp::drawGame() {
 			const auto & circleSet = s_spellCircles[colorIdx];
 			ofColor teamCol = getPlayerThemeColor(activeOwnerID);
 
-			ofVec2f mBoard = mouseToBoard(ofGetMouseX(), ofGetMouseY());
+			int curMouseX = ofGetMouseX();
+			int curMouseY = ofGetMouseY();
+			ofVec2f mBoard = mouseToBoard(curMouseX, curMouseY);
 			int mTileX = (int)floor(mBoard.x);
 			int mTileY = (int)floor(mBoard.y);
+			int hovTargetX = mTileX;
+			int hovTargetY = mTileY;
+			bool mouseOverUI = endTurnButtonRect.inside(curMouseX, curMouseY)
+				|| isShowingPileView
+				|| (isChatOpen && chatWindowRect.inside(curMouseX, curMouseY))
+				|| (hoveredCardIndex != -1 && draggedCardIndex == -1);
+			if (!mouseOverUI) {
+				if (isHoveringUnit && hoveredUnitIndex >= 0 && hoveredUnitIndex < (int)players.size()) {
+					int ux = players[hoveredUnitIndex].x;
+					int uy = players[hoveredUnitIndex].y;
+					if (ux >= 0 && ux < BOARD_WIDTH && uy >= 0 && uy < BOARD_HEIGHT && board[ux][uy].isTargetable) {
+						hovTargetX = ux;
+						hovTargetY = uy;
+					}
+				}
+				if (hovTargetX < 0 || hovTargetX >= BOARD_WIDTH || hovTargetY < 0 || hovTargetY >= BOARD_HEIGHT || !board[hovTargetX][hovTargetY].isTargetable) {
+					int nearestX = hovTargetX, nearestY = hovTargetY;
+					if (findNearestTargetableTile(mTileX, mTileY, nearestX, nearestY)) {
+						hovTargetX = nearestX;
+						hovTargetY = nearestY;
+					}
+				}
+			}
 
 			ofPushStyle();
 			ofEnableDepthTest();
@@ -26748,14 +26795,9 @@ void ofApp::drawGame() {
 				}
 
 				bool isAppearPhase = (animElapsed < appearDur) && !s_spellTargetHasTransitionedToIdle;
-				const SpellCircleSheet & activeSheet = isAppearPhase ? circleSet.appear : circleSet.idle;
-
 				int appearFrame = isAppearPhase
-					? std::clamp((int)(animElapsed * activeSheet.fps), 0, activeSheet.numFrames - 1)
+					? std::clamp((int)(animElapsed * circleSet.appear.fps), 0, circleSet.appear.numFrames - 1)
 					: 0;
-
-				float srcFrameW = activeSheet.frameW;
-				float srcFrameH = activeSheet.frameH;
 
 				for (int x = 0; x < BOARD_WIDTH; ++x) {
 					for (int y = 0; y < BOARD_HEIGHT; ++y) {
@@ -26765,26 +26807,30 @@ void ofApp::drawGame() {
 							float h = board[x][y].hasWall ? (TILE_SIZE * 0.5f + 0.065f) : 0.042f;
 
 							bool isHoveredTarget = isCurrentPlayerLocal()
-								? (x == mTileX && y == mTileY)
+								? (!mouseOverUI && x == hovTargetX && y == hovTargetY)
 								: (static_cast<int>(opponentHoverType) == 4 && x == opponentHoverGridX && y == opponentHoverGridY);
 
-							float targetHoverScale = isHoveredTarget ? 1.15f : 1.0f;
+							float targetHoverScale = isHoveredTarget ? 1.18f : 1.0f;
 							s_circleHoverScale[x][y] = ofLerp(s_circleHoverScale[x][y], targetHoverScale, std::clamp(12.0f * dtSpell, 0.0f, 1.0f));
 
-							if (!isAppearPhase && isHoveredTarget) {
+							bool playHoveredIdle = isHoveredTarget && (!isAppearPhase || isPostPlayTargeting);
+							if (playHoveredIdle) {
 								s_circleIdleClock[x][y] += dtSpell;
+							} else {
+								s_circleIdleClock[x][y] = 0.0f;
 							}
 
-							int tileFrame = isAppearPhase
+							const SpellCircleSheet & tileSheet = (isAppearPhase && !playHoveredIdle) ? circleSet.appear : circleSet.idle;
+							int tileFrame = (isAppearPhase && !playHoveredIdle)
 								? appearFrame
 								: (((int)(s_circleIdleClock[x][y] * circleSet.idle.fps)) % std::max(1, circleSet.idle.numFrames));
 
-							float srcX = (float)tileFrame * srcFrameW;
+							float srcX = (float)tileFrame * tileSheet.frameW;
 							float srcY = 0.0f;
-							float curW = srcFrameW;
-							float curH = srcFrameH;
-							if (!activeSheet.frameRects.empty() && tileFrame >= 0 && tileFrame < (int)activeSheet.frameRects.size()) {
-								const ofRectangle & fr = activeSheet.frameRects[tileFrame];
+							float curW = tileSheet.frameW;
+							float curH = tileSheet.frameH;
+							if (!tileSheet.frameRects.empty() && tileFrame >= 0 && tileFrame < (int)tileSheet.frameRects.size()) {
+								const ofRectangle & fr = tileSheet.frameRects[tileFrame];
 								srcX = fr.x;
 								srcY = fr.y;
 								curW = fr.width;
@@ -26801,7 +26847,7 @@ void ofApp::drawGame() {
 							ofScale(s_circleHoverScale[x][y], s_circleHoverScale[x][y], 1.0f);
 
 							ofSetColor(255, 255, 255, isHoveredTarget ? 255 : 210);
-							activeSheet.img.drawSubsection(-drawW * 0.5f, -drawH * 0.5f, drawW, drawH,
+							tileSheet.img.drawSubsection(-drawW * 0.5f, -drawH * 0.5f, drawW, drawH,
 								srcX, srcY, curW, curH);
 							ofPopMatrix();
 						} else {
@@ -33037,6 +33083,9 @@ void ofApp::mouseMoved(int x, int y) {
 		static int s_lastHighlightX = -999;
 		static int s_lastHighlightY = -999;
 		static int s_lastHighlightTurn = -999;
+		static int s_lastHighlightAP = -999;
+		static int s_lastHighlightPlayerCount = -999;
+		static int s_lastHighlightPlayState = -999;
 
 		int curX = -1, curY = -1;
 		if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
@@ -33044,8 +33093,8 @@ void ofApp::mouseMoved(int x, int y) {
 			curY = players[currentPlayerIndex].y;
 		}
 
-		// Only recalculate if the card we are holding, the game state, or our character's position has actually changed!
-		if (activeCardForHighlight != s_lastHighlightCard || (int)cardInteractionState != s_lastHighlightState || currentPlayerIndex != s_lastHighlightPlayerIndex || curX != s_lastHighlightX || curY != s_lastHighlightY || globalTurnCounter != s_lastHighlightTurn) {
+		// Recalculate if card, state, AP, unit count, or caster position changed
+		if (activeCardForHighlight != s_lastHighlightCard || (int)cardInteractionState != s_lastHighlightState || currentPlayerIndex != s_lastHighlightPlayerIndex || curX != s_lastHighlightX || curY != s_lastHighlightY || globalTurnCounter != s_lastHighlightTurn || currentAP != s_lastHighlightAP || (int)players.size() != s_lastHighlightPlayerCount || (int)cardPlayState != s_lastHighlightPlayState) {
 
 			calculateTargetHighlights(activeCardForHighlight);
 
@@ -33055,6 +33104,9 @@ void ofApp::mouseMoved(int x, int y) {
 			s_lastHighlightX = curX;
 			s_lastHighlightY = curY;
 			s_lastHighlightTurn = globalTurnCounter;
+			s_lastHighlightAP = currentAP;
+			s_lastHighlightPlayerCount = (int)players.size();
+			s_lastHighlightPlayState = (int)cardPlayState;
 		}
 
 		isHoveringEndTurn = endTurnButtonRect.inside(x, y);
@@ -33629,7 +33681,16 @@ void ofApp::mouseMoved(int x, int y) {
 // Unified minion card draw logic
 // ----------------- FULL mousePressed FUNCTION -----------------
 
+static glm::vec2 s_lastMidMousePos(0.0f, 0.0f);
+static bool s_midMousePanning = false;
+
 void ofApp::mousePressed(int x, int y, int button) {
+	if (button == OF_MOUSE_BUTTON_MIDDLE) {
+		s_lastMidMousePos = glm::vec2((float)x, (float)y);
+		s_midMousePanning = true;
+		return;
+	}
+
 	// Skip closed-book pause early if user clicks anywhere
 	if (s_bookState == BOOK_CLOSED && (button == OF_MOUSE_BUTTON_LEFT || button == OF_MOUSE_BUTTON_RIGHT)) {
 		s_animOpen.play();
@@ -36894,20 +36955,39 @@ void ofApp::mousePressed(int x, int y, int button) {
 void ofApp::mouseDragged(int x, int y, int button) {
 	// ALWAYS allow camera panning, regardless of whose turn it is or what state the game is in!
 	if (button == OF_MOUSE_BUTTON_MIDDLE) {
-		// CRITICAL FIX: Corrected standard "Grab and Drag" math so it isn't inverted!
-		float dx = x - ofGetPreviousMouseX();
-		float dy = y - ofGetPreviousMouseY();
+		if (!s_midMousePanning) {
+			s_lastMidMousePos = glm::vec2((float)x, (float)y);
+			s_midMousePanning = true;
+			return;
+		}
+		float dx = std::clamp((float)x - s_lastMidMousePos.x, -80.0f, 80.0f);
+		float dy = std::clamp((float)y - s_lastMidMousePos.y, -80.0f, 80.0f);
+		s_lastMidMousePos = glm::vec2((float)x, (float)y);
+
 		if (isShowingTooltip) isShowingTooltip = false;
 		if (isTooltipExpanded) {
 			isTooltipExpanded = false;
 			tooltipExpandedText.clear();
 		}
-		// Pan dynamically along the camera's localized right/forward axes
-		glm::vec3 fwd = glm::normalize(glm::vec3(cam.getLookAtDir().x, 0, cam.getLookAtDir().z));
-		glm::vec3 rht = glm::normalize(glm::cross(fwd, glm::vec3(0, 1, 0)));
 
-		cameraTargetPan -= rht * dx * 0.05f * (TILE_SIZE / 4.0f);
-		cameraTargetPan += fwd * dy * 0.05f * (TILE_SIZE / 4.0f);
+		glm::vec3 lookDir = cam.getLookAtDir();
+		glm::vec3 fwdXZ(lookDir.x, 0.0f, lookDir.z);
+		if (glm::length(fwdXZ) < 0.001f) {
+			float radAngle = glm::radians(getCameraAngleForPlayer(myLocalPlayerID));
+			fwdXZ = glm::vec3(-std::sin(radAngle), 0.0f, -std::cos(radAngle));
+		}
+		glm::vec3 fwd = glm::normalize(fwdXZ);
+		glm::vec3 rht = glm::normalize(glm::cross(fwd, glm::vec3(0.0f, 1.0f, 0.0f)));
+
+		float panScale = 0.05f * (TILE_SIZE / 4.0f) * std::clamp(settingsCameraSensitivity, 0.4f, 2.5f);
+		cameraTargetPan -= rht * dx * panScale;
+		cameraTargetPan += fwd * dy * panScale;
+
+		float maxPanX = BOARD_WIDTH * TILE_SIZE * 0.45f;
+		float maxPanZ = BOARD_HEIGHT * TILE_SIZE * 0.45f;
+		cameraTargetPan.x = std::clamp(cameraTargetPan.x, g_boardCenterWorld.x - maxPanX, g_boardCenterWorld.x + maxPanX);
+		cameraTargetPan.z = std::clamp(cameraTargetPan.z, g_boardCenterWorld.z - maxPanZ, g_boardCenterWorld.z + maxPanZ);
+		cameraTargetPan.y = g_boardCenterWorld.y;
 		return;
 	}
 
@@ -37182,6 +37262,10 @@ void ofApp::mouseDragged(int x, int y, int button) {
 
 //--------------------------------------------------------------
 void ofApp::mouseReleased(int x, int y, int button) {
+	if (button == OF_MOUSE_BUTTON_MIDDLE) {
+		s_midMousePanning = false;
+		return;
+	}
 	if (!isMyTurn()) return;
 	// --- SETTINGS MENU SLIDER DRAG END ---
 	if (currentState == STATE_SETTINGS && button == OF_MOUSE_BUTTON_LEFT) {
@@ -51357,10 +51441,11 @@ ofVec2f ofApp::mouseToBoard(int x, int y) {
 	// Use the appropriate camera for raycasting based on which player we are
 	ofCamera & activeCam = getActiveCamera();
 
+	ofRectangle windowVp(0.0f, 0.0f, (float)ofGetWidth(), (float)ofGetHeight());
 	glm::vec3 planePoint(0, 0, 0);
 	glm::vec3 planeNormal(0, 1, 0);
-	glm::vec3 rayOrigin = activeCam.screenToWorld(glm::vec3(x, y, 0));
-	glm::vec3 rayDirection = activeCam.screenToWorld(glm::vec3(x, y, 1)) - rayOrigin;
+	glm::vec3 rayOrigin = activeCam.screenToWorld(glm::vec3(x, y, 0), windowVp);
+	glm::vec3 rayDirection = activeCam.screenToWorld(glm::vec3(x, y, 1), windowVp) - rayOrigin;
 	float distance;
 	bool intersects = glm::intersectRayPlane(rayOrigin, rayDirection, planePoint, planeNormal, distance);
 	if (intersects) {
