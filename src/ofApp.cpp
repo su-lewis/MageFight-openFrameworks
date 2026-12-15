@@ -10,6 +10,115 @@ static float g_sfxEffectiveVolume = 0.8f;
 static bool g_sfxHeadless = false;
 static void playSfx(ofSoundPlayer & snd, float baseVol = 0.65f, float pitchMin = 0.95f, float pitchMax = 1.05f);
 static void playSfxAtTile(ofSoundPlayer & snd, int tileX, int tileY, float baseVol = 0.65f, float pitchMin = 0.94f, float pitchMax = 1.06f);
+
+static void ensureStereoWavFile(const std::string & relPath) {
+	std::string fullPath = ofToDataPath(relPath, true);
+	ofFile f(fullPath, ofFile::ReadOnly, true);
+	if (!f.exists() || f.getSize() < 44) return;
+
+	std::vector<char> buf(f.getSize());
+	f.read(buf.data(), buf.size());
+	f.close();
+
+	if (std::memcmp(buf.data(), "RIFF", 4) != 0 || std::memcmp(buf.data() + 8, "WAVE", 4) != 0) return;
+
+	// Locate "fmt " chunk
+	size_t pos = 12;
+	uint16_t numChannels = 0;
+	uint32_t sampleRate = 44100;
+	uint16_t bitsPerSample = 16;
+	while (pos + 8 <= buf.size()) {
+		if (std::memcmp(buf.data() + pos, "fmt ", 4) == 0) {
+			numChannels = *(uint16_t *)(buf.data() + pos + 10);
+			sampleRate = *(uint32_t *)(buf.data() + pos + 12);
+			bitsPerSample = *(uint16_t *)(buf.data() + pos + 22);
+			break;
+		}
+		uint32_t chunkSize = *(uint32_t *)(buf.data() + pos + 4);
+		pos += 8 + chunkSize;
+	}
+
+	// Locate "data" chunk
+	pos = 12;
+	size_t dataOffset = 0;
+	uint32_t dataBytes = 0;
+	while (pos + 8 <= buf.size()) {
+		if (std::memcmp(buf.data() + pos, "data", 4) == 0) {
+			dataOffset = pos + 8;
+			dataBytes = *(uint32_t *)(buf.data() + pos + 4);
+			break;
+		}
+		uint32_t chunkSize = *(uint32_t *)(buf.data() + pos + 4);
+		pos += 8 + chunkSize;
+	}
+
+	if (dataOffset == 0 || bitsPerSample != 16 || dataOffset + dataBytes > buf.size()) return;
+
+	bool needsFix = false;
+	std::vector<int16_t> stereoSamples;
+
+	if (numChannels == 1) {
+		// Convert mono to dual-channel stereo so OpenAL / drivers never route only to left ear
+		needsFix = true;
+		size_t numSamples = dataBytes / sizeof(int16_t);
+		const int16_t * src = (const int16_t *)(buf.data() + dataOffset);
+		stereoSamples.resize(numSamples * 2);
+		for (size_t i = 0; i < numSamples; ++i) {
+			stereoSamples[i * 2 + 0] = src[i];
+			stereoSamples[i * 2 + 1] = src[i];
+		}
+	} else if (numChannels == 2) {
+		// Detect silent right channel (classic 1-mic audio interface recording issue)
+		size_t numFrames = dataBytes / (sizeof(int16_t) * 2);
+		const int16_t * src = (const int16_t *)(buf.data() + dataOffset);
+		int64_t maxL = 0, maxR = 0;
+		for (size_t i = 0; i < numFrames; ++i) {
+			maxL = std::max<int64_t>(maxL, std::abs(src[i * 2 + 0]));
+			maxR = std::max<int64_t>(maxR, std::abs(src[i * 2 + 1]));
+		}
+		if (maxL > 100 && maxR < 25) {
+			needsFix = true;
+			stereoSamples.resize(numFrames * 2);
+			for (size_t i = 0; i < numFrames; ++i) {
+				stereoSamples[i * 2 + 0] = src[i * 2 + 0];
+				stereoSamples[i * 2 + 1] = src[i * 2 + 0]; // Duplicate Left to Right
+			}
+		}
+	}
+
+	if (needsFix && !stereoSamples.empty()) {
+		uint32_t newPcmBytes = (uint32_t)(stereoSamples.size() * sizeof(int16_t));
+		std::vector<char> outWav;
+		outWav.resize(44 + newPcmBytes);
+
+		std::memcpy(outWav.data() + 0, "RIFF", 4);
+		uint32_t riffSize = 36 + newPcmBytes;
+		std::memcpy(outWav.data() + 4, &riffSize, 4);
+		std::memcpy(outWav.data() + 8, "WAVE", 4);
+		std::memcpy(outWav.data() + 12, "fmt ", 4);
+		uint32_t fmtSize = 16;
+		std::memcpy(outWav.data() + 16, &fmtSize, 4);
+		uint16_t pcmFmt = 1;
+		std::memcpy(outWav.data() + 20, &pcmFmt, 2);
+		uint16_t ch2 = 2;
+		std::memcpy(outWav.data() + 22, &ch2, 2);
+		std::memcpy(outWav.data() + 24, &sampleRate, 4);
+		uint32_t byteRate = sampleRate * 4;
+		std::memcpy(outWav.data() + 28, &byteRate, 4);
+		uint16_t align4 = 4;
+		std::memcpy(outWav.data() + 32, &align4, 2);
+		uint16_t bits16 = 16;
+		std::memcpy(outWav.data() + 34, &bits16, 2);
+		std::memcpy(outWav.data() + 36, "data", 4);
+		std::memcpy(outWav.data() + 40, &newPcmBytes, 4);
+		std::memcpy(outWav.data() + 44, stereoSamples.data(), newPcmBytes);
+
+		ofFile outF(fullPath, ofFile::WriteOnly, true);
+		outF.write(outWav.data(), outWav.size());
+		outF.close();
+		ofLogNotice("Audio") << "Converted sound to balanced dual-channel stereo: " << relPath;
+	}
+}
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -12870,7 +12979,10 @@ void ofApp::setup() {
 		ofLogNotice("Audio") << "Game music playlist initialized with " << s_ambienceTracks.size() << " tracks.";
 
 		// --- GENERATE & LOAD PROCEDURAL SFX BANK ---
+		ensureStereoWavFile("Sounds/SFX/Hand/card_hover.wav");
+		ensureStereoWavFile("Sounds/SFX/Hand/card_drag.wav");
 		s_sfx.setupAll(headless);
+		ensureStereoWavFile("Sounds/SFX/Hand/card_hover.wav");
 		s_sfxD6Roll = s_sfx.diceRoll;
 		s_sfxCoinflip = s_sfx.coinFlip;
 		s_sfxPotion = s_sfx.potion;
@@ -13491,7 +13603,7 @@ void ofApp::setup() {
 		diceMaterial.setEmissiveColor(ofColor(0, 0, 0));
 
 		// --- BALANCED CONTRAST DUNGEON LIGHTING ---
-		ofSetGlobalAmbientColor(ofColor(95, 100, 120));
+		ofSetGlobalAmbientColor(ofColor(122, 128, 148));
 
 		lights.clear();
 
@@ -13499,18 +13611,18 @@ void ofApp::setup() {
 		keyLight.setup();
 		keyLight.setPointLight();
 		keyLight.setPosition(25, 95, 40);
-		keyLight.setDiffuseColor(ofColor(225, 180, 125));
-		keyLight.setSpecularColor(ofColor(45, 32, 18));
-		keyLight.setAttenuation(1.0f, 0.0018f, 0.000045f);
+		keyLight.setDiffuseColor(ofColor(245, 205, 155));
+		keyLight.setSpecularColor(ofColor(55, 40, 25));
+		keyLight.setAttenuation(1.0f, 0.0014f, 0.000032f);
 		lights.push_back(keyLight);
 
 		// Back Rim Light (Cool Dungeon Blue Moonlight)
 		rimLight.setup();
 		rimLight.setPointLight();
 		rimLight.setPosition(-35, 80, -45);
-		rimLight.setDiffuseColor(ofColor(75, 115, 185));
-		rimLight.setSpecularColor(ofColor(20, 35, 60));
-		rimLight.setAttenuation(1.0f, 0.0018f, 0.00004f);
+		rimLight.setDiffuseColor(ofColor(95, 135, 205));
+		rimLight.setSpecularColor(ofColor(30, 48, 78));
+		rimLight.setAttenuation(1.0f, 0.0014f, 0.00003f);
 		rimLight.enable();
 		lights.push_back(rimLight);
 
@@ -20369,12 +20481,13 @@ void ofApp::applySettings() {
 		}
 		if (win) {
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
-			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
+			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_TRUE); // Tells OS/Proton compositor to cover taskbars and panels
 #ifdef _WIN32
-			HWND hwnd = glfwGetWin32Window(win);
+			HWND hwnd = GetActiveWindow();
+			if (!hwnd) hwnd = FindWindowA(nullptr, "Mage Fight");
 			if (hwnd) {
 				SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-				SetWindowPos(hwnd, HWND_TOP, monitorX, monitorY, monitorW, monitorH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+				SetWindowPos(hwnd, HWND_TOPMOST, monitorX, monitorY, monitorW, monitorH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 			}
 #endif
 			glfwSetWindowPos(win, monitorX, monitorY);
@@ -24384,10 +24497,10 @@ void ofApp::drawGame() {
 		static ofMaterial boardMaterial;
 		static bool boardMatInit = false;
 		if (!boardMatInit) {
-			boardMaterial.setDiffuseColor(ofColor(235, 235, 235));
-			boardMaterial.setAmbientColor(ofColor(175, 175, 185));
-			boardMaterial.setSpecularColor(ofColor(20, 20, 20));
-			boardMaterial.setShininess(2);
+			boardMaterial.setDiffuseColor(ofColor(255, 255, 255));
+			boardMaterial.setAmbientColor(ofColor(210, 212, 224));
+			boardMaterial.setSpecularColor(ofColor(24, 24, 24));
+			boardMaterial.setShininess(3);
 			boardMatInit = true;
 		}
 
@@ -32057,21 +32170,21 @@ void ofApp::drawGame() {
 		ofColor textFill;
 
 		if (hasNothingLeftToDo) {
-			// DONE: Hearthstone Green Background with White Text
-			baseFill = isHoveringEndTurn ? ofColor(45, 195, 55) : ofColor(34, 160, 34);
-			baseBorder = ofColor(18, 105, 25);
+			// DONE: Radiant Emerald Green with White Text
+			baseFill = isHoveringEndTurn ? ofColor(50, 215, 75) : ofColor(38, 185, 58);
+			baseBorder = ofColor(20, 115, 32);
 			textFill = ofColor::white;
 		} else {
-			// DEFAULT: Muted Vintage Brass/Gold
-			baseFill = isHoveringEndTurn ? ofColor(215, 175, 75) : ofColor(190, 150, 60);
-			baseBorder = ofColor(115, 85, 30);
-			textFill = ofColor(22, 22, 22);
+			// DEFAULT: Vibrant Polished Gold / Amber
+			baseFill = isHoveringEndTurn ? ofColor(255, 215, 78) : ofColor(240, 190, 55);
+			baseBorder = ofColor(155, 110, 20);
+			textFill = ofColor(24, 18, 10);
 		}
 
 		if (endTurnLocked) {
-			baseFill = ofColor(70, 70, 75);
-			baseBorder = ofColor(45, 45, 50);
-			textFill = ofColor(170, 170, 170);
+			baseFill = ofColor(85, 85, 92);
+			baseBorder = ofColor(55, 55, 60);
+			textFill = ofColor(190, 190, 190);
 		}
 
 		float bx = std::round(endTurnButtonRect.x);
@@ -32081,13 +32194,19 @@ void ofApp::drawGame() {
 		float stroke = std::max(2.0f, std::round(2.5f * uiScaleBtn));
 		float radius = std::round(10.0f * scale);
 
-		// Outer solid border
+		// Outer border
 		ofSetColor(baseBorder);
 		ofDrawRectRounded(bx, by, bw, bh, radius);
 
-		// Inner solid background
+		// Inner background
 		ofSetColor(baseFill);
 		ofDrawRectRounded(bx + stroke, by + stroke, bw - stroke * 2.0f, bh - stroke * 2.0f, std::max(2.0f, radius - stroke));
+
+		// Top highlight sheen (crisp 3D metallic bevel)
+		ofPushStyle();
+		ofSetColor(255, 255, 255, 75);
+		ofDrawRectRounded(bx + stroke + 1.0f, by + stroke + 1.0f, bw - (stroke * 2.0f) - 2.0f, std::max(3.0f, bh * 0.32f), std::max(2.0f, radius - stroke - 1.0f));
+		safePopStyle();
 
 		// Text
 		string defaultLabel = "End Turn";
@@ -33019,21 +33138,17 @@ void ofApp::mouseMoved(int x, int y) {
 				if (hoveredCardIndex != -1) {
 					calculateTargetHighlights(hoveredCardIndex);
 					if (prevHovered != hoveredCardIndex && !ofGetMousePressed(OF_MOUSE_BUTTON_LEFT)) {
-
-						// --- USE NEW HOVER SOUND ---
+						std::uniform_real_distribution<float> pitchDist(0.75f, 0.90f);
+						float spd = pitchDist(visualRNG);
 						if (cardHoverSound.isLoaded()) {
-							float vol = std::clamp(settingsMasterVolume * settingsSfxVolume * 0.3f, 0.0f, 1.0f);
+							float vol = std::clamp(g_sfxEffectiveVolume * 0.45f, 0.0f, 1.0f);
 							cardHoverSound.setVolume(vol);
-							cardHoverSound.setPan(0.0f);
-							// Lower the pitch range for a softer, airy swish
-							std::uniform_real_distribution<float> pitchDist(0.70f, 0.85f);
-							cardHoverSound.setSpeed(pitchDist(visualRNG));
+							cardHoverSound.setSpeed(spd);
 							cardHoverSound.play();
+							cardHoverSound.setPan(0.0f);
 						} else {
-							// Fallback if missing
-							playHandFeedbackSfx(0.95f, 0.08f);
+							playHandFeedbackSfx(spd, 0.20f);
 						}
-						// ---------------------------
 					}
 					// Send hover packet to show opponent the card targeting
 					updateAndSendHover(HOVER_HAND_CARD, -1, -1, hoveredCardIndex);
@@ -45639,7 +45754,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 		if (step == 0) {
 			int rangeTotal = currentEffectSequence.blackboard[0];
 			std::vector<int> rawRange = { currentEffectSequence.blackboard[5], currentEffectSequence.blackboard[6] };
-			queueVisualDiceRoll(gridToWorld(currentPlayer.x, currentPlayer.y) + glm::vec3(0, 1.0f, 0), 2, 20, rawRange, rangeTotal, PURPOSE_RANGE, currentPlayerIndex, 1.0f);
+			queueVisualDiceRoll(gridToWorld(currentPlayer.x, currentPlayer.y) + glm::vec3(0, 1.0f, 0), 2, 20, rawRange, rangeTotal, PURPOSE_RANGE, currentPlayerIndex, 1.0f, "Magic Bolt Range Roll");
 
 			EffectOp wait = {};
 			wait.type = EffectOpType::WAIT_VISUAL;
@@ -45708,7 +45823,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				int primaryDamage = currentEffectSequence.blackboard[1];
 				std::vector<int> rawPrimary = { currentEffectSequence.blackboard[3] };
 				int mbFlat = mbCard ? mbCard->baseDamage : 0;
-				queueVisualDiceRoll(gridToWorld(impactTile.x, impactTile.y) + glm::vec3(0, 1.0f, 0), pDiceN, pDiceS, rawPrimary, primaryDamage, PURPOSE_DAMAGE, currentPlayerIndex, 1.2f, "", mbFlat);
+				queueVisualDiceRoll(gridToWorld(impactTile.x, impactTile.y) + glm::vec3(0, 1.0f, 0), pDiceN, pDiceS, rawPrimary, primaryDamage, PURPOSE_DAMAGE, currentPlayerIndex, 1.2f, "Magic Bolt Damage Roll", mbFlat);
 
 				EffectOp wait = {};
 				wait.type = EffectOpType::WAIT_VISUAL;
@@ -45744,11 +45859,13 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				queueEffect(res);
 			}
 
-			// 2. Always trigger the 1d20 secondary splash after hitting the tile (even if primary hit a unit)
+			// 2. Secondary splash roll (Separate 1d20 roll with explicit AoE label)
 			if (!isTileWall(impactTile.x, impactTile.y)) {
 				int aoeRoll = currentEffectSequence.blackboard[2];
 				std::vector<int> rawAoe = { currentEffectSequence.blackboard[4] };
-				queueVisualDiceRoll(gridToWorld(impactTile.x, impactTile.y) + glm::vec3(0, 1.5f, 0), 1, 20, rawAoe, aoeRoll, PURPOSE_RANGE, currentPlayerIndex, 1.2f);
+				int aN = currentEffectSequence.blackboard[7] > 0 ? currentEffectSequence.blackboard[7] : 1;
+				int aS = currentEffectSequence.blackboard[8] > 0 ? currentEffectSequence.blackboard[8] : 20;
+				queueVisualDiceRoll(gridToWorld(impactTile.x, impactTile.y) + glm::vec3(0, 1.5f, 0), aN, aS, rawAoe, aoeRoll, PURPOSE_DEBUG, currentPlayerIndex, 1.2f, "Magic Bolt AoE Radius Roll");
 
 				EffectOp wait = {};
 				wait.type = EffectOpType::WAIT_VISUAL;
@@ -50681,19 +50798,26 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		int aN = playedCard.aoeRadiusDiceNum > 0 ? playedCard.aoeRadiusDiceNum : 1;
 		int aS = playedCard.aoeRadiusDiceSides > 0 ? playedCard.aoeRadiusDiceSides : 20;
 
-		std::vector<int> rawRange, rawPrimary, rawAoe;
+		// 1. Independent Range Roll
+		std::vector<int> rawRange;
 		int rangeTotal = applyLuckToDiceRoll(resolveDiceRollDetailed(rN, rS, rawRange), rN, rS, luckBonus);
 		currentEffectSequence.blackboard[0] = rangeTotal;
 		currentEffectSequence.blackboard[5] = rawRange.size() > 0 ? rawRange[0] : 1;
 		currentEffectSequence.blackboard[6] = rawRange.size() > 1 ? rawRange[1] : 1;
 
+		// 2. Independent Primary Damage Roll
+		std::vector<int> rawPrimary;
 		int primaryDamage = applyLuckToDiceRoll(resolveDiceRollDetailed(dN, dS, rawPrimary), dN, dS, luckBonus) + playedCard.baseDamage;
 		currentEffectSequence.blackboard[1] = primaryDamage;
 		currentEffectSequence.blackboard[3] = rawPrimary.empty() ? 1 : rawPrimary[0];
 
+		// 3. Independent AoE Radius Roll (Separate dice result)
+		std::vector<int> rawAoe;
 		int aoeRoll = applyLuckToDiceRoll(resolveDiceRollDetailed(aN, aS, rawAoe), aN, aS, luckBonus);
 		currentEffectSequence.blackboard[2] = aoeRoll;
 		currentEffectSequence.blackboard[4] = rawAoe.empty() ? 1 : rawAoe[0];
+		currentEffectSequence.blackboard[7] = aN;
+		currentEffectSequence.blackboard[8] = aS;
 
 		EffectOp applyMB = {};
 		applyMB.type = EffectOpType::APPLY_MAGIC_BOLT;
@@ -50812,7 +50936,7 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 		int dS = playedCard.deathCheckDiceSides > 0 ? playedCard.deathCheckDiceSides : 20;
 		int deathRoll = applyLuckToDiceRoll(resolveDiceRollDetailed(dN, dS, rawRoll), dN, dS, luckBonus);
 		currentEffectSequence.blackboard[0] = deathRoll;
-		queueVisualDiceRoll(visPos, dN, dS, rawRoll, deathRoll, PURPOSE_DEATH_CHECK, currentPlayerIndex, 1.0f);
+		queueVisualDiceRoll(visPos, dN, dS, rawRoll, deathRoll, PURPOSE_DEATH_CHECK, currentPlayerIndex, 1.0f, "Death Check Roll");
 
 		const Player * tgtP = (resolvedTargetIndex >= 0 && resolvedTargetIndex < (int)players.size()) ? &players[resolvedTargetIndex] : nullptr;
 		bool willExecute = tgtP && (deathRoll > tgtP->health || tgtP->sleepTurnsRemaining > 0);
@@ -50831,9 +50955,17 @@ bool ofApp::executeCardGeneric(const Card & playedCard, int cardIndex, int targe
 					tailsTurns = 2;
 				}
 			}
-			int sleepVal = (sS == 2) ? (rawSleepRoll == 2 ? headsTurns : tailsTurns) : rawSleepRoll;
+			int sleepVal = 0;
+			if (sS == 2) {
+				// Coin flip branch: base turns + luck
+				sleepVal = (rawSleepRoll == 2 ? headsTurns : tailsTurns) + luckBonus;
+			} else {
+				// Dice branch (e.g. 1d6): apply full Luck calculation
+				sleepVal = applyLuckToDiceRoll(rawSleepRoll, sN, sS, luckBonus);
+			}
+			sleepVal = std::max(1, sleepVal);
 			currentEffectSequence.blackboard[1] = sleepVal;
-			queueVisualDiceRoll(visPos, sN, sS, rawSleep, rawSleepRoll, (sS == 2) ? PURPOSE_COIN_FLIP : PURPOSE_SLEEP_DURATION, currentPlayerIndex, sS == 2 ? 0.8f : 1.0f);
+			queueVisualDiceRoll(visPos, sN, sS, rawSleep, sleepVal, (sS == 2) ? PURPOSE_COIN_FLIP : PURPOSE_SLEEP_DURATION, currentPlayerIndex, sS == 2 ? 0.8f : 1.0f, "Sleep Duration Roll");
 		} else {
 			currentEffectSequence.blackboard[1] = 0;
 		}
