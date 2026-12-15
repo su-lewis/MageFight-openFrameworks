@@ -4281,6 +4281,45 @@ static void drawRadialVignette(float intensity) {
 	safePopStyle();
 }
 
+static ofTexture s_radialBackdropTex;
+
+static void ensureRadialBackdropTexture() {
+	if (s_radialBackdropTex.isAllocated()) return;
+	const int sz = 256;
+	ofPixels pix;
+	pix.allocate(sz, sz, OF_PIXELS_RGBA);
+	for (int y = 0; y < sz; ++y) {
+		float ny = (((float)y + 0.5f) / (float)sz) * 2.0f - 1.0f;
+		for (int x = 0; x < sz; ++x) {
+			float nx = (((float)x + 0.5f) / (float)sz) * 2.0f - 1.0f;
+			float dist = std::sqrt(nx * nx + ny * ny);
+			float t = std::clamp((dist - 0.15f) / 1.15f, 0.0f, 1.0f);
+			float smoothT = t * t * (3.0f - 2.0f * t);
+			unsigned char a = (unsigned char)std::clamp((int)std::round(smoothT * 245.0f), 0, 255);
+			pix.setColor(x, y, ofColor(10, 11, 16, a));
+		}
+	}
+	s_radialBackdropTex.allocate(pix);
+	s_radialBackdropTex.setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+	s_radialBackdropTex.setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+}
+
+static void drawUnshadedRadialBackdrop() {
+	ensureRadialBackdropTexture();
+	if (!s_radialBackdropTex.isAllocated()) return;
+	float w = (float)ofGetWidth();
+	float h = (float)ofGetHeight();
+	if (w <= 0.0f || h <= 0.0f) return;
+
+	ofPushStyle();
+	ofDisableDepthTest();
+	ofDisableLighting();
+	ofEnableBlendMode(OF_BLENDMODE_ALPHA);
+	ofSetColor(255, 255, 255, 255);
+	s_radialBackdropTex.draw(0.0f, 0.0f, w, h);
+	safePopStyle();
+}
+
 // Helper that skips the pixel filter pass for card backs and renders them crisp in the overlay pass
 static void drawCardBackSafe(const ofImage & cardBack, float x, float y, float w, float h) {
 	if (!cardBack.isAllocated()) return;
@@ -15555,9 +15594,10 @@ void ofApp::draw() {
 
 	bool isMenuSettings = (currentState == STATE_SETTINGS && (stateBeforeSettings == STATE_MAIN_MENU || stateBeforeSettings == STATE_MULTIPLAYER_MENU || stateBeforeSettings == STATE_SINGLEPLAYER_MENU || stateBeforeSettings == STATE_ENCYCLOPEDIA || stateBeforeSettings == STATE_CUSTOMISATION || stateBeforeSettings == STATE_SAVE_BROWSER));
 
-	// Never run 3D post-processing blur shaders on 2D pixel-art menus!
+	// Never run 3D post-processing shaders on cards, UI, chat, or menus
 	bool inMenuState = (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_SINGLEPLAYER_MENU || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION || currentState == STATE_SAVE_BROWSER || isMenuSettings);
-	const bool applyPostToUI = !inMenuState && (usePixelPass || useC64Pass || useBlurPass);
+	(void)inMenuState;
+	const bool applyPostToUI = false;
 
 	if (applyPostToUI) {
 		int safeW = std::max(2, ofGetWidth());
@@ -23943,35 +23983,102 @@ void ofApp::drawGame() {
 		safePopStyle();
 	};
 
-	auto renderCoins3D = [&]() {
-		ofCamera & activeCam = getActiveCamera();
-		activeCam.begin();
-		ofEnableDepthTest();
-		glDepthMask(GL_TRUE);
-		glClear(GL_DEPTH_BUFFER_BIT); // Clear depth so coins draw cleanly over the flattened FBO
+	auto isDiceVisible = [&](int associatedUnit) {
+		if (currentState == STATE_INITIATIVE_ROLL) return true;
+		if (!g_modifierFogOfWar) return true;
+		if (associatedUnit < 0 || associatedUnit >= (int)players.size()) return true;
+		int owner = players[associatedUnit].isMinion ? players[associatedUnit].ownerID : players[associatedUnit].playerID;
+		int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+		if (localTeam == 255 || owner == localTeam) return true;
+		return g_visibleTiles[players[associatedUnit].x][players[associatedUnit].y];
+	};
 
+	auto drawDiceAndCoinsMeshes = [&]() {
 		ofDisableLighting();
-		coinFacesTexture.bind();
-		int coinLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
+		ofSetColor(255, 255, 255, 255);
+
+		// 1. D4
+		d4Texture.bind();
 		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
+			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
+			if (activeDiceRolls[i].sides == 4) {
+				setDiceTransform(i, activeDiceRolls[i]);
+				ofScale(d4Scale, d4Scale, d4Scale);
+				d4Mesh.draw();
+				ofPopMatrix();
+			}
+		}
+		d4Texture.unbind();
+
+		// 2. Coin
+		coinFacesTexture.bind();
+		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
+			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 2) {
-				if (g_modifierFogOfWar && currentState != STATE_INITIATIVE_ROLL && coinLocalTeam != 255) {
-					int u = activeDiceRolls[i].associatedUnit;
-					if (u >= 0 && u < (int)players.size()) {
-						int owner = players[u].isMinion ? players[u].ownerID : players[u].playerID;
-						if (owner != coinLocalTeam && !g_visibleTiles[players[u].x][players[u].y]) continue;
-					}
-				}
 				setDiceTransform(i, activeDiceRolls[i]);
 				ofScale(coinScale, coinScale, coinScale);
-				ofSetColor(255);
 				coinMesh.draw();
 				ofPopMatrix();
 			}
 		}
 		coinFacesTexture.unbind();
+
+		// 3. D6
+		d6Texture.bind();
+		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
+			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
+			if (activeDiceRolls[i].sides == 6) {
+				setDiceTransform(i, activeDiceRolls[i]);
+				ofScale(d6Scale, d6Scale, d6Scale);
+				d6Mesh.draw();
+				ofPopMatrix();
+			}
+		}
+		d6Texture.unbind();
+
+		// 4. D10
+		d10Texture.bind();
+		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
+			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
+			if (activeDiceRolls[i].sides == 10) {
+				setDiceTransform(i, activeDiceRolls[i]);
+				ofScale(d10Scale, d10Scale, d10Scale);
+				d10Mesh.draw();
+				ofPopMatrix();
+			}
+		}
+		d10Texture.unbind();
+
+		// 5. D20
+		d20Texture.bind();
+		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
+			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
+			if (activeDiceRolls[i].sides == 20) {
+				setDiceTransform(i, activeDiceRolls[i]);
+				ofScale(d20Scale, d20Scale, d20Scale);
+				d20Mesh.draw();
+				ofPopMatrix();
+			}
+		}
+		d20Texture.unbind();
+	};
+
+	auto renderDiceAndCoins3D = [&]() {
+		if (activeDiceRolls.empty()) return;
+		ofCamera & activeCam = getActiveCamera();
+		activeCam.begin();
+		ofPushStyle();
+		ofEnableDepthTest();
+		glDepthMask(GL_TRUE);
+		glClear(GL_DEPTH_BUFFER_BIT); // Clear depth so dice & coins draw cleanly over the flattened FBO
+		glDisable(GL_CULL_FACE);
+		safeDisableBlendMode();
+
+		drawDiceAndCoinsMeshes();
+
 		ofEnableLighting();
 		ofDisableDepthTest();
+		safePopStyle();
 		activeCam.end();
 	};
 
@@ -24013,11 +24120,12 @@ void ofApp::drawGame() {
 	};
 
 	// --- RENDER WORLD 3D ---
-	auto renderWorld3D = [&](bool drawCoins) {
+	auto renderWorld3D = [&](bool drawDiceAndCoins) {
 		if (g_isSecondPass) return; // Skip heavy 3D geometry in text-only pass
 
 		// Soft midnight-slate radial backdrop behind the floating 3D arena
-		{
+		// (Drawn after Pixel/C64 shaders via drawUnshadedRadialBackdrop to avoid banded rectangles)
+		if (!((enablePixelArt && pixelArtShaderLoaded) || (enableC64Shader && c64ShaderLoaded))) {
 			ofRectangle vp = ofGetCurrentViewport();
 			ofPushStyle();
 			ofDisableDepthTest();
@@ -24775,8 +24883,8 @@ void ofApp::drawGame() {
 
 					const float ringRad = TILE_SIZE * 0.33f;
 					const float ringThick = TILE_SIZE * 0.032f;
-					const float haloIn = TILE_SIZE * 0.28f;
-					const float haloOut = TILE_SIZE * 0.45f;
+					const float haloIn = ringRad;
+					const float haloOut = TILE_SIZE * 0.47f;
 
 					for (int i = 0; i <= 32; ++i) {
 						float a = TWO_PI * (float)i / 32.0f;
@@ -24805,7 +24913,7 @@ void ofApp::drawGame() {
 				ofRotateXDeg(90);
 
 				if (isActiveTurnUnit) {
-					float pulse = 1.0f + 0.06f * std::sin(ofGetElapsedTimef() * 4.5f);
+					float pulse = 1.0f + 0.06f * (0.5f + 0.5f * std::sin(ofGetElapsedTimef() * 4.5f));
 					ofPushMatrix();
 					ofScale(pulse, pulse, 1.0f);
 					ofSetColor(unitTint.r, unitTint.g, unitTint.b, 210);
@@ -24813,7 +24921,7 @@ void ofApp::drawGame() {
 					ofPopMatrix();
 				}
 
-				ofSetColor(unitTint.r, unitTint.g, unitTint.b, isActiveTurnUnit ? 245 : 195);
+				ofSetColor(unitTint.r, unitTint.g, unitTint.b, isActiveTurnUnit ? 255 : 195);
 				s_teamRingMesh.draw();
 
 				ofPopMatrix();
@@ -25202,87 +25310,10 @@ void ofApp::drawGame() {
 		}
 
 		// --- DICE RENDERING (100% UNLIT, FULL BRIGHT ORIGINAL TEXTURES) ---
-		ofDisableLighting();
-		ofSetColor(255, 255, 255, 255);
-
-		auto isDiceVisible = [&](int associatedUnit) {
-			if (currentState == STATE_INITIATIVE_ROLL) return true;
-			if (!g_modifierFogOfWar) return true;
-			if (associatedUnit < 0 || associatedUnit >= (int)players.size()) return true;
-			int owner = players[associatedUnit].isMinion ? players[associatedUnit].ownerID : players[associatedUnit].playerID;
-			int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
-			if (localTeam == 255 || owner == localTeam) return true;
-			return g_visibleTiles[players[associatedUnit].x][players[associatedUnit].y];
-		};
-
-		// 1. D4
-		d4Texture.bind();
-		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
-			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
-			if (activeDiceRolls[i].sides == 4) {
-				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d4Scale, d4Scale, d4Scale);
-				d4Mesh.draw();
-				ofPopMatrix();
-			}
+		if (drawDiceAndCoins) {
+			drawDiceAndCoinsMeshes();
+			ofEnableLighting();
 		}
-		d4Texture.unbind();
-
-		// 2. Coin
-		if (drawCoins) {
-			coinFacesTexture.bind();
-			for (size_t i = 0; i < activeDiceRolls.size(); i++) {
-				if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
-				if (activeDiceRolls[i].sides == 2) {
-					setDiceTransform(i, activeDiceRolls[i]);
-					ofScale(coinScale, coinScale, coinScale);
-					coinMesh.draw();
-					ofPopMatrix();
-				}
-			}
-			coinFacesTexture.unbind();
-		}
-
-		// 3. D6
-		d6Texture.bind();
-		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
-			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
-			if (activeDiceRolls[i].sides == 6) {
-				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d6Scale, d6Scale, d6Scale);
-				d6Mesh.draw();
-				ofPopMatrix();
-			}
-		}
-		d6Texture.unbind();
-
-		// 4. D10
-		d10Texture.bind();
-		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
-			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
-			if (activeDiceRolls[i].sides == 10) {
-				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d10Scale, d10Scale, d10Scale);
-				d10Mesh.draw();
-				ofPopMatrix();
-			}
-		}
-		d10Texture.unbind();
-
-		// 5. D20
-		d20Texture.bind();
-		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
-			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
-			if (activeDiceRolls[i].sides == 20) {
-				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d20Scale, d20Scale, d20Scale);
-				d20Mesh.draw();
-				ofPopMatrix();
-			}
-		}
-		d20Texture.unbind();
-
-		ofEnableLighting();
 
 		// ===================================================================
 		//  PASS 2: DRAW ALL TRANSPARENT EFFECTS
@@ -29270,7 +29301,7 @@ void ofApp::drawGame() {
 			pixelLowFbo.begin();
 			ofEnableDepthTest();
 			glDepthMask(GL_TRUE);
-			ofClear(22, 22, 22, 255);
+			ofClear(34, 37, 52, 255);
 
 			renderWorld3D(false);
 			pixelLowFbo.end();
@@ -29294,18 +29325,22 @@ void ofApp::drawGame() {
 			pixelLowFbo.getTexture().draw(0, 0, ofGetWidth(), ofGetHeight());
 			pixelArtShader.end();
 
+			drawUnshadedRadialBackdrop();
+			renderDiceAndCoins3D();
+
 		} else {
 			allocateWorldFbo(ofGetWidth(), ofGetHeight());
 			if (worldFbo.isAllocated()) {
+				const bool isC64 = (enableC64Shader && c64ShaderLoaded);
 				worldFbo.begin();
-				ofClear(22, 22, 22, 255);
-				renderWorld3D(true);
+				ofClear(isC64 ? ofColor(34, 37, 52, 255) : ofColor(22, 22, 22, 255));
+				renderWorld3D(!isC64);
 				worldFbo.end();
 
 				ofDisableDepthTest();
 				ofSetColor(255, 255, 255, 255);
 
-				if (enableC64Shader && c64ShaderLoaded) {
+				if (isC64) {
 					c64Shader.begin();
 					c64Shader.setUniformTexture("tex0", worldFbo.getTexture(), 0);
 					c64Shader.setUniform1f("uTime", ofGetElapsedTimef());
@@ -29314,6 +29349,9 @@ void ofApp::drawGame() {
 					c64Shader.setUniform1f("uPixelSize", 1.25f);
 					worldFbo.getTexture().draw(0, 0, ofGetWidth(), ofGetHeight());
 					c64Shader.end();
+
+					drawUnshadedRadialBackdrop();
+					renderDiceAndCoins3D();
 				} else {
 					worldPostShader.begin();
 					worldPostShader.setUniformTexture("tex0", worldFbo.getTexture(), 0);
