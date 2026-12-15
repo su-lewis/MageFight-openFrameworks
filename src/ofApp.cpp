@@ -13603,7 +13603,7 @@ void ofApp::setup() {
 		diceMaterial.setEmissiveColor(ofColor(0, 0, 0));
 
 		// --- BALANCED CONTRAST DUNGEON LIGHTING ---
-		ofSetGlobalAmbientColor(ofColor(122, 128, 148));
+		ofSetGlobalAmbientColor(ofColor(100, 105, 124));
 
 		lights.clear();
 
@@ -13611,18 +13611,18 @@ void ofApp::setup() {
 		keyLight.setup();
 		keyLight.setPointLight();
 		keyLight.setPosition(25, 95, 40);
-		keyLight.setDiffuseColor(ofColor(245, 205, 155));
-		keyLight.setSpecularColor(ofColor(55, 40, 25));
-		keyLight.setAttenuation(1.0f, 0.0014f, 0.000032f);
+		keyLight.setDiffuseColor(ofColor(230, 185, 130));
+		keyLight.setSpecularColor(ofColor(45, 32, 18));
+		keyLight.setAttenuation(1.0f, 0.0018f, 0.000045f);
 		lights.push_back(keyLight);
 
 		// Back Rim Light (Cool Dungeon Blue Moonlight)
 		rimLight.setup();
 		rimLight.setPointLight();
 		rimLight.setPosition(-35, 80, -45);
-		rimLight.setDiffuseColor(ofColor(95, 135, 205));
-		rimLight.setSpecularColor(ofColor(30, 48, 78));
-		rimLight.setAttenuation(1.0f, 0.0014f, 0.00003f);
+		rimLight.setDiffuseColor(ofColor(80, 120, 190));
+		rimLight.setSpecularColor(ofColor(22, 36, 62));
+		rimLight.setAttenuation(1.0f, 0.0018f, 0.00004f);
 		rimLight.enable();
 		lights.push_back(rimLight);
 
@@ -24497,10 +24497,10 @@ void ofApp::drawGame() {
 		static ofMaterial boardMaterial;
 		static bool boardMatInit = false;
 		if (!boardMatInit) {
-			boardMaterial.setDiffuseColor(ofColor(255, 255, 255));
-			boardMaterial.setAmbientColor(ofColor(210, 212, 224));
-			boardMaterial.setSpecularColor(ofColor(24, 24, 24));
-			boardMaterial.setShininess(3);
+			boardMaterial.setDiffuseColor(ofColor(238, 238, 238));
+			boardMaterial.setAmbientColor(ofColor(180, 180, 190));
+			boardMaterial.setSpecularColor(ofColor(20, 20, 20));
+			boardMaterial.setShininess(2);
 			boardMatInit = true;
 		}
 
