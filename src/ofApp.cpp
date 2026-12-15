@@ -20481,10 +20481,9 @@ void ofApp::applySettings() {
 		}
 		if (win) {
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
-			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_TRUE); // Tells OS/Proton compositor to cover taskbars and panels
+			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_TRUE); // Floats above panels / taskbar
 #ifdef _WIN32
-			HWND hwnd = GetActiveWindow();
-			if (!hwnd) hwnd = FindWindowA(nullptr, "Mage Fight");
+			HWND hwnd = ofGetWin32Window();
 			if (hwnd) {
 				SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
 				SetWindowPos(hwnd, HWND_TOPMOST, monitorX, monitorY, monitorW, monitorH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
@@ -20518,7 +20517,7 @@ void ofApp::applySettings() {
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_TRUE);
 			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
 #ifdef _WIN32
-			HWND hwnd = glfwGetWin32Window(win);
+			HWND hwnd = ofGetWin32Window();
 			if (hwnd) {
 				// Re-enable caption, sysmenu, minimize, maximize buttons
 				SetWindowLongPtr(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
