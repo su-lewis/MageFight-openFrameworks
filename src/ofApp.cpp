@@ -10104,7 +10104,7 @@ void ofApp::pauseTurnTimerForOpponentDecision(int decidingPlayerIndex) {
 				// No one is currently deciding, so they become the active decision
 				opponentDecisionTimerActive = true;
 				opponentDecisionStartFrame = simulationFrame;
-				opponentDecisionDurationFrames = 30 * turnTimerFramesPerSecond;
+				opponentDecisionDurationFrames = 20 * turnTimerFramesPerSecond;
 				opponentDecisionPlayerIndex = decidingPlayerIndex;
 			} else if (opponentDecisionPlayerIndex != decidingPlayerIndex) {
 				// Someone is already deciding! Push them into the queue if not already there
@@ -10123,19 +10123,15 @@ int ofApp::getOwnerIdForActorIndex(int actorIndex) const {
 }
 
 int ofApp::getNormalTurnDurationFramesForActorIndex(int actorIndex) const {
-	if (actorIndex < 0 || actorIndex >= (int)players.size()) return 75 * turnTimerFramesPerSecond; // Default to 75s
+	if (actorIndex < 0 || actorIndex >= (int)players.size()) return 50 * turnTimerFramesPerSecond; // Default to 50s
 
 	if (players[actorIndex].isMinion) {
-		// Kobolds get 45 seconds to force rapid swarm decisions
-		if (players[actorIndex].isKobold || players[actorIndex].isKoboldKing) {
-			return 45 * turnTimerFramesPerSecond;
-		}
-		// Standard Minions get 60 seconds
-		return 60 * turnTimerFramesPerSecond;
+		// Minions get 40 seconds
+		return 40 * turnTimerFramesPerSecond;
 	}
 
-	// Main Wizard Players get 75 seconds
-	return 75 * turnTimerFramesPerSecond;
+	// Main Wizard Players get 50 seconds
+	return 50 * turnTimerFramesPerSecond;
 }
 
 void ofApp::markMeaningfulActionOnCurrentTurn() {
@@ -10271,7 +10267,7 @@ void ofApp::resumeTurnTimerIfPausedForOpponent(int decidingPlayerIndex) {
 			opponentDecisionPlayerIndex = g_opponentDecisionQueue.front();
 			g_opponentDecisionQueue.pop_front();
 			opponentDecisionStartFrame = simulationFrame;
-			opponentDecisionDurationFrames = 30 * turnTimerFramesPerSecond;
+			opponentDecisionDurationFrames = 20 * turnTimerFramesPerSecond;
 		} else {
 			// No one else waiting, resume main turn timer
 			turnTimerPaused = false;
@@ -22034,7 +22030,7 @@ void ofApp::prepareGameVisualState() {
 			}
 			opponentDecisionTimerActive = true;
 			opponentDecisionStartFrame = simulationFrame;
-			opponentDecisionDurationFrames = 45 * turnTimerFramesPerSecond;
+			opponentDecisionDurationFrames = 20 * turnTimerFramesPerSecond;
 			opponentDecisionPlayerIndex = draft.targetIndex;
 		} else {
 			opponentDecisionTimerActive = false;
@@ -22947,7 +22943,7 @@ void ofApp::updateGameLogic() {
 							turnTimerPausedRemainingFrames = 0;
 							opponentDecisionTimerActive = true;
 							opponentDecisionStartFrame = simulationFrame;
-							opponentDecisionDurationFrames = 30 * turnTimerFramesPerSecond;
+							opponentDecisionDurationFrames = 20 * turnTimerFramesPerSecond;
 							opponentDecisionPlayerIndex = currentPlayerIndex;
 
 							InputCommandPacket cmd = {};
@@ -39278,7 +39274,7 @@ void ofApp::updateCardInteractionState(CardInteractionState newState, int cardId
 					if (!opponentDecisionTimerActive || opponentDecisionPlayerIndex != optPlayer) {
 						opponentDecisionTimerActive = true;
 						opponentDecisionStartFrame = simulationFrame;
-						opponentDecisionDurationFrames = 30 * turnTimerFramesPerSecond;
+						opponentDecisionDurationFrames = 20 * turnTimerFramesPerSecond;
 						opponentDecisionPlayerIndex = optPlayer;
 					}
 				} else {
@@ -39292,7 +39288,7 @@ void ofApp::updateCardInteractionState(CardInteractionState newState, int cardId
 						}
 						opponentDecisionTimerActive = true;
 						opponentDecisionStartFrame = simulationFrame;
-						opponentDecisionDurationFrames = 30 * turnTimerFramesPerSecond;
+						opponentDecisionDurationFrames = 20 * turnTimerFramesPerSecond;
 						opponentDecisionPlayerIndex = optPlayer;
 					} else {
 						if (turnTimerPaused && opponentDecisionTimerActive) {
@@ -46913,7 +46909,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					if (!turnTimerPaused) pauseTurnTimerForOpponentDecision(actualTargetIdx);
 					opponentDecisionTimerActive = true;
 					opponentDecisionStartFrame = simulationFrame;
-					opponentDecisionDurationFrames = 30 * turnTimerFramesPerSecond;
+					opponentDecisionDurationFrames = 20 * turnTimerFramesPerSecond;
 					opponentDecisionPlayerIndex = actualTargetIdx;
 				} else {
 					if (turnTimerPaused && opponentDecisionTimerActive) {
@@ -51759,7 +51755,7 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 				else {
 					int fogViewer = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 					bool fogActive = (g_modifierFogOfWar && fogViewer != 255);
-					bool tileVisible = (!fogActive || g_visibleTiles[tx][ty]);
+					bool tileVisible = (!fogActive || g_visibleTiles[tx][ty] || (!card.canTargetThroughWalls && info.reason == VALID));
 
 					if (info.reason != INVALID_NO_LOS && info.reason != INVALID_OUT_OF_RANGE && !board[tx][ty].hasWall) {
 						preview = true;
@@ -67982,6 +67978,8 @@ CardGlowState ofApp::getCardGlowState(int playerIndex, int cardIndex) {
 	mixG((uint64_t)cardInteractionState);
 	mixG((uint64_t)interactingCardIndex);
 	mixG((uint64_t)graveyard.size());
+	mixG((uint64_t)(g_modifierFogOfWar ? 1 : 0));
+	mixG((uint64_t)p.deck.size());
 	mixG((uint64_t)p.hand.size());
 	for (const auto & hc : p.hand) {
 		mixG((uint64_t)hc.type);
