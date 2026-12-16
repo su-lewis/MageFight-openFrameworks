@@ -444,34 +444,101 @@ struct SoundBank {
 		});
 
 		ensureAndLoad(bookOpen, "Sounds/SFX/UI/book_open.wav", []() {
-			std::vector<float> buf((int)(0.42f * kSampleRate), 0.0f);
-			mixVoice(buf, 0.00f, makeImpactThud(140.0f, 55.0f, 0.05f, 0.18f, 22.0f, 0.4f, 702), 0.8f);
+			int n = (int)(0.54f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
 			std::mt19937 rng(703);
 			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
-			SVFilter bp;
-			int fn = (int)(0.26f * kSampleRate);
-			std::vector<float> flutter(fn, 0.0f);
-			for (int i = 0; i < fn; ++i) {
-				float u = (float)i / fn;
-				flutter[i] = bp.process(nd(rng), 1400.0f + 1000.0f * u, 0.6f, 1) * std::sin(kPi * u);
+
+			SVFilter lpWhoosh;
+			SVFilter bpParchment;
+			SVFilter lpMaster;
+
+			// 1. Initial spine lift & leather flex thud as the tome opens
+			auto spineThud = makeImpactThud(160.0f, 65.0f, 0.045f, 0.18f, 22.0f, 0.25f, 702);
+			mixVoice(buf, 0.00f, spineThud, 0.70f);
+
+			// 2. Multi-leaf parchment fanning & aerodynamic flutter as pages fan apart
+			float brown = 0.0f;
+			for (int i = 0; i < n; ++i) {
+				float t = (float)i / kSampleRate;
+				float u = (float)i / (float)n;
+
+				// Leaky integrator generates warm, velvety brown noise (no sharp treble)
+				float white = nd(rng);
+				brown = (brown * 0.93f) + (white * 0.07f);
+				float softNoise = brown * 0.85f + white * 0.05f;
+
+				// Smooth whoosh envelope peaking as the cover swings open
+				float whooshEnv = 0.0f;
+				if (u > 0.08f && u < 0.75f) {
+					float wu = (u - 0.08f) / 0.67f;
+					whooshEnv = std::sin(wu * kPi);
+					whooshEnv = std::pow(whooshEnv, 1.2f);
+				}
+
+				// Micro-flutters simulating multiple pages spreading apart (20 Hz & 36 Hz ripples)
+				float flutter = 0.82f + 0.12f * std::sin(kTwoPi * 20.0f * t) + 0.06f * std::sin(kTwoPi * 36.0f * t);
+
+				// Warm sweep: 350 Hz -> 950 Hz -> 480 Hz
+				float sweepFreq = 350.0f + 600.0f * std::sin(std::clamp((u - 0.08f) / 0.67f, 0.0f, 1.0f) * kPi);
+				float whoosh = lpWhoosh.process(softNoise, sweepFreq, 0.55f, 0) * whooshEnv * flutter;
+
+				// Subtle parchment sliding friction
+				float fEnv = std::clamp(1.0f - std::abs(u - 0.32f) * 2.8f, 0.0f, 1.0f);
+				float friction = bpParchment.process(brown + white * 0.08f, 720.0f, 0.70f, 1) * (fEnv * fEnv);
+
+				// Master lowpass: strictly rolls off everything above 2200 Hz
+				buf[i] += lpMaster.process(whoosh * 0.65f + friction * 0.25f, 2200.0f, 0.65f, 0);
 			}
-			mixVoice(buf, 0.08f, flutter, 0.65f);
-			finalizeBuffer(buf, 0.78f);
+
+			// 3. Heavy leather/wood cover landing flat on the desk
+			auto deskLanding = makeImpactThud(120.0f, 38.0f, 0.06f, 0.20f, 18.0f, 0.20f, 707);
+			mixVoice(buf, 0.34f, deskLanding, 0.75f);
+
+			finalizeBuffer(buf, 0.58f, 0.010f, 0.035f);
 			return buf;
 		});
 
 		ensureAndLoad(bookPageTurn, "Sounds/SFX/UI/book_page_turn.wav", []() {
-			int n = (int)(0.22f * kSampleRate);
+			int n = (int)(0.42f * kSampleRate);
 			std::vector<float> buf(n, 0.0f);
 			std::mt19937 rng(704);
 			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
-			SVFilter bp;
+
+			SVFilter lpSweep; // Main air displacement
+			SVFilter bpFriction; // Paper fiber friction
+			SVFilter lpMaster; // Master anti-harshness filter
+
+			float brown = 0.0f;
 			for (int i = 0; i < n; ++i) {
-				float u = (float)i / n;
-				float env = std::sin(kPi * u);
-				buf[i] = bp.process(nd(rng), 1100.0f + 1600.0f * u, 0.5f, 1) * env;
+				float t = (float)i / kSampleRate;
+				float u = (float)i / (float)n;
+
+				// Leaky integrator generates warm, velvety brown noise (no grating treble)
+				float white = nd(rng);
+				brown = (brown * 0.93f) + (white * 0.07f);
+				float softNoise = brown * 0.85f + white * 0.06f;
+
+				// 1. Aerodynamic whoosh: page traveling through air with subtle 16 Hz leaf flutter
+				float arcEnv = std::pow(std::sin(kPi * u), 1.25f);
+				float flutter = 0.88f + 0.12f * std::sin(kTwoPi * 16.0f * t);
+				float sweepCutoff = 380.0f + 750.0f * std::sin(kPi * u);
+				float whoosh = lpSweep.process(softNoise, sweepCutoff, 0.60f, 0) * arcEnv * flutter;
+
+				// 2. Paper fiber friction (finger release / page slide)
+				float fEnv = std::clamp(1.0f - std::abs(u - 0.28f) * 3.0f, 0.0f, 1.0f);
+				fEnv = fEnv * fEnv;
+				float friction = bpFriction.process(brown + white * 0.08f, 780.0f, 0.70f, 1) * fEnv;
+
+				// 3. Master low-pass at 2200 Hz to permanently eliminate any grating hiss
+				buf[i] = lpMaster.process(whoosh * 0.70f + friction * 0.30f, 2200.0f, 0.65f, 0);
 			}
-			finalizeBuffer(buf, 0.68f);
+
+			// 4. Gentle cushioned page landing "thup" as the sheet settles on the book stack
+			auto landThud = makeImpactThud(125.0f, 42.0f, 0.035f, 0.13f, 28.0f, 0.35f, 706);
+			mixVoice(buf, 0.24f, landThud, 0.50f);
+
+			finalizeBuffer(buf, 0.52f, 0.012f, 0.035f);
 			return buf;
 		});
 

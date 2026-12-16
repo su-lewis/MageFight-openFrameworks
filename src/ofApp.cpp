@@ -12561,8 +12561,7 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 			if (aSummoner != w->playerID) continue;
 			for (const auto & b : st.players) {
 				if (&a == &b || !b.isAssistant || b.health <= 0) continue;
-				int bSummoner = (b.directSummonerID != -1) ? b.directSummonerID : b.ownerID;
-				if (bSummoner != w->playerID) continue;
+				if (b.ownerID != a.ownerID) continue; // Any friendly assistant on the same team
 				if (std::abs(a.x - b.x) + std::abs(a.y - b.y) == 1) {
 					l++;
 				}
@@ -17713,7 +17712,7 @@ void ofApp::navigateToMenu(int screenIndex, GameState newState) {
 		s_animTurnRight.play();
 		s_bookState = BOOK_TURNING_RIGHT;
 	}
-	playSfx(s_sfx.bookPageTurn, 0.60f);
+	playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
 
 	// s_sfxHoverButton.play() removed here
 }
@@ -35052,7 +35051,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						s_bookEffectsPage++;
 						s_animTurnLeft.play();
 						s_bookState = BOOK_TURNING_LEFT;
-						if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
 						clickedUI = true;
 						return;
 					}
@@ -35060,7 +35059,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						s_bookEffectsPage--;
 						s_animTurnRight.play();
 						s_bookState = BOOK_TURNING_RIGHT;
-						if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
 						clickedUI = true;
 						return;
 					}
@@ -35083,7 +35082,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						s_bookMinionPage++;
 						s_animTurnLeft.play();
 						s_bookState = BOOK_TURNING_LEFT;
-						if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
 						clickedUI = true;
 						return;
 					}
@@ -35091,7 +35090,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						s_bookMinionPage--;
 						s_animTurnRight.play();
 						s_bookState = BOOK_TURNING_RIGHT;
-						if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
 						clickedUI = true;
 						return;
 					}
@@ -35103,7 +35102,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						s_bookCardsPage = 1;
 						s_animTurnLeft.play();
 						s_bookState = BOOK_TURNING_LEFT;
-						if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
 						clickedUI = true;
 						return;
 					}
@@ -35111,7 +35110,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						s_bookCardsPage = 0;
 						s_animTurnRight.play();
 						s_bookState = BOOK_TURNING_RIGHT;
-						if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
 						clickedUI = true;
 						return;
 					}
