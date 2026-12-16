@@ -7423,7 +7423,7 @@ static ofRectangle computeHandAreaRect(float screenW, float screenH) {
 	return ofRectangle(left, top, handAreaWidth, std::max(0.0f, bottom - top));
 }
 
-static HandLayout computeHandLayout(size_t numCards, float screenW, float screenH) {
+static HandLayout computeHandLayout(size_t numCards, float screenW, float screenH, bool spreadForRenewed = false) {
 	HandLayout l;
 	float scale = getUIScaleFromHeight(screenH);
 	float handBoost = getHandCardVisualBoost(screenH);
@@ -7442,6 +7442,14 @@ static HandLayout computeHandLayout(size_t numCards, float screenW, float screen
 	if (numCards <= 1) {
 		l.spacing = 0.0f;
 		l.totalWidth = l.cardW;
+		l.startX = l.handAreaRect.getCenter().x - (l.totalWidth * 0.5f);
+		return l;
+	}
+
+	if (spreadForRenewed) {
+		float centerStep = std::max(1.0f, (handAreaWidth - l.cardW) / (float)(numCards - 1));
+		l.spacing = centerStep - l.cardW;
+		l.totalWidth = (float)numCards * l.cardW + (float)(numCards - 1) * l.spacing;
 		l.startX = l.handAreaRect.getCenter().x - (l.totalWidth * 0.5f);
 		return l;
 	}
@@ -22122,23 +22130,27 @@ void ofApp::prepareGameVisualState() {
 		size_t numCards = handPlayer.hand.size();
 		if (numCards == 0) continue;
 
-		// Calculate the target layout for the fan of cards
-		HandLayout handLayout = computeHandLayout(numCards, (float)ofGetWidth(), (float)ofGetHeight());
+		bool isRenewedSplit = ((int)pIdx == currentPlayerIndex)
+			&& ((cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_RENEWED_INSPIRATION)
+				|| (opponentInteraction.open && opponentInteraction.type == 6));
+
+		// Calculate the target layout for the fan of cards (flat & evenly spaced during Renewed Inspiration)
+		HandLayout handLayout = computeHandLayout(numCards, (float)ofGetWidth(), (float)ofGetHeight(), isRenewedSplit);
 
 		for (size_t i = 0; i < numCards; i++) {
 			float cardCenterX = handLayout.startX + (float)i * (handLayout.cardW + handLayout.spacing) + (handLayout.cardW * 0.5f);
 			float fanT = 0.0f;
-			if (numCards >= 4) {
+			if (!isRenewedSplit && numCards >= 4) {
 				fanT = ((float)i / (float)(numCards - 1) - 0.5f) * 2.0f; // [-1..1]
 			}
 			float arcDrop = 0.0f;
-			if (numCards >= 4) {
+			if (!isRenewedSplit && numCards >= 4) {
 				arcDrop = std::clamp(18.0f + std::max(0.0f, (float)numCards - 4.0f) * 2.2f, 18.0f, 56.0f);
 			}
 
 			// Enhanced breathing (only for active local player)
 			float breathing = 0.0f;
-			if ((int)pIdx == currentPlayerIndex && draggedCardIndex == -1) {
+			if (!isRenewedSplit && (int)pIdx == currentPlayerIndex && draggedCardIndex == -1) {
 				breathing = sinf(ofGetElapsedTimef() * 1.8f + (float)i * 0.4f) * 4.0f;
 			}
 
@@ -22156,11 +22168,20 @@ void ofApp::prepareGameVisualState() {
 				bool isActivelyTargeting = (cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardIndex == (int)i);
 				bool isRenewedMenu = (cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_RENEWED_INSPIRATION);
 
-				if (isLocallyHovered && draggedCardIndex == -1 && !isActivelyTargeting && !isRenewedMenu) {
+				if (isLocallyHovered && draggedCardIndex == -1 && !isActivelyTargeting) {
 					float uiScale = getUIScaleFromHeight(ofGetHeight());
-					float scaledCardHeight = handLayout.cardH * kHandHoverScale;
-					float desiredHoverY = ofGetHeight() - (20.0f * uiScale) - (scaledCardHeight * 0.5f);
-					hoverLift = desiredHoverY - handPlayer.hand[i].targetPos.y;
+					if (isRenewedMenu) {
+						if ((int)i != interactingCardIndex) {
+							// Lift card completely on-screen at 1.0x scale
+							float scaledCardHeight = handLayout.cardH;
+							float desiredHoverY = ofGetHeight() - (20.0f * uiScale) - (scaledCardHeight * 0.5f);
+							hoverLift = desiredHoverY - handPlayer.hand[i].targetPos.y;
+						}
+					} else {
+						float scaledCardHeight = handLayout.cardH * kHandHoverScale;
+						float desiredHoverY = ofGetHeight() - (20.0f * uiScale) - (scaledCardHeight * 0.5f);
+						hoverLift = desiredHoverY - handPlayer.hand[i].targetPos.y;
+					}
 				}
 
 				float targetScaleVal = 1.0f;
@@ -22771,9 +22792,12 @@ void ofApp::updateGameLogic() {
 				return;
 			}
 
+			int deciderOwnerID = (opponentDecisionPlayerIndex >= 0 && opponentDecisionPlayerIndex < (int)players.size())
+				? getOwnerIdForActorIndex(opponentDecisionPlayerIndex)
+				: myLocalPlayerID;
 			InputCommandPacket cmd = {};
 			cmd.type = PKT_INPUT_COMMAND;
-			cmd.playerID = myLocalPlayerID;
+			cmd.playerID = (deciderOwnerID >= 0) ? (uint32_t)deciderOwnerID : (uint32_t)myLocalPlayerID;
 			cmd.seq = 0;
 			cmd.commandId = 0;
 			cmd.turnNumber = globalTurnCounter;
@@ -22817,7 +22841,7 @@ void ofApp::updateGameLogic() {
 					issuedChoice = true;
 				}
 			} else if (isOpponentDraftActive) {
-				if (!draftAcceptLocked) {
+				if (!draftAcceptLocked && !draftAcceptApplied && !draftNextScheduled && !draftEndScheduled && !draftOptions.empty()) {
 					int requiredPicks = 1;
 					while ((int)selectedDraftIndices.size() < requiredPicks) {
 						std::vector<int> candidates;
@@ -22839,6 +22863,10 @@ void ofApp::updateGameLogic() {
 
 					if ((int)selectedDraftIndices.size() > 0) {
 						draftAcceptLocked = true;
+						if (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size()) {
+							int dOwner = getOwnerIdForActorIndex(draftPlayerIndex);
+							if (dOwner >= 0) cmd.playerID = (uint32_t)dOwner;
+						}
 						cmd.commandType = CMD_ACCEPT_DRAFT;
 						cmd.params[0] = draftPlayerIndex;
 						cmd.params[1] = currentDraftClassTier;
@@ -22888,20 +22916,13 @@ void ofApp::updateGameLogic() {
 
 			int elapsedFrames = (int)(simulationFrame - (uint32_t)turnStartFrame);
 
-			// FIX: Pure lockstep timeout — BOTH peers execute the timeout transition natively on frame N!
 			if (elapsedFrames >= turnDurationFrames) {
-
-				if (timerState == STATE_GAMEPLAY) {
-					registerAfkTimeoutForCurrentOwner();
-					if (currentState == STATE_MAIN_MENU) return;
-				}
-
 				if (timerState == STATE_DRAFTING) {
 					int draftOwner = (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size()) ? (players[draftPlayerIndex].isMinion ? players[draftPlayerIndex].ownerID : players[draftPlayerIndex].playerID) : draftPlayerIndex;
 
 					bool canGenerateTimeout = isMultiplayer ? steamManager.isHost() : isLocalDraftingPlayer(draftPlayerIndex);
 
-					if (canGenerateTimeout && !draftAcceptLocked) {
+					if (canGenerateTimeout && !draftAcceptLocked && !draftAcceptApplied && !draftNextScheduled && !draftEndScheduled && !draftOptions.empty()) {
 						int requiredPicks = (!isInGameDraft && draftStage == 0) ? 2 : 1;
 						while ((int)selectedDraftIndices.size() < requiredPicks) {
 							std::vector<int> candidates;
@@ -22922,6 +22943,7 @@ void ofApp::updateGameLogic() {
 
 						if ((int)selectedDraftIndices.size() > 0) {
 							draftAcceptLocked = true;
+							bool wasInGameDraft = isInGameDraft;
 
 							InputCommandPacket cmd = {};
 							cmd.type = PKT_INPUT_COMMAND;
@@ -22940,40 +22962,31 @@ void ofApp::updateGameLogic() {
 							ofLogNotice("Timer") << "Draft timeout processed for player " << draftOwner;
 
 							// If this timeout occurred on an in-game draft, also forcibly end the turn
-							if (isInGameDraft) {
+							if (wasInGameDraft && !endTurnLocked) {
+								endTurnLocked = true;
 								InputCommandPacket endCmd = {};
 								endCmd.type = PKT_INPUT_COMMAND;
-								endCmd.playerID = draftOwner;
+								endCmd.playerID = (currentTurnOwnerID >= 0) ? (uint32_t)currentTurnOwnerID : (uint32_t)draftOwner;
 								endCmd.commandId = 0;
 								endCmd.turnNumber = globalTurnCounter;
 								endCmd.commandType = CMD_END_TURN;
+								endCmd.params[1] = 1; // Timeout flag
 								sendInputCommand(endCmd, true);
 							}
-						} else {
-							turnStartFrame = (int)simulationFrame;
 						}
 					}
 				} else {
+					// In Multiplayer, ONLY the Host generates timeouts. Clients wait at 100% without resetting turnStartFrame.
+					bool canGenerateTimeout = isMultiplayer ? steamManager.isHost() : true;
+					if (!canGenerateTimeout) {
+						return;
+					}
+
 					// Turn timeout during gameplay
 					bool isLocalMenu = (cardInteractionState == CARD_INTERACTION_STATE_MENU);
 					bool isOpponentMenu = (opponentInteraction.open && opponentInteraction.type != 0 && opponentInteraction.type != 5 && opponentInteraction.type != 99);
 
 					if (isLocalMenu || isOpponentMenu) {
-
-						// CRITICAL FIX: In Multiplayer, ONLY the Host generates timeouts to prevent duplicate packets firing spells twice!
-						bool canGenerateTimeout = false;
-						if (isMultiplayer) {
-							if (steamManager.isHost()) canGenerateTimeout = true;
-						} else {
-							canGenerateTimeout = true;
-						}
-
-						if (!canGenerateTimeout) {
-							// Just wait for the host's packet to arrive
-							turnStartFrame = (int)simulationFrame;
-							return;
-						}
-
 						int cType = 0;
 						int cIdx = -1;
 						int tIdx = -1;
@@ -23016,48 +23029,16 @@ void ofApp::updateGameLogic() {
 							tIdx = opponentInteraction.targetIndex;
 						}
 
-						// SECURITY CHECK: Only allow actual menu cards to send CMD_MENU_CHOICE on timeout
-						if (cType == CARD_BURST_OF_LIGHT || cType == CARD_WISDOM_BOON || cType == CARD_DOUBLE_HANDED || cType == CARD_DISPEL || cType == CARD_GIANT_MAGIC_HAND || cType == CARD_MAGIC_BLAST || cType == CARD_TRAIN || cType == CARD_AMNESIA || cType == CARD_RENEWED_INSPIRATION || cType == CARD_PSIONIC_WAVE || cType == CARD_SUMMON_GOLEM) {
-
-							int choice = 1;
-							if (cType == CARD_DISPEL)
-								choice = 1; // CRITICAL FIX: Default to Barrier to prevent multi-step targeting desyncs!
-							else if (cType == CARD_BURST_OF_LIGHT)
-								choice = 1; // Default to Dmg
-
+						bool isMandatoryPostPlayMenu = (cType == CARD_MAGIC_BLAST || cType == CARD_PSIONIC_WAVE || cType == CARD_SUMMON_GOLEM || (cType == CARD_AMNESIA && !amnesiaDeckCopy.empty()));
+						if (isMandatoryPostPlayMenu) {
 							InputCommandPacket cmd = {};
 							cmd.type = PKT_INPUT_COMMAND;
-							cmd.playerID = myLocalPlayerID;
+							cmd.playerID = (currentTurnOwnerID >= 0) ? (uint32_t)currentTurnOwnerID : (uint32_t)myLocalPlayerID;
 							cmd.commandId = 0;
 							cmd.turnNumber = globalTurnCounter;
+							cmd.commandType = CMD_MENU_CHOICE;
 
-							// Ensure Renewed Inspiration uses its specific command type
-							if (cType == CARD_RENEWED_INSPIRATION) {
-								std::vector<int> timeoutSel = renewedSelectedHandIndices;
-								if (timeoutSel.empty() && currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-									const auto & h = players[currentPlayerIndex].hand;
-									for (int hi = 0; hi < (int)h.size(); ++hi) {
-										if (hi != cIdx && !h[hi].playedThisTurn) {
-											timeoutSel.push_back(hi);
-											break;
-										}
-									}
-								}
-								cmd.commandType = CMD_RENEWED_INSPIRATION;
-								cmd.params[0] = currentPlayerIndex;
-								cmd.params[1] = (int)timeoutSel.size();
-								cmd.params[2] = cIdx;
-								uint32_t maskLow = 0, maskHigh = 0;
-								for (int idx : timeoutSel) {
-									if (idx >= 0 && idx < 32)
-										maskLow |= (1U << idx);
-									else if (idx >= 32 && idx < 64)
-										maskHigh |= (1U << (idx - 32));
-								}
-								cmd.params[4] = (int)maskLow;
-								cmd.params[5] = (int)maskHigh;
-							} else if (cType == CARD_AMNESIA) {
-								cmd.commandType = CMD_MENU_CHOICE;
+							if (cType == CARD_AMNESIA) {
 								cmd.params[0] = (int)CARD_AMNESIA;
 								cmd.params[1] = amnesiaTargetPlayerIndex;
 								cmd.params[2] = 1; // Timeout auto-pick (keeps current selections + fills random)
@@ -23072,10 +23053,9 @@ void ofApp::updateGameLogic() {
 								cmd.params[4] = (int)maskLow;
 								cmd.params[5] = (int)maskHigh;
 							} else if (cType == CARD_PSIONIC_WAVE) {
-								cmd.commandType = CMD_MENU_CHOICE;
 								cmd.params[0] = (int)CARD_PSIONIC_WAVE;
 								cmd.params[1] = psionicWaveCurrentTargetIdx;
-								cmd.params[2] = 1; // Timeout auto-pick (keeps current selections + fills random)
+								cmd.params[2] = 1;
 								cmd.params[3] = -1;
 								uint32_t mask = 0;
 								for (int idx : psionicWaveSelectedIndices) {
@@ -23085,21 +23065,26 @@ void ofApp::updateGameLogic() {
 							} else if (cType == CARD_SUMMON_GOLEM) {
 								int gMask = currentEffectSequence.blackboard[4];
 								int gVariant = (gMask & 4) ? 3 : ((gMask & 2) ? 2 : 1);
-								cmd.commandType = CMD_MENU_CHOICE;
 								cmd.params[0] = (int)CARD_SUMMON_GOLEM;
 								cmd.params[1] = currentCardOutcome.primaryTarget.x;
 								cmd.params[2] = gVariant;
 								cmd.params[3] = currentCardOutcome.primaryTarget.y;
 							} else {
-								cmd.commandType = CMD_MENU_CHOICE;
+								// CARD_MAGIC_BLAST
+								int mbIdx = findPlayerIndexByID(magicBlastTargetPlayerIndex);
+								if (mbIdx >= 0) {
+									int mbOwner = getOwnerIdForActorIndex(mbIdx);
+									if (mbOwner >= 0) cmd.playerID = (uint32_t)mbOwner;
+								}
 								cmd.params[0] = cType;
 								cmd.params[1] = tIdx;
-								cmd.params[2] = choice;
+								cmd.params[2] = 1;
 								cmd.params[3] = cIdx;
 							}
 							sendInputCommand(cmd, true);
+							return; // Let the mandatory modal resolve cleanly before CMD_END_TURN runs
 						} else {
-							// If it's an invalid menu state (like Heal glitching into this block), cleanly cancel it!
+							// Pre-play cancelable menu (or invalid modal): cancel locally, then fall through to CMD_END_TURN
 							cancelAllTargeting();
 						}
 					} else if (cardInteractionState == CARD_INTERACTION_STATE_STATUS || cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING) {
@@ -23107,20 +23092,6 @@ void ofApp::updateGameLogic() {
 					}
 
 					if (!endTurnLocked) {
-						// CRITICAL FIX: In Multiplayer, ONLY the Host generates timeouts to prevent duplicate packets ending the turn twice!
-						bool canGenerateTimeout = false;
-						if (isMultiplayer) {
-							if (steamManager.isHost()) canGenerateTimeout = true;
-						} else {
-							canGenerateTimeout = true;
-						}
-
-						if (!canGenerateTimeout) {
-							// Just wait for the host's packet to arrive
-							turnStartFrame = (int)simulationFrame;
-							return;
-						}
-
 						bool needsReloc = false;
 						CHECK_NEEDS_RELOCATE_INLINE(currentPlayerIndex, needsReloc);
 						if (needsReloc) {
@@ -23134,7 +23105,7 @@ void ofApp::updateGameLogic() {
 
 							InputCommandPacket cmd = {};
 							cmd.type = PKT_INPUT_COMMAND;
-							cmd.playerID = myLocalPlayerID;
+							cmd.playerID = (currentTurnOwnerID >= 0) ? (uint32_t)currentTurnOwnerID : (uint32_t)myLocalPlayerID;
 							cmd.commandId = 0;
 							cmd.turnNumber = globalTurnCounter;
 							cmd.commandType = CMD_PSEUDO_ACTION;
@@ -23146,10 +23117,11 @@ void ofApp::updateGameLogic() {
 							ofLogNotice("Timer") << "Host: Timeout. Auto-ending turn.";
 							InputCommandPacket cmd = {};
 							cmd.type = PKT_INPUT_COMMAND;
-							cmd.playerID = myLocalPlayerID;
+							cmd.playerID = (currentTurnOwnerID >= 0) ? (uint32_t)currentTurnOwnerID : (uint32_t)myLocalPlayerID;
 							cmd.commandId = 0;
 							cmd.turnNumber = globalTurnCounter;
 							cmd.commandType = CMD_END_TURN;
+							cmd.params[1] = 1; // Timeout flag
 							sendInputCommand(cmd, true);
 						}
 					}
@@ -32359,8 +32331,11 @@ void ofApp::drawGame() {
 				lastLoggedHandSize = numCards;
 			}
 
-			// Hearthstone-style hand layout with dynamic spacing
-			HandLayout handLayout = computeHandLayout(numCards, (float)ofGetWidth(), (float)ofGetHeight());
+			bool isRenewedSplit = (cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_RENEWED_INSPIRATION)
+				|| (opponentInteraction.open && opponentInteraction.type == 6);
+
+			// Hearthstone-style hand layout with dynamic spacing (split apart during Renewed Inspiration)
+			HandLayout handLayout = computeHandLayout(numCards, (float)ofGetWidth(), (float)ofGetHeight(), isRenewedSplit);
 			ofRectangle handAreaRect = handLayout.handAreaRect;
 			float baseCardHeight = handLayout.cardH;
 			float handBaseCardWidth = handLayout.cardW;
@@ -32415,8 +32390,8 @@ void ofApp::drawGame() {
 					maxTiltDeg = std::clamp(10.0f + std::max(0.0f, (float)numCards - 3.0f) * 1.4f, 10.0f, 24.0f);
 				}
 
-				// Tilt calculation
-				float tiltDeg = fanT * std::abs(fanT) * maxTiltDeg;
+				// Tilt calculation (flat during Renewed Inspiration)
+				float tiltDeg = isRenewedSplit ? 0.0f : (fanT * std::abs(fanT) * maxTiltDeg);
 
 				// Smoothly straighten the card out as it pops up during hover
 				if (index == hoveredCardIndex) {
@@ -32526,6 +32501,20 @@ void ofApp::drawGame() {
 				} else {
 					bool canPlayCardNow = (cardGlow == CARD_GLOW_GREEN || cardGlow == CARD_GLOW_YELLOW);
 					drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, card, drawX, drawY, w, h, &currentPlayer, canPlayCardNow);
+				}
+
+				// Dark grey overlay on the used Renewed Inspiration card to show it cannot be selected
+				if (isRenewedSplit && index == interactingCardIndex) {
+					ofPushStyle();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+					ofFill();
+					ofSetColor(15, 15, 20, 215);
+					ofDrawRectRounded(drawX, drawY, w, h, 8.0f * scale);
+					ofNoFill();
+					ofSetLineWidth(2.0f * scale);
+					ofSetColor(45, 45, 55, 230);
+					ofDrawRectRounded(drawX, drawY, w, h, 8.0f * scale);
+					safePopStyle();
 				}
 
 				ofPopMatrix();
@@ -32923,8 +32912,11 @@ void ofApp::mouseMoved(int x, int y) {
 		if (handPlayer) {
 			Player & p = *handPlayer;
 
+			bool isRenewedSplit = (cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_RENEWED_INSPIRATION)
+				|| (opponentInteraction.open && opponentInteraction.type == 6);
+
 			// Use exact layout math to guarantee pixel-perfect hitboxes matching the draw scale
-			HandLayout handLayout = computeHandLayout(p.hand.size(), (float)ofGetWidth(), (float)ofGetHeight());
+			HandLayout handLayout = computeHandLayout(p.hand.size(), (float)ofGetWidth(), (float)ofGetHeight(), isRenewedSplit);
 			float handBaseCardWidth = handLayout.cardW;
 			float baseCardHeight = handLayout.cardH;
 
@@ -32939,11 +32931,12 @@ void ofApp::mouseMoved(int x, int y) {
 			if (!isMenuOpen) {
 				// A. Check original 1.0x resting hitboxes in visual draw order (topmost i = numCards - 1 down to 0)
 				// so hovering any visible strip in hand immediately selects that card without skipping.
-				float maxTiltDeg = (numCards >= 4) ? std::clamp(10.0f + std::max(0.0f, (float)numCards - 3.0f) * 1.4f, 10.0f, 24.0f) : 0.0f;
+				float maxTiltDeg = (!isRenewedSplit && numCards >= 4) ? std::clamp(10.0f + std::max(0.0f, (float)numCards - 3.0f) * 1.4f, 10.0f, 24.0f) : 0.0f;
 				for (int i = numCards - 1; i >= 0; --i) {
+					if (isRenewedSplit && i == interactingCardIndex) continue; // Skip used card
 					const Card & card = p.hand[i];
-					float fanT = (numCards >= 4) ? (((float)i / (float)(numCards - 1) - 0.5f) * 2.0f) : 0.0f;
-					float tiltDeg = fanT * std::abs(fanT) * maxTiltDeg;
+					float fanT = (!isRenewedSplit && numCards >= 4) ? (((float)i / (float)(numCards - 1) - 0.5f) * 2.0f) : 0.0f;
+					float tiltDeg = isRenewedSplit ? 0.0f : (fanT * std::abs(fanT) * maxTiltDeg);
 					float rad = glm::radians(-tiltDeg);
 					float cosR = std::cos(rad);
 					float sinR = std::sin(rad);
@@ -32964,7 +32957,7 @@ void ofApp::mouseMoved(int x, int y) {
 				// the upper part of the enlarged card), keep the currently popped-up card active.
 				if (foundHandHover == -1) {
 					int topCardIndex = (draggedCardIndex != -1) ? draggedCardIndex : hoveredCardIndex;
-					if (topCardIndex >= 0 && topCardIndex < numCards) {
+					if (topCardIndex >= 0 && topCardIndex < numCards && !(isRenewedSplit && topCardIndex == interactingCardIndex)) {
 						const Card & topCard = p.hand[topCardIndex];
 						float w = handBaseCardWidth * std::max(1.0f, topCard.currentScale);
 						float h = baseCardHeight * std::max(1.0f, topCard.currentScale);
@@ -34751,7 +34744,11 @@ void ofApp::mousePressed(int x, int y, int button) {
 							executedCommandKeys.clear();
 							skippedOptimisticCommands.clear();
 
-							currentMapSeed = (uint32_t)ofGetSystemTimeMillis() ^ (uint32_t)(ofRandom(0, 1) * 0xFFFFFFFF);
+							static uint32_t s_onlineSeedCounter = 0;
+							uint64_t tMicros = (uint64_t)ofGetSystemTimeMicros();
+							uint64_t hrNow = (uint64_t)std::chrono::high_resolution_clock::now().time_since_epoch().count();
+							currentMapSeed = (uint32_t)(tMicros ^ (tMicros >> 32) ^ hrNow ^ (hrNow >> 32) ^ (++s_onlineSeedCounter * 2654435761u));
+							if (currentMapSeed == 0) currentMapSeed = 1u;
 							InputCommandPacket startCmd = {};
 							startCmd.type = PKT_INPUT_COMMAND;
 							startCmd.playerID = myLocalPlayerID;
@@ -36051,6 +36048,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 				ofLogNotice("Network") << "Client sending CMD_ACCEPT_DRAFT cmd.params=("
 									   << cmd.params[0] << "," << cmd.params[1] << "," << cmd.params[2] << ","
 									   << cmd.params[3] << "," << cmd.params[4] << "," << cmd.params[5] << ") clientActionID=" << pkt.clientActionID;
+				draftAcceptApplied = true;
 				{
 					bool sendOk = sendInputCommand(cmd, true);
 					ofLogNotice("Network") << "Client sent AcceptDraft via CMD_ACCEPT_DRAFT (" << pkt.numSelected << " picks) clientActionID=" << pkt.clientActionID << (sendOk ? "" : " [send failed]");
@@ -36060,7 +36058,6 @@ void ofApp::mousePressed(int x, int y, int button) {
 				// After sending, clear local selection and mark accept applied so hover
 				// and further clicks are ignored. Also animate Accept button vanishing.
 				selectedDraftIndices.clear();
-				draftAcceptApplied = true;
 				draftAcceptUI.state = DRAFT_ANIM_VANISHING;
 				draftAcceptUI.startFrame = (int)simulationFrame;
 				draftAcceptUI.startScale = draftAcceptUI.currentScale;
@@ -36086,6 +36083,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 			for (int i = 0; i < std::min(3, (int)selectedDraftIndices.size()); ++i) {
 				cmd.params[3 + i] = selectedDraftIndices[i];
 			}
+			draftAcceptApplied = true;
 			// Use sendInputCommand universally so the commandId is assigned
 			// and the command goes through the normal lockstep processing.
 			if (!sendInputCommand(cmd, true)) ofLogWarning("Network") << "Host queued CMD_ACCEPT_DRAFT send failed (no connection).";
@@ -36093,7 +36091,6 @@ void ofApp::mousePressed(int x, int y, int button) {
 			// After queuing authoritative command, clear local selections and start
 			// the accept vanish animation to match clients.
 			selectedDraftIndices.clear();
-			draftAcceptApplied = true;
 			draftAcceptUI.state = DRAFT_ANIM_VANISHING;
 			draftAcceptUI.startFrame = (int)simulationFrame;
 			draftAcceptUI.startScale = draftAcceptUI.currentScale;
@@ -41605,8 +41602,9 @@ bool ofApp::sendInputCommand(InputCommandPacket & cmd, bool applyLocally) {
 		}
 	}
 
-	// Only stamp with local human playerID if it's NOT an action generated by a bot
-	if (!isBotCommand && !g_isSimulatedMultiplayer && (isMultiplayer || g_inLobby) && !isAIvsAI) {
+	// Only stamp with local human playerID if it's NOT a bot command or an explicit Host timeout/owner assignment
+	bool allowHostExplicitOwner = (isMultiplayer && steamManager.isHost() && cmd.playerID <= 3);
+	if (!isBotCommand && !allowHostExplicitOwner && !g_isSimulatedMultiplayer && (isMultiplayer || g_inLobby) && !isAIvsAI) {
 		cmd.playerID = myLocalPlayerID;
 	}
 
@@ -41644,6 +41642,7 @@ bool ofApp::sendInputCommand(InputCommandPacket & cmd, bool applyLocally) {
 			return true;
 		} else if (steamManager.isHost()) {
 			cmd.seq = ++watchdogClientActionCounter;
+			cmd.clientActionID = 0; // Host-originated commands are never client optimistic echoes
 			cmd.commandId = nextCommandId++; // Host assigns official ID
 
 			steamManager.sendPacket(&cmd, sizeof(cmd)); // Send to client
@@ -41778,13 +41777,17 @@ void ofApp::processCommandQueue() {
 			}
 		}
 
+		bool isTimeoutEndTurn = (cmdType == CMD_END_TURN && cmd.params[1] == 1);
 		// Only pause queue for regular gameplay actions while effects/animations run
 		if (!isDraftCommand && !isInteractiveMenuCommand && (isProcessingEffect || isEarthquakeActive || isStateBlocking || isUnitDying || animatingBlocksQueue)) {
 			if (cmdType == CMD_PLAY_CARD || cmdType == CMD_MOVE_UNIT || cmdType == CMD_DRAW_CARDS) {
 				break; // PAUSE THE QUEUE
 			}
-			if (cmdType == CMD_END_TURN && (isProcessingEffect || isEarthquakeActive || isStateBlocking || isUnitDying || animatingBlocksQueue)) {
+			if (cmdType == CMD_END_TURN && !isTimeoutEndTurn && (isProcessingEffect || isEarthquakeActive || isStateBlocking || isUnitDying || animatingBlocksQueue)) {
 				break; // Wait until all card effects, animations, and unit deaths have completed
+			}
+			if (isTimeoutEndTurn && (isProcessingEffect || isEarthquakeActive || isUnitDying || animatingBlocksQueue)) {
+				break; // Wait for active effects/deaths, but never deadlock behind stale TARGETING/MENU states
 			}
 			if (cmdType == CMD_PSEUDO_ACTION) {
 				std::string actionName = cmd.stringData;
@@ -41988,6 +41991,9 @@ void ofApp::simulationTick() {
 		if (simulationFrame >= (uint32_t)draftEndAt) {
 			draftEndScheduled = false;
 			initialDraftComplete = true;
+			draftStage = 0;
+			draftAcceptLocked = false;
+			draftAcceptApplied = false;
 
 			draftOptions.clear();
 			draftOptionUI.clear();
@@ -43873,9 +43879,27 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			break;
 		}
 
-		// SECURITY FIX: Ensure the sender owns the drafting unit or is the host issuing a timeout
+		// Clear any local pending key-pickup wait/queues for this unit if opponent accepted slightly faster
+		if (s_waitingForKeyPickupBeforeDraft && s_deferredKeyDraft.targetIndex == cmdDraftPlayerIdx) {
+			s_waitingForKeyPickupBeforeDraft = false;
+			s_deferredKeyDraft = DeferredKeyDraftData();
+		}
+		for (auto it = pendingVisualKeyDraftQueue.begin(); it != pendingVisualKeyDraftQueue.end();) {
+			if (it->targetIndex == cmdDraftPlayerIdx)
+				it = pendingVisualKeyDraftQueue.erase(it);
+			else
+				++it;
+		}
+		for (auto it = networkPending.draftQueue.begin(); it != networkPending.draftQueue.end();) {
+			if (((*it >> 16) & 0xFFFF) == cmdDraftPlayerIdx)
+				it = networkPending.draftQueue.erase(it);
+			else
+				++it;
+		}
+
+		// SECURITY FIX: Ensure the sender owns the drafting unit or the authoritative Host (playerID 0) issued a timeout
 		int draftOwner = players[cmdDraftPlayerIdx].isMinion ? players[cmdDraftPlayerIdx].ownerID : players[cmdDraftPlayerIdx].playerID;
-		if (isMultiplayer && draftOwner != (int)cmd.playerID && !isHost()) {
+		if (isMultiplayer && draftOwner != (int)cmd.playerID && cmd.playerID != 0 && !isHost()) {
 			ofLogWarning("Security") << "Draft command spoofing attempt blocked. Sender: " << cmd.playerID;
 			break;
 		}
@@ -43898,7 +43922,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			isAiDrafting = true;
 		}
 
-		if (isReplayMode || cmd.playerID != (uint32_t)myLocalPlayerID || isAiDrafting) {
+		if (isReplayMode || cmd.playerID != (uint32_t)myLocalPlayerID || isAiDrafting || !draftAcceptApplied) {
 
 			// Schedule visual shuffle and animations consistent with click-path timing
 			float cardAnimDuration = ((float)draftAnimHoldFrames / (float)turnTimerFramesPerSecond) + 0.35f;
@@ -44076,11 +44100,9 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 		selectedDraftIndices.clear();
 		addTimeBonusToTurn(cmdDraftPlayerIdx, 5);
 
-		// --- CRITICAL UNCONDITIONAL RESET FIX ---
-		// Guarantee these are cleared after ANY selection to prevent permanent action thread freezes
-		draftAcceptLocked = false;
-		draftAcceptApplied = false;
-		// ----------------------------------------
+		// Keep draft locked during the 1.45s transition animation; generateDraftOptions() unlocks it for the next draft.
+		draftAcceptLocked = true;
+		draftAcceptApplied = true;
 
 		if (initialDraftComplete) {
 			isInGameDraft = false;
@@ -44153,6 +44175,32 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 		if (actionType == 0) {
 			int poolIdx = cmd.params[1];
 			int draftPlayerIdx = cmd.params[2];
+
+			// Flush scheduled initial draft options if opponent toggled before local delay elapsed
+			if (draftNextScheduled) {
+				draftNextScheduled = false;
+				int ct = (draftNextClassTier > 0) ? draftNextClassTier : cmd.params[3];
+				draftNextClassTier = -1;
+				if (s_draftNextPlayerIndex != -1) {
+					draftPlayerIndex = s_draftNextPlayerIndex;
+					draftStage = s_draftNextStage;
+					s_draftNextPlayerIndex = -1;
+					s_draftNextStage = -1;
+				}
+				generateDraftOptions(ct);
+			}
+
+			// Flush deferred key pickup wait if opponent toggled before local pickup VFX ended
+			if (initialDraftComplete && draftOptions.empty() && s_waitingForKeyPickupBeforeDraft && s_deferredKeyDraft.targetIndex == draftPlayerIdx) {
+				s_waitingForKeyPickupBeforeDraft = false;
+				std::vector<int> forced;
+				for (int idx : s_deferredKeyDraft.poolIndices) {
+					if (idx >= 0) forced.push_back(idx);
+				}
+				draftPlayerIndex = draftPlayerIdx;
+				generateDraftOptions(s_deferredKeyDraft.classTier, forced.empty() ? nullptr : &forced);
+				s_deferredKeyDraft = DeferredKeyDraftData();
+			}
 
 			// Only intercept pending queue if options have not been populated yet
 			if (initialDraftComplete && draftOptions.empty()) {
@@ -44235,6 +44283,10 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 
 	case CMD_END_TURN: {
 		playSfx(s_sfx.endTurn, 0.55f);
+		if (cmd.params[1] == 1) {
+			registerAfkTimeoutForCurrentOwner();
+			if (currentState == STATE_MAIN_MENU) break;
+		}
 		int actorPlayerID = cmd.params[0];
 
 		// If the command carried a playerID, resolve it to the current index
@@ -44246,6 +44298,29 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 				if (resolvedIdx >= 0) {
 					currentPlayerIndex = resolvedIdx;
 				}
+			}
+		}
+
+		// Cleanly exit any lingering in-game draft when a turn times out
+		if (cmd.params[1] == 1) {
+			if (isInGameDraft) {
+				isInGameDraft = false;
+				draftOptions.clear();
+				draftOptionUI.clear();
+				selectedDraftIndices.clear();
+				currentDraftOptionPoolIndices = { -1, -1, -1 };
+				draftAcceptLocked = false;
+				draftAcceptApplied = false;
+				opponentDecisionTimerActive = false;
+				opponentDecisionStartFrame = 0;
+				opponentDecisionPlayerIndex = -1;
+				turnTimerPaused = false;
+				turnTimerPausedRemainingFrames = 0;
+			}
+			if (currentState == STATE_DRAFTING) {
+				currentState = STATE_GAMEPLAY;
+			} else if (currentState == STATE_PAUSED && pausedFromState == STATE_DRAFTING) {
+				pausedFromState = STATE_GAMEPLAY;
 			}
 		}
 
@@ -44937,6 +45012,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			int riCost = getEffectiveCardCostForPlayer(p, riCard);
 			currentAP -= riCost;
 			updatePlayerAP(p, currentAP);
+			addTimeBonusToTurn(playerIdx, 5);
 			riCard.playedThisTurn = true;
 			p.discardPile.push_back(riCard);
 			p.hand.erase(p.hand.begin() + shiftedRiIndex);
@@ -49062,7 +49138,7 @@ void ofApp::processCardStateInput(int mouseX, int mouseY, int button) {
 
 			// Toggle cards
 			Player & p = players[currentPlayerIndex];
-			HandLayout handLayout = computeHandLayout((int)p.hand.size(), (float)ofGetWidth(), (float)ofGetHeight());
+			HandLayout handLayout = computeHandLayout((int)p.hand.size(), (float)ofGetWidth(), (float)ofGetHeight(), true);
 			float handBaseCardWidth = handLayout.cardW;
 			float baseCardHeight = handLayout.cardH;
 			for (int i = (int)p.hand.size() - 1; i >= 0; --i) {
@@ -51457,6 +51533,7 @@ CardPlayResult ofApp::playCard(int cardIndex, int targetX, int targetY) {
 		currentAP -= costToPay;
 		// Mark AP as paid for this card outcome so applyCardOutcomeEffects doesn't double-deduct
 		currentCardOutcome.apPaid = true;
+		addTimeBonusToTurn(currentPlayerIndex, 5);
 
 		// --- PLAY CARD SPECIFIC SFX ---
 		// Lowered base volume from 0.8 to 0.45
@@ -53323,6 +53400,7 @@ std::string ofApp::buildSnapshotString() {
 		if (i > 0) ss << ',';
 		ss << selectedDraftIndices[i];
 	}
+	ss << "\tPOOL\t" << currentDraftOptionPoolIndices[0] << "," << currentDraftOptionPoolIndices[1] << "," << currentDraftOptionPoolIndices[2];
 	ss << "\n";
 
 	ss << "PLAYERS\t" << players.size() << "\n";
@@ -53579,6 +53657,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	bool tmpVoidTiles[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
 	std::vector<Card> tmpDraftOptionsCards;
 	std::vector<int> tmpSelectedDraftIndices;
+	std::array<int, 3> tmpDraftPoolIndices = { -1, -1, -1 };
 	std::deque<Player> tmpPlayers;
 	std::vector<DeathMarker> tmpGraveyard;
 	std::vector<FloatingKey> tmpFloatingKeys;
@@ -53816,6 +53895,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 			} else if (parts[0] == "DRAFTOPTS" && parts.size() >= 2) {
 				tmpDraftOptionsCards.clear();
 				tmpSelectedDraftIndices.clear();
+				tmpDraftPoolIndices = { -1, -1, -1 };
 				auto optNames = splitEscapedList(parts[1]);
 				for (const auto & name : optNames) {
 					if (name.empty()) continue;
@@ -53826,6 +53906,12 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 					auto selParts = splitEscapedList(parts[3]);
 					for (const auto & s : selParts) {
 						if (!s.empty()) tmpSelectedDraftIndices.push_back(std::stoi(s));
+					}
+				}
+				if (parts.size() >= 6 && parts[4] == "POOL") {
+					auto poolParts = splitEscapedList(parts[5]);
+					for (size_t pi = 0; pi < poolParts.size() && pi < 3; ++pi) {
+						if (!poolParts[pi].empty()) tmpDraftPoolIndices[pi] = std::stoi(poolParts[pi]);
 					}
 				}
 			} else if (parts[0] == "P" && parts.size() >= 45) {
@@ -54408,6 +54494,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	for (const auto & c : tmpDraftOptionsCards)
 		draftOptions.push_back(c);
 	selectedDraftIndices = tmpSelectedDraftIndices;
+	currentDraftOptionPoolIndices = tmpDraftPoolIndices;
 
 	// Guarantee draft cards and accept buttons are immediately visible and unhidden
 	draftOptionUI.clear();
