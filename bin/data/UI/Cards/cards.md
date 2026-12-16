@@ -147,7 +147,7 @@
 - **Targeting:** 1d20 ft
 - **Class:** 2
 - **Picture:** 
-- **Effect Text:** Choose a target. Deal 7 damage. **Destroy** their top card. If it damages Health, apply **Paralysis**. Can target through walls.
+- **Effect Text:** Choose a target. Deal 7 damage. **Destroy** their top card. Apply **Paralysis**. Can target through walls.
 ---
 
 ## 20. Flame Hit

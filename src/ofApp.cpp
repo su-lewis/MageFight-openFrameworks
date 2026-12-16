@@ -24325,14 +24325,16 @@ void ofApp::drawGame() {
 
 		// --- SHADOW DEPTH PASS (simple footprint quads) ---
 		ofSetColor(255);
-		ofEnableLighting();
 
 		ofCamera & activeCam = getActiveCamera();
 		activeCam.begin();
+		ofEnableLighting();
 		// --- MINIMAL LIGHTING SETUP ---
 		uiLight.disable();
-		rimLight.enable();
 		headlight.disable();
+		keyLight.setPosition(g_boardCenterWorld + glm::vec3(25.0f, 95.0f, 40.0f));
+		rimLight.setPosition(g_boardCenterWorld + glm::vec3(-35.0f, 80.0f, -45.0f));
+		rimLight.enable();
 		keyLight.enable();
 
 		// --- REAL 3D DYNAMIC SPELL LIGHT ---
@@ -58208,6 +58210,19 @@ void ofApp::loadCardData(const std::string & filePath) {
 	}
 
 	loadCardSetFromMarkdown(mdPath, baseCardSet);
+	auto forceClassicEtherealJolt = [](std::vector<Card> & vec) {
+		for (auto & c : vec) {
+			if (c.type == CARD_ETHEREAL_JOLT) {
+				c.applyStatus = STATUS_PARALYZED;
+				c.applyStatusOnHealthDamage = STATUS_NONE;
+			}
+		}
+	};
+	forceClassicEtherealJolt(baseCardSet.allCards);
+	forceClassicEtherealJolt(baseCardSet.class1Cards);
+	forceClassicEtherealJolt(baseCardSet.class2Cards);
+	forceClassicEtherealJolt(baseCardSet.class3Cards);
+
 	if (ofFile("UI/Cards/cards_balanced.md").exists()) {
 		loadCardSetFromMarkdown("UI/Cards/cards_balanced.md", balancedCardSet);
 	}
