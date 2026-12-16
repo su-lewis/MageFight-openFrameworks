@@ -41301,8 +41301,7 @@ int ofApp::computePassiveLuck(int playerIndex) {
 
 		for (const auto & b : players) {
 			if (&a == &b || !b.isAssistant || b.health <= 0) continue;
-			int bSummoner = (b.directSummonerID != -1) ? b.directSummonerID : b.ownerID;
-			if (bSummoner != targetID) continue;
+			if (b.ownerID != a.ownerID) continue; // Any friendly assistant on the same team
 
 			if (std::abs(a.x - b.x) + std::abs(a.y - b.y) == 1) {
 				count++;
