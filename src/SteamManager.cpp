@@ -574,6 +574,14 @@ void SteamManager::OnLobbyEnter(LobbyEnter_t * pCallback, bool bIOFailure) {
 
 	m_LobbyID = CSteamID(pCallback->m_ulSteamIDLobby);
 
+	if (SteamMatchmaking()) {
+		const char * matchStartedVal = SteamAPI_ISteamMatchmaking_GetLobbyData((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64(), "match_started");
+		int members = SteamAPI_ISteamMatchmaking_GetNumLobbyMembers((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64());
+		if ((matchStartedVal && std::string(matchStartedVal) == "1") || members > 4) {
+			g_isSpectator = true;
+		}
+	}
+
 	if (m_bIsHost || g_isHostingLobby) {
 		m_bIsHost = true;
 		return;
@@ -1099,7 +1107,7 @@ bool SteamManager::sendPacketToSpectators(const void * data, uint32_t size) {
 }
 
 HSteamNetConnection SteamManager::findConnectionForSteamID(uint64_t steamID64) const {
-	if (!SteamNetworkingSockets()) return k_HSteamNetConnection_Invalid;
+	if (!SteamNetworkingSockets() || steamID64 == 0) return k_HSteamNetConnection_Invalid;
 	auto checkList = [&](const std::vector<HSteamNetConnection> & conns) -> HSteamNetConnection {
 		for (auto it = conns.rbegin(); it != conns.rend(); ++it) {
 			SteamNetConnectionInfo_t info;
@@ -1109,9 +1117,9 @@ HSteamNetConnection SteamManager::findConnectionForSteamID(uint64_t steamID64) c
 		}
 		return k_HSteamNetConnection_Invalid;
 	};
-	HSteamNetConnection found = checkList(g_spectatorConnections);
+	HSteamNetConnection found = checkList(g_activeClientConnections);
 	if (found != k_HSteamNetConnection_Invalid) return found;
-	return checkList(g_activeClientConnections);
+	return checkList(g_spectatorConnections);
 }
 void SteamManager::markConnectionAsSpectator(HSteamNetConnection conn) {
 	if (conn == k_HSteamNetConnection_Invalid) return;

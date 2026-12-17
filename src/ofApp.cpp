@@ -4945,6 +4945,9 @@ static int g_lobbyPlayerLevels[4] = { 1, 1, 1, 1 };
 static bool s_opponentDisconnectedInMatch = false;
 static bool s_resetClientPingTimer = false;
 static ofRectangle s_connectingCancelBtn;
+static std::map<int, std::map<uint32_t, long long>> s_pendingRemoteChecksumsByTurn;
+static std::map<int, std::set<uint32_t>> s_verifiedChecksumPlayersByTurn;
+static std::set<int> s_rematchOfferedPlayerIDs;
 static std::unordered_map<std::string, ofxAssimpModelLoader> s_customSkinModels;
 
 static bool isPlayer2DKnight(const Player & p) {
@@ -14243,6 +14246,27 @@ void ofApp::updateStateMachine() {
 		bool isDisconnected = false;
 
 		// If match has no human opponents (playing with bots only), NEVER trigger opponent-disconnect checks
+		auto isBotOwnerID = [&](int ownerID) {
+			for (const auto & lp : g_lobbyPlayers) {
+				if ((int)lp.playerID == ownerID && lp.isBot) return true;
+			}
+			return false;
+		};
+
+		int firstDisconnectedHumanID = -1;
+		if (isHost()) {
+			for (const auto & p : players) {
+				if (!p.isMinion && p.health > 0 && p.playerID != myLocalPlayerID && !isBotOwnerID(p.playerID)) {
+					bool connOk = (p.playerID < 4 && g_lobbyPlayerSteamIDs[p.playerID] != 0
+						&& steamManager.findConnectionForSteamID(g_lobbyPlayerSteamIDs[p.playerID]) != k_HSteamNetConnection_Invalid);
+					if (!connOk) {
+						firstDisconnectedHumanID = p.playerID;
+						break;
+					}
+				}
+			}
+		}
+
 		if (!matchHadHumanOpponents && !hasHumanOpponents) {
 			isDisconnected = false;
 		} else {
@@ -14251,16 +14275,16 @@ void ofApp::updateStateMachine() {
 				if (steamManager.isLocalLobbyOwner()) {
 					ofLogNotice("Network") << "HOST MIGRATION: Host disconnected. Promoting local client to Host.";
 					steamManager.becomeHost();
-					// Broadcast updated lobby and continue match
 					broadcastLobbyState(steamManager);
 				}
 			}
 
 			if (g_isSpectator || myLocalPlayerID == 255) {
 				isDisconnected = !steamManager.isConnected() || !steamManager.hasOpponent();
+			} else if (isHost()) {
+				isDisconnected = (firstDisconnectedHumanID != -1);
 			} else if (matchHadHumanOpponents) {
-				// In matches that had human opponents, disconnects require defeat of remaining bots or trigger penalty
-				isDisconnected = !steamManager.hasOpponent();
+				isDisconnected = !steamManager.isConnected() || !steamManager.hasOpponent();
 			}
 		}
 
@@ -14306,11 +14330,15 @@ void ofApp::updateStateMachine() {
 					activeActorOwner = getOwnerIdForActorIndex(currentPlayerIndex);
 				}
 
-				bool isOpponentsTurn = (activeActorOwner != -1 && activeActorOwner != myLocalPlayerID);
+				bool activeOwnerDisconnected = false;
+				if (isHost() && activeActorOwner >= 0 && activeActorOwner != myLocalPlayerID && !isBotOwnerID(activeActorOwner)) {
+					activeOwnerDisconnected = (activeActorOwner < 4 && g_lobbyPlayerSteamIDs[activeActorOwner] != 0
+						&& steamManager.findConnectionForSteamID(g_lobbyPlayerSteamIDs[activeActorOwner]) == k_HSteamNetConnection_Invalid);
+				}
 				int disconnectedOwner = activeActorOwner;
 
 				// The client must accumulate disconnect time regardless of whose turn it is if connection to host is severed
-				bool shouldAccumulateDisconnect = (!isHost()) || (isHost() && isOpponentsTurn);
+				bool shouldAccumulateDisconnect = (!isHost()) || (isHost() && activeOwnerDisconnected);
 
 				if (shouldAccumulateDisconnect && !g_isGameOver) {
 					reconnectForfeitStartTime += ofGetLastFrameTime(); // Accumulate delta time
@@ -14335,6 +14363,12 @@ void ofApp::updateStateMachine() {
 			}
 		}
 
+		if (!isDisconnected && waitingForReconnect) {
+			waitingForReconnect = false;
+			reconnectForfeitStartTime = -1.0f;
+			s_opponentDisconnectedInMatch = false;
+		}
+
 		if (waitingForReconnect) s_opponentDisconnectedInMatch = true;
 
 		if (steamManager.checkAndClearDisconnectFlag()) {
@@ -14353,38 +14387,40 @@ void ofApp::updateStateMachine() {
 		}
 
 		if (steamManager.checkAndClearReconnectFlag()) {
-			if (s_opponentDisconnectedInMatch || waitingForReconnect) {
-				s_opponentDisconnectedInMatch = false;
-				ChatMessage msg;
-				msg.playerName = "[SERVER]";
-				std::string opponentName = steamManager.getOpponentName();
-				msg.message = opponentName + " reconnected";
-				msg.timestamp = ofGetElapsedTimef();
-				chatHistory.push_back(msg);
-				if (chatHistory.size() > static_cast<size_t>(maxChatMessages)) {
-					chatHistory.erase(chatHistory.begin());
+			if (!isDisconnected) {
+				if (s_opponentDisconnectedInMatch || waitingForReconnect) {
+					s_opponentDisconnectedInMatch = false;
+					ChatMessage msg;
+					msg.playerName = "[SERVER]";
+					std::string opponentName = steamManager.getOpponentName();
+					msg.message = opponentName + " reconnected";
+					msg.timestamp = ofGetElapsedTimef();
+					chatHistory.push_back(msg);
+					if (chatHistory.size() > static_cast<size_t>(maxChatMessages)) {
+						chatHistory.erase(chatHistory.begin());
+					}
+					lastChatInteractionTime = ofGetElapsedTimef();
+					ofLogNotice("Network") << opponentName << " reconnected - message added to chat";
 				}
-				lastChatInteractionTime = ofGetElapsedTimef();
-				ofLogNotice("Network") << opponentName << " reconnected - message added to chat";
-			}
-			if (waitingForReconnect) {
-				if (steamManager.isHost()) {
-					if (reconnectTurnTimerPausedByDisconnect) {
-						turnTimerPaused = false;
-						turnStartFrame = (int)simulationFrame - (turnDurationFrames - reconnectTurnTimerPausedRemainingFrames);
-						turnTimerPausedRemainingFrames = 0;
-						reconnectTurnTimerPausedByDisconnect = false;
-						reconnectTurnTimerPausedRemainingFrames = 0;
+				if (waitingForReconnect) {
+					if (steamManager.isHost()) {
+						if (reconnectTurnTimerPausedByDisconnect) {
+							turnTimerPaused = false;
+							turnStartFrame = (int)simulationFrame - (turnDurationFrames - reconnectTurnTimerPausedRemainingFrames);
+							turnTimerPausedRemainingFrames = 0;
+							reconnectTurnTimerPausedByDisconnect = false;
+							reconnectTurnTimerPausedRemainingFrames = 0;
+						}
+						waitingForReconnect = false;
+						reconnectForfeitStartTime = -1.0f;
+						if (currentState == STATE_PAUSED) {
+							pausedFromState = STATE_GAMEPLAY;
+						} else if (currentState == STATE_SETTINGS) {
+							stateBeforeSettings = STATE_GAMEPLAY;
+						}
+					} else {
+						addGameLog("Reconnected. Waiting for host snapshot...");
 					}
-					waitingForReconnect = false;
-					reconnectForfeitStartTime = -1.0f;
-					if (currentState == STATE_PAUSED) {
-						pausedFromState = STATE_GAMEPLAY;
-					} else if (currentState == STATE_SETTINGS) {
-						stateBeforeSettings = STATE_GAMEPLAY;
-					}
-				} else {
-					addGameLog("Reconnected. Waiting for host snapshot...");
 				}
 			}
 			if (steamManager.isHost()) {
@@ -15614,7 +15650,7 @@ void ofApp::update() {
 	// ============================================================
 	// 1. STEAM CONNECTION TRIGGER (SYNCED)
 	// ============================================================
-	bool canCheckConnection = (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU);
+	bool canCheckConnection = !isMultiplayer && (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_SETTINGS || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION || currentState == STATE_SAVE_BROWSER);
 	if (canCheckConnection && (steamManager.hasOpponent() || (g_isSpectator && steamManager.isConnected()) || (steamManager.isConnected() && steamManager.isMatchStarted()))) {
 		if (steamManager.isHost()) {
 			if (!isMultiplayer) {
@@ -21060,6 +21096,9 @@ void ofApp::setupGame() {
 	// Reset lockstep runtime state for a fresh match.
 	s_pendingRemoteChecksums.clear();
 	s_pendingLocalChecksums.clear();
+	s_pendingRemoteChecksumsByTurn.clear();
+	s_verifiedChecksumPlayersByTurn.clear();
+	s_rematchOfferedPlayerIDs.clear();
 	s_playerDeathDelayMap.clear();
 
 	s_initiativeTieRounds.clear();
@@ -34214,6 +34253,13 @@ void ofApp::mousePressed(int x, int y, int button) {
 				isReplayMode = false;
 				s_localRematchOffered = false;
 				s_remoteRematchOffered = false;
+				s_rematchOfferedPlayerIDs.clear();
+				commandQueue.clear();
+				queuedCommandKeys.clear();
+				executedCommandKeys.clear();
+				skippedOptimisticCommands.clear();
+				lastProcessedCommandId = 0;
+				nextCommandId = 1;
 
 				bool wasMp = isMultiplayer;
 				bool wasHost = steamManager.isHost();
@@ -41982,8 +42028,8 @@ bool ofApp::sendInputCommand(InputCommandPacket & cmd, bool applyLocally) {
 			// CRITICAL FIX: Restore Optimistic UI for the Client!
 			// Apply the action locally immediately so there is zero input lag.
 			if (applyLocally) {
-				// Stagger by playerID so Client 1, 2, and 3 never collide on fake command IDs
-				cmd.commandId = 0x70000000 + ((uint32_t)myLocalPlayerID * 0x02000000) + cmd.seq;
+				// Stagger by playerID above 0x80000000u so processCommandQueue() treats them as optimistic
+				cmd.commandId = 0x80000000u + ((uint32_t)(myLocalPlayerID & 0x3) * 0x10000000u) + (cmd.seq & 0x0FFFFFFFu);
 				queueInputCommand(cmd);
 				processCommandQueue();
 			}
@@ -42017,8 +42063,8 @@ void ofApp::processCommandQueue() {
 		InputCommandPacket cmd = commandQueue.front();
 
 		// --- LOCKSTEP ORDERING FIX: Hold queue if a lower command ID is still missing ---
-		// Bypass this check for optimistic client commands (which have huge IDs)
-		if (cmd.commandId < 0x7FFFFFFF) {
+		// Bypass this check for optimistic client commands (which have IDs >= 0x80000000u)
+		if (cmd.commandId < 0x80000000u) {
 			if (cmd.commandId > lastProcessedCommandId + 1) {
 				ofLogNotice("Lockstep") << "Holding queue: waiting for missing commandId="
 										<< (lastProcessedCommandId + 1)
@@ -42083,7 +42129,7 @@ void ofApp::processCommandQueue() {
 			skippedOptimisticCommands.erase(key);
 			executedCommandKeys.insert(key);
 
-			if (cmd.commandId < 0x7FFFFFFF && cmd.commandId > lastProcessedCommandId) {
+			if (cmd.commandId < 0x80000000u && cmd.commandId > lastProcessedCommandId) {
 				lastProcessedCommandId = cmd.commandId;
 			}
 			continue;
@@ -42155,7 +42201,7 @@ void ofApp::processCommandQueue() {
 		executedCommandKeys.insert(key);
 
 		// Only update lastProcessedCommandId for official commands
-		if (cmd.commandId < 0x7FFFFFFF) {
+		if (cmd.commandId < 0x80000000u) {
 			lastProcessedCommandId = cmd.commandId;
 		}
 
@@ -42719,6 +42765,8 @@ void ofApp::simulationTick() {
 
 				s_pendingLocalChecksums.clear();
 				s_pendingRemoteChecksums.clear();
+				s_pendingRemoteChecksumsByTurn.clear();
+				s_verifiedChecksumPlayersByTurn.clear();
 			}
 		}
 
@@ -42978,8 +43026,8 @@ ofRectangle ofApp::getUnitDeckScreenRect(int unitIndex) const {
 				if (mui.playerIndex == unitIndex) return mui.deckRect;
 			}
 		} else {
-			if (isMultiplayer) return (tgt.playerID == myLocalPlayerID) ? p0_deckRect : p1_deckRect;
-			return (tgt.playerID == 0) ? p0_deckRect : p1_deckRect;
+			int leftOwner = getLeftSideHudOwnerID(myLocalPlayerID, players);
+			return (tgt.playerID == leftOwner) ? p0_deckRect : p1_deckRect;
 		}
 	}
 	return p0_deckRect;
@@ -44906,6 +44954,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 		}
 
 		if (actionName == "OfferRematch") {
+			s_rematchOfferedPlayerIDs.insert((int)cmd.playerID);
 			if (cmd.playerID == (uint32_t)myLocalPlayerID) {
 				s_localRematchOffered = true;
 			} else {
@@ -44913,9 +44962,20 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			}
 			addGameLog(getPlayerNameByID(cmd.playerID) + " offered a rematch!");
 
-			if (s_localRematchOffered && s_remoteRematchOffered) {
+			int requiredHumans = 0;
+			int readyHumans = 0;
+			for (const auto & lp : g_lobbyPlayers) {
+				if (!lp.isBot) {
+					requiredHumans++;
+					if (s_rematchOfferedPlayerIDs.count((int)lp.playerID) > 0) readyHumans++;
+				}
+			}
+			bool allHumansAgreed = (requiredHumans > 0) ? (readyHumans >= requiredHumans) : (s_localRematchOffered && s_remoteRematchOffered);
+
+			if (allHumansAgreed) {
 				s_localRematchOffered = false;
 				s_remoteRematchOffered = false;
+				s_rematchOfferedPlayerIDs.clear();
 				if (isHost()) {
 					uint32_t nextSeed = (uint32_t)ofGetSystemTimeMillis() ^ (uint32_t)(ofRandom(0, 1) * 0xFFFFFFFF);
 					InputCommandPacket startCmd = {};
@@ -54796,6 +54856,8 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	// This prevents the game from evaluating a stale mismatch and initiating an infinite "refreshing tab" desync loop!
 	s_pendingLocalChecksums.clear();
 	s_pendingRemoteChecksums.clear();
+	s_pendingRemoteChecksumsByTurn.clear();
+	s_verifiedChecksumPlayersByTurn.clear();
 
 	// lastProcessedCommandId and nextCommandId will be restored from the CMD_SEQ tag below,
 	// or synchronized to the incoming stream.
@@ -57587,8 +57649,11 @@ void ofApp::cleanupGame() {
 	s_nextKoboldVariant = 0;
 	s_localRematchOffered = false;
 	s_remoteRematchOffered = false;
+	s_rematchOfferedPlayerIDs.clear();
 	s_pendingRemoteChecksums.clear();
 	s_pendingLocalChecksums.clear();
+	s_pendingRemoteChecksumsByTurn.clear();
+	s_verifiedChecksumPlayersByTurn.clear();
 
 	s_hasCachedGameOverVisuals = false;
 	s_gameOverScreenStartTime = 0.0f;
@@ -61894,8 +61959,11 @@ void ofApp::processNetworkPackets() {
 						lp.elo = lup->players[i].elo;
 						lp.isReady = (lup->players[i].isReady == 1);
 						lp.isBot = (lup->players[i].isBot == 1);
+						if (lp.playerID < 4) {
+							lp.steamID = g_lobbyPlayerSteamIDs[lp.playerID];
+							lp.seed = g_lobbyPlayerSeeds[lp.playerID];
+						}
 
-						// CRITICAL FIX: Safe memory boundary enforcement for incoming 32-byte names
 						char safeName[32] = { 0 };
 						memcpy(safeName, lup->players[i].name, 31);
 						safeName[31] = '\0';
@@ -61915,8 +61983,6 @@ void ofApp::processNetworkPackets() {
 				}
 				continue;
 			}
-
-			// NEW FIX: Ensure global steam names are synced immediately when lobby updates
 
 			if (header->type == PKT_HANDSHAKE) {
 				if (buffer.size() < sizeof(HandshakePacket)) continue;
@@ -61948,7 +62014,7 @@ void ofApp::processNetworkPackets() {
 							for (auto & lp : g_lobbyPlayers) {
 								if (!lp.isBot && (int)lp.playerID != myLocalPlayerID && lp.steamID == clientSteamID) {
 									assignedID = lp.playerID;
-									lp.seed = pkt->seed; // update session seed
+									lp.seed = pkt->seed;
 									break;
 								}
 							}
@@ -61972,52 +62038,40 @@ void ofApp::processNetworkPackets() {
 							}
 						}
 
-						// Priority C: Match an active wizard in-game marked as disconnected
-						if (assignedID == -1 && isMultiplayer) {
-							for (const auto & p : players) {
-								if (!p.isMinion && p.health > 0 && p.playerID != myLocalPlayerID) {
-									bool hasConn = false;
-									if (p.playerID < 4 && g_lobbyPlayerSteamIDs[p.playerID] != 0) {
-										hasConn = (steamManager.findConnectionForSteamID(g_lobbyPlayerSteamIDs[p.playerID]) != k_HSteamNetConnection_Invalid);
-									}
-									if (!hasConn) {
-										assignedID = p.playerID;
-										break;
-									}
-								}
-							}
-						}
-
 						// If still not recognized:
 						if (assignedID == -1) {
 							if (isMultiplayer) {
-								assignedID = 255; // Active match in progress: enter as Spectator
+								assignedID = 255; // In-progress game: stranger must always spectate
 							} else {
-								// Reclaim placeholder slot in pre-game lobby if available
-								for (size_t i = 1; i < g_lobbyPlayers.size(); i++) {
-									if (g_lobbyPlayers[i].name.rfind("Player ", 0) == 0 && !g_lobbyPlayers[i].isReady) {
-										assignedID = g_lobbyPlayers[i].playerID;
-										g_lobbyPlayers[i].seed = pkt->seed;
-										if (clientSteamID != 0) g_lobbyPlayers[i].steamID = clientSteamID;
+								// Find lowest unused player ID in {1, 2, 3} so removals never cause ID collision
+								int chosenSlot = -1;
+								for (int candidate = 1; candidate <= 3; ++candidate) {
+									bool inUse = false;
+									for (const auto & lp : g_lobbyPlayers) {
+										if ((int)lp.playerID == candidate) {
+											inUse = true;
+											break;
+										}
+									}
+									if (!inUse) {
+										chosenSlot = candidate;
 										break;
 									}
 								}
 
-								if (assignedID == -1) {
-									if (g_lobbyPlayers.size() < 4) {
-										assignedID = (int)g_lobbyPlayers.size();
-										LobbyPlayer lp;
-										lp.playerID = assignedID;
-										lp.seed = pkt->seed;
-										lp.steamID = clientSteamID;
-										lp.elo = (pkt->elo > 0) ? (int)pkt->elo : 1000;
-										lp.isReady = false;
-										lp.isBot = false;
-										lp.name = "Player " + std::to_string(assignedID + 1);
-										g_lobbyPlayers.push_back(lp);
-									} else {
-										assignedID = 255; // Lobby full: Spectator
-									}
+								if (chosenSlot != -1 && g_lobbyPlayers.size() < 4) {
+									assignedID = chosenSlot;
+									LobbyPlayer lp;
+									lp.playerID = assignedID;
+									lp.seed = pkt->seed;
+									lp.steamID = clientSteamID;
+									lp.elo = (pkt->elo > 0) ? (int)pkt->elo : 1000;
+									lp.isReady = false;
+									lp.isBot = false;
+									lp.name = "Player " + std::to_string(assignedID + 1);
+									g_lobbyPlayers.push_back(lp);
+								} else {
+									assignedID = 255; // Lobby full: enter as Spectator
 								}
 							}
 						}
@@ -62189,9 +62243,17 @@ void ofApp::processNetworkPackets() {
 				ChatMessagePacket * pkt = (ChatMessagePacket *)header;
 				pkt->message[sizeof(pkt->message) - 1] = '\0';
 
-				// CRITICAL FIX: If this is our own message echoed back by the server, drop it so it doesn't double!
+				// Drop self-echoed messages
 				if (header->playerID == myLocalPlayerID && myLocalPlayerID != 255) {
 					continue;
+				}
+				if (myLocalPlayerID == 255 && pkt->playerID == 255) {
+					std::string rawMsg = pkt->message;
+					size_t bellPos = rawMsg.find('\a');
+					std::string localName = steamManager.getLocalPlayerName();
+					if (bellPos != std::string::npos && !localName.empty() && rawMsg.substr(0, bellPos) == localName) {
+						continue;
+					}
 				}
 
 				// Handle map synchronization from host
@@ -62413,11 +62475,19 @@ void ofApp::processNetworkPackets() {
 
 				ChatMessage msg;
 				if (pkt->playerID == 255) {
-					msg.playerName = "Spectator";
+					std::string rawMsg = pkt->message;
+					size_t bellPos = rawMsg.find('\a');
+					if (bellPos != std::string::npos) {
+						msg.playerName = rawMsg.substr(0, bellPos) + " [Spectating]";
+						msg.message = rawMsg.substr(bellPos + 1);
+					} else {
+						msg.playerName = "Spectator";
+						msg.message = rawMsg;
+					}
 				} else {
 					msg.playerName = getPlayerNameByID(pkt->playerID);
+					msg.message = pkt->message;
 				}
-				msg.message = pkt->message;
 				msg.timestamp = ofGetElapsedTimef();
 				chatHistory.push_back(msg);
 				if (chatHistory.size() > static_cast<size_t>(maxChatMessages)) chatHistory.erase(chatHistory.begin());
@@ -62427,9 +62497,12 @@ void ofApp::processNetworkPackets() {
 
 			if (header->type == PKT_HOVER) {
 				if (buffer.size() < sizeof(HoverPacket)) continue;
-				if (isHost() && header->playerID != myLocalPlayerID) {
+				if (header->playerID == myLocalPlayerID) continue;
+				if (isHost()) {
 					steamManager.sendPacket(buffer.data(), buffer.size());
 				}
+
+				if (header->playerID != (uint32_t)g_viewedOpponentID) continue;
 
 				HoverPacket * pkt = (HoverPacket *)header;
 				int hoverTypeInt = static_cast<int>(pkt->hoverType);
@@ -62437,6 +62510,30 @@ void ofApp::processNetworkPackets() {
 				opponentHoverGridX = static_cast<int>(pkt->gridX);
 				opponentHoverGridY = static_cast<int>(pkt->gridY);
 				opponentHoverCardIndex = static_cast<int>(pkt->cardIndex);
+				continue;
+			}
+
+			if (header->type == PKT_MENU_STATE) {
+				if (buffer.size() < sizeof(MenuStatePacket)) continue;
+				if (header->playerID == myLocalPlayerID) continue;
+				if (isHost()) {
+					steamManager.sendPacket(buffer.data(), buffer.size());
+				}
+
+				MenuStatePacket * mp = (MenuStatePacket *)header;
+				if (mp->menuType == 0) {
+					opponentInteraction.open = false;
+					opponentInteraction.type = 0;
+					opponentInteraction.targetIndex = -1;
+					opponentInteraction.hoveredChoice = -1;
+					opponentInteraction.cardIndex = -1;
+				} else {
+					opponentInteraction.open = true;
+					opponentInteraction.type = mp->menuType;
+					opponentInteraction.targetIndex = mp->targetIndex;
+					opponentInteraction.hoveredChoice = mp->hoveredChoice;
+					opponentInteraction.cardIndex = mp->cardIndex;
+				}
 				continue;
 			}
 
@@ -62454,8 +62551,9 @@ void ofApp::processNetworkPackets() {
 						processCommandQueue();
 					}
 				} else {
-					// CRITICAL FIX: Identify the echoed optimistic command from the Host
-					// If this is our own command returning, mark it as skipped so we don't execute it twice!
+					nextCommandId = std::max(nextCommandId, (uint32_t)(cmd->commandId + 1));
+
+					// Identify echoed optimistic command from the Host
 					if (cmd->playerID == (uint32_t)myLocalPlayerID && cmd->clientActionID > 0) {
 						uint64_t officialKey = (uint64_t(cmd->playerID) << 32) | uint64_t(cmd->commandId);
 						skippedOptimisticCommands.insert(officialKey);
@@ -62551,64 +62649,62 @@ void ofApp::processNetworkPackets() {
 				if (buffer.size() < sizeof(ChecksumPacket)) continue;
 				ChecksumPacket * pkt = (ChecksumPacket *)header;
 
-				// Host routes checksums to other clients so everyone validates everyone
-				if (isHost() && pkt->playerID != (uint32_t)myLocalPlayerID) { // <--- FIXED WARNING
+				if (isHost() && pkt->playerID != (uint32_t)myLocalPlayerID) {
 					steamManager.sendPacket(buffer.data(), buffer.size());
 				}
 
-				if (skipChecksumValidation || pkt->playerID == 255 || pkt->playerID == (uint32_t)myLocalPlayerID) continue; // <--- FIXED WARNING
+				if (skipChecksumValidation || pkt->playerID == 255 || pkt->playerID == (uint32_t)myLocalPlayerID) continue;
 
 				int pktTurn = (pkt->turnNumber >> 16) & 0x7FFF;
 				if (std::abs(pktTurn - (int)globalTurnCounter) > 10) continue;
 
-				// Use player ID in the map key to support 4-player validation later if desired.
-				// For now, any remote checksum received is stored for validation.
-				s_pendingRemoteChecksums[pkt->turnNumber] = pkt->checksum;
+				s_pendingRemoteChecksumsByTurn[pkt->turnNumber][pkt->playerID] = pkt->checksum;
 				continue;
 			}
 		}
 	} // Closes the while(!steamManager.packetQueue.empty()) loop
 
 	// =========================================================================
-	// --- EVALUATE PENDING CHECKSUMS (RESTORED!) ---
+	// --- EVALUATE PENDING CHECKSUMS (PER-PLAYER, 2/3/4-PLAYER COMPATIBLE) ---
 	// =========================================================================
-	auto localIt = s_pendingLocalChecksums.begin();
-	auto remoteIt = s_pendingRemoteChecksums.begin();
+	for (auto localIt = s_pendingLocalChecksums.begin(); localIt != s_pendingLocalChecksums.end();) {
+		int turnNumber = localIt->first;
+		long long localSum = localIt->second;
 
-	while (localIt != s_pendingLocalChecksums.end() && remoteIt != s_pendingRemoteChecksums.end()) {
-		if (localIt->first < remoteIt->first) {
+		auto remoteMapIt = s_pendingRemoteChecksumsByTurn.find(turnNumber);
+		if (remoteMapIt == s_pendingRemoteChecksumsByTurn.end() || remoteMapIt->second.empty()) {
 			++localIt;
 			continue;
 		}
-		if (remoteIt->first < localIt->first) {
-			++remoteIt;
-			continue;
+
+		bool mismatchFound = false;
+		long long mismatchRemoteSum = 0;
+		for (const auto & [remotePid, remoteSum] : remoteMapIt->second) {
+			if (remoteSum != localSum) {
+				mismatchFound = true;
+				mismatchRemoteSum = remoteSum;
+				break;
+			}
+			s_verifiedChecksumPlayersByTurn[turnNumber].insert(remotePid);
 		}
 
-		long long localSum = localIt->second;
-		long long remoteSum = remoteIt->second;
-		int turnNumber = localIt->first;
-
-		localIt = s_pendingLocalChecksums.erase(localIt);
-		remoteIt = s_pendingRemoteChecksums.erase(remoteIt);
-
-		if (localSum != remoteSum) {
+		if (mismatchFound) {
 			if (g_isGameOver) {
-				ofLogNotice("Net") << "Checksum mismatch ignored because match is already over. Local: " << localSum << " Remote: " << remoteSum;
 				s_pendingLocalChecksums.clear();
-				s_pendingRemoteChecksums.clear();
-				continue;
+				s_pendingRemoteChecksumsByTurn.clear();
+				s_verifiedChecksumPlayersByTurn.clear();
+				break;
 			}
 
-			ofLogError("Net") << "DESYNC DETECTED! Local: " << localSum << " vs Remote: " << remoteSum << ". Initiating Rollback.";
+			ofLogError("Net") << "DESYNC DETECTED! Local: " << localSum << " vs Remote: " << mismatchRemoteSum << " on turn " << turnNumber << ". Initiating Rollback.";
 			std::string roleStr = steamManager.isHost() ? "host" : "client";
 			std::string dumpName = getUserDataDirPath() + "/latest_desync_dump_" + roleStr + ".txt";
-			std::string traceName = "lockstep_trace_" + roleStr + ".log";
 
 			std::string dumpStr = buildSnapshotString();
 			ofBuffer dumpBuf;
 			dumpBuf.set(dumpStr.c_str(), dumpStr.size());
 			ofBufferToFile(dumpName, dumpBuf);
+
 			static float lastDesyncReportTime = 0.0f;
 			float nowTime = ofGetElapsedTimef();
 			if (steamManager.isHost() && matchHadHumanOpponents && (nowTime - lastDesyncReportTime > 10.0f)) {
@@ -62640,13 +62736,7 @@ void ofApp::processNetworkPackets() {
 				std::string msg = "🚨 **DESYNC DETECTED - INITIATING ROLLBACK** 🚨\n";
 				msg += "**Players:** " + myName + " vs " + oppName + "\n";
 				msg += "**Turn:** " + std::to_string(globalTurnCounter) + "\n";
-				msg += "**Checksums:** Host [" + std::to_string(localSum) + "] | Client [" + std::to_string(remoteSum) + "]\n\n";
-				msg += "**Last Actions Before Desync:**\n```text\n";
-				int startIdx = std::max(0, (int)s_fullMatchLog.size() - 25);
-				for (size_t i = startIdx; i < s_fullMatchLog.size(); ++i) {
-					msg += s_fullMatchLog[i] + "\n";
-				}
-				msg += "```";
+				msg += "**Checksums:** Local [" + std::to_string(localSum) + "] | Remote [" + std::to_string(mismatchRemoteSum) + "]\n\n";
 
 				std::vector<std::string> uploadFiles = { logFilename, dumpName };
 				sendDiscordFileWebhook(webhookURL, msg, uploadFiles);
@@ -62667,8 +62757,25 @@ void ofApp::processNetworkPackets() {
 			}
 
 			s_pendingLocalChecksums.clear();
-			s_pendingRemoteChecksums.clear();
-			continue;
+			s_pendingRemoteChecksumsByTurn.clear();
+			s_verifiedChecksumPlayersByTurn.clear();
+			break;
+		}
+
+		int expectedRemoteHumans = 0;
+		for (const auto & lp : g_lobbyPlayers) {
+			if (!lp.isBot && (int)lp.playerID != myLocalPlayerID && lp.playerID != 255) {
+				expectedRemoteHumans++;
+			}
+		}
+
+		int checkedInCount = (int)s_verifiedChecksumPlayersByTurn[turnNumber].size();
+		if (checkedInCount >= expectedRemoteHumans || expectedRemoteHumans == 0) {
+			s_pendingRemoteChecksumsByTurn.erase(turnNumber);
+			s_verifiedChecksumPlayersByTurn.erase(turnNumber);
+			localIt = s_pendingLocalChecksums.erase(localIt);
+		} else {
+			++localIt;
 		}
 	}
 } // <--- CRITICAL FIX: This safely closes processNetworkPackets()!
