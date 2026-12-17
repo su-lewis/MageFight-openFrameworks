@@ -4612,11 +4612,16 @@ extern bool g_isConnectingToLobby;
 struct LobbyPlayer {
 	uint32_t playerID = 0;
 	uint32_t seed = 0;
+	uint64_t steamID = 0;
 	int32_t elo = 1000;
 	bool isReady = false;
 	bool isBot = false;
 	std::string name = "";
 };
+
+static std::unordered_map<uint32_t, uint64_t> s_seedToSteamID;
+static uint64_t g_lobbyPlayerSteamIDs[4] = { 0, 0, 0, 0 };
+static uint32_t g_lobbyPlayerSeeds[4] = { 0, 0, 0, 0 };
 
 std::vector<LobbyPlayer> g_lobbyPlayers;
 bool g_inLobby = false;
@@ -5889,6 +5894,30 @@ void broadcastLobbyState(SteamManager & steamManager) {
 			+ std::to_string(g_lobbyPlayerElos[3]) + ":" + std::to_string(g_lobbyPlayerLevels[3]);
 		strncpy(statsPkt.message, statsPayload.c_str(), sizeof(statsPkt.message) - 1);
 		steamManager.sendPacket(&statsPkt, sizeof(statsPkt));
+
+		if (!g_lobbyPlayers.empty() && g_lobbyPlayers[0].playerID == 0 && g_lobbyPlayers[0].steamID == 0 && steamManager.isConnected()) {
+			g_lobbyPlayers[0].steamID = steamManager.getLocalSteamID().ConvertToUint64();
+		}
+		for (int i = 0; i < 4; ++i) {
+			g_lobbyPlayerSteamIDs[i] = 0;
+			g_lobbyPlayerSeeds[i] = 0;
+		}
+		for (const auto & lp : g_lobbyPlayers) {
+			if (lp.playerID < 4) {
+				g_lobbyPlayerSteamIDs[lp.playerID] = lp.steamID;
+				g_lobbyPlayerSeeds[lp.playerID] = lp.seed;
+			}
+		}
+		ChatMessagePacket idsPkt = {};
+		idsPkt.type = PKT_CHAT_MESSAGE;
+		idsPkt.playerID = 0;
+		std::string idsPayload = "\aLOBBY_IDS:"
+			+ std::to_string(g_lobbyPlayerSteamIDs[0]) + ":" + std::to_string(g_lobbyPlayerSeeds[0]) + ","
+			+ std::to_string(g_lobbyPlayerSteamIDs[1]) + ":" + std::to_string(g_lobbyPlayerSeeds[1]) + ","
+			+ std::to_string(g_lobbyPlayerSteamIDs[2]) + ":" + std::to_string(g_lobbyPlayerSeeds[2]) + ","
+			+ std::to_string(g_lobbyPlayerSteamIDs[3]) + ":" + std::to_string(g_lobbyPlayerSeeds[3]);
+		strncpy(idsPkt.message, idsPayload.c_str(), sizeof(idsPkt.message) - 1);
+		steamManager.sendPacket(&idsPkt, sizeof(idsPkt));
 	}
 
 	LobbyUpdatePacket lup = {};
@@ -14161,6 +14190,31 @@ std::string ofApp::getPlayerDisplayName(int index) {
 	return prefix + " " + ofToString(ord);
 }
 void ofApp::updateStateMachine() {
+	if (g_inLobby && steamManager.isHost() && !isMultiplayer && steamManager.checkAndClearDisconnectFlag()) {
+		bool pruned = false;
+		for (auto it = g_lobbyPlayers.begin(); it != g_lobbyPlayers.end();) {
+			if (!it->isBot && (int)it->playerID != myLocalPlayerID) {
+				bool stillConn = !g_activeClientConnections.empty()
+					&& (it->steamID == 0 || steamManager.findConnectionForSteamID(it->steamID) != k_HSteamNetConnection_Invalid);
+				if (!stillConn) {
+					if (it->playerID < 4) {
+						g_lobbyPlayerSteamIDs[it->playerID] = 0;
+						g_lobbyPlayerSeeds[it->playerID] = 0;
+						g_lobbyPlayerSkins[it->playerID] = "Wizard";
+					}
+					addGameLog(it->name + " left the lobby.");
+					it = g_lobbyPlayers.erase(it);
+					pruned = true;
+					continue;
+				}
+			}
+			++it;
+		}
+		if (pruned) {
+			broadcastLobbyState(steamManager);
+		}
+	}
+
 	if (g_inLobby && !steamManager.isHost() && !g_isSimulatedMultiplayer && hasReceivedHandshake) {
 		if (!steamManager.isConnected() || !steamManager.hasOpponent() || steamManager.checkAndClearDisconnectFlag()) {
 			steamManager.leaveLobby();
@@ -14168,7 +14222,10 @@ void ofApp::updateStateMachine() {
 			g_isConnectingToLobby = false;
 			g_isSpectator = false;
 			hasReceivedHandshake = false;
+			myLocalPlayerID = 0;
 			g_lobbyPlayers.clear();
+			isChatOpen = false;
+			isChatMinimized = true;
 			addGameLog("Host closed the lobby.");
 		}
 	}
@@ -14325,11 +14382,7 @@ void ofApp::updateStateMachine() {
 						pausedFromState = STATE_GAMEPLAY;
 					} else if (currentState == STATE_SETTINGS) {
 						stateBeforeSettings = STATE_GAMEPLAY;
-					} else {
-						currentState = STATE_GAMEPLAY;
 					}
-					// Defer authoritative turn-start to the deterministic tick
-					requestStartNewTurn();
 				} else {
 					addGameLog("Reconnected. Waiting for host snapshot...");
 				}
@@ -14355,6 +14408,7 @@ void ofApp::updateStateMachine() {
 			// Auto-quit after 10 seconds of being in the desync screen
 			if (ofGetElapsedTimef() - g_desyncStartTime >= 10.0f) {
 				if (isMultiplayer) {
+					if (isHost()) steamManager.setLobbyActivePlayerCount(-1);
 					steamManager.leaveLobby();
 					isMultiplayer = false;
 					hasReceivedHandshake = false;
@@ -14617,17 +14671,29 @@ void ofApp::update() {
 	if (g_isConnectingToLobby) {
 		if (connectStartTime == 0.0f) connectStartTime = ofGetElapsedTimef();
 
-		if (steamManager.hasOpponent() || isMultiplayer) {
+		if (g_inLobby || isMultiplayer) {
 			g_isConnectingToLobby = false;
 			connectStartTime = 0.0f;
 		} else if (ofGetElapsedTimef() - connectStartTime > 10.0f) {
 			g_isConnectingToLobby = false;
 			connectStartTime = 0.0f;
+			g_isSpectator = false;
+			hasReceivedHandshake = false;
+			myLocalPlayerID = 0;
+			steamManager.leaveLobby();
 			addGameLog("Connection timed out. Could not reach host.");
 			ofLogWarning("Steam") << "Lobby connection timed out after 10s.";
 		}
 	} else {
 		connectStartTime = 0.0f;
+	}
+
+	if (g_inLobby && !isMultiplayer && myLocalPlayerID == 0 && !g_isHostingLobby && !steamManager.isHost()) {
+		g_inLobby = false;
+		g_lobbyPlayers.clear();
+		isChatOpen = false;
+		isChatMinimized = true;
+		addGameLog("Failed to create Steam lobby.");
 	}
 
 	// --- RUN AI ---
@@ -15548,36 +15614,25 @@ void ofApp::update() {
 	// ============================================================
 	// 1. STEAM CONNECTION TRIGGER (SYNCED)
 	// ============================================================
-	if ((currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU) && !g_inLobby && (steamManager.hasOpponent() || (g_isSpectator && steamManager.isConnected()) || (steamManager.isConnected() && steamManager.isMatchStarted()))) {
-		static bool loggedDetection = false;
-		if (!loggedDetection) {
-			ofLogNotice("Network") << "DEBUG: Connection trigger active, currentState=" << currentState;
-			loggedDetection = true;
-		}
-		// Note: Use steamManager.isHost() directly here since isMultiplayer isn't set yet
+	bool canCheckConnection = (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU);
+	if (canCheckConnection && (steamManager.hasOpponent() || (g_isSpectator && steamManager.isConnected()) || (steamManager.isConnected() && steamManager.isMatchStarted()))) {
 		if (steamManager.isHost()) {
 			if (!isMultiplayer) {
-				// --- FIX: Keep sending the handshake every 1 second until the client replies! ---
 				static float lastHandshakeSendTime = 0.0f;
 				if (ofGetElapsedTimef() - lastHandshakeSendTime > 1.0f) {
 					lastHandshakeSendTime = ofGetElapsedTimef();
 
-					if (!waitingForClientHandshake) {
-						ofLogNotice("Network") << "Host: Opponent found. Initiating Handshake.";
-						waitingForClientHandshake = true;
-						// FIX: std::random_device crashes Arch Linux/Proton. Use safe cross-platform seed.
+					if (localSeedComponent == 0) {
 						localSeedComponent = (uint32_t)ofGetSystemTimeMillis() ^ (uint32_t)(ofRandom(0, 1) * 0xFFFFFFFF);
-						myElo = steamManager.getLocalElo();
-					} else {
-						ofLogNotice("Network") << "Host: Handshake retry sent...";
 					}
+					if (myElo <= 0) myElo = steamManager.getLocalElo();
 
 					HandshakePacket pkt = {};
 					pkt.type = PKT_HANDSHAKE;
 					pkt.playerID = 0; // I am Host
-					pkt.seq = 1002; // <--- GAME VERSION ID! 1002
+					pkt.seq = 1002;
 					pkt.seed = localSeedComponent;
-					pkt.elo = myElo;
+					pkt.elo = (myElo > 0) ? myElo : 1000;
 					steamManager.sendPacket(&pkt, sizeof(pkt));
 				}
 			}
@@ -15585,24 +15640,32 @@ void ofApp::update() {
 
 		// CASE B: I AM THE CLIENT OR SPECTATOR
 		else {
-			if (!isMultiplayer && !hasReceivedHandshake) {
+			if (!isMultiplayer && !hasReceivedHandshake && steamManager.hasOpponent()) {
 				static bool loggedWait = false;
 				if (!loggedWait) {
 					ofLogNotice("Network") << "Client: Connected. Negotiating session...";
 					loggedWait = true;
 				}
 
-				// RECONNECT / WAKE-UP PING: Actively send our seed to the Host to provoke a handshake
+				// RECONNECT / WAKE-UP PING: Actively send our SteamID + seed to the Host to provoke a handshake
 				static float lastClientPingTime = 0.0f;
 				if (s_resetClientPingTimer || (ofGetElapsedTimef() - lastClientPingTime > 0.15f)) {
 					s_resetClientPingTimer = false;
 					lastClientPingTime = ofGetElapsedTimef();
 
 					if (localSeedComponent == 0) {
-						// FIX: std::random_device crashes Arch Linux/Proton. Use safe cross-platform seed.
 						localSeedComponent = (uint32_t)ofGetSystemTimeMillis() ^ (uint32_t)(ofRandom(0, 1) * 0xFFFFFFFF);
 					}
 					myElo = steamManager.getLocalElo();
+
+					uint64_t mySid = steamManager.isConnected() ? steamManager.getLocalSteamID().ConvertToUint64() : 0;
+					ChatMessagePacket helloPkt = {};
+					helloPkt.type = PKT_CHAT_MESSAGE;
+					helloPkt.playerID = (myLocalPlayerID == 255) ? 255 : myLocalPlayerID;
+					std::string helloStr = "\aCLIENT_HELLO:" + std::to_string(mySid) + ":" + std::to_string(localSeedComponent);
+					strncpy(helloPkt.message, helloStr.c_str(), sizeof(helloPkt.message) - 1);
+					helloPkt.message[sizeof(helloPkt.message) - 1] = '\0';
+					steamManager.sendPacket(&helloPkt, sizeof(helloPkt));
 
 					HandshakePacket pkt = {};
 					pkt.type = PKT_HANDSHAKE;
@@ -15614,8 +15677,8 @@ void ofApp::update() {
 				}
 			}
 
-			// Continuous spectator snapshot request loop while waiting to enter an active match:
-			if (g_isSpectator && !g_inLobby && isMultiplayer && (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU)) {
+			// Continuous snapshot request loop while a spectator or rejoining player waits to enter an active match:
+			if ((g_isSpectator || steamManager.isMatchStarted()) && !g_inLobby && !isMultiplayer && hasReceivedHandshake && (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU)) {
 				static float lastSpectatorSnapshotReqTime = 0.0f;
 				float nowTime = ofGetElapsedTimef();
 				if (nowTime - lastSpectatorSnapshotReqTime > 1.5f) {
@@ -20108,8 +20171,8 @@ void ofApp::drawMultiplayerMenu() {
 			ofFill();
 
 			int shownCount = std::min(4, std::max(0, lobbies[i].activePlayers));
-			bool watchOnly = lobbies[i].matchStarted || (shownCount >= 4);
-			std::string countStr = std::to_string(shownCount) + "/4  " + (watchOnly ? "Watch" : "Join");
+			std::string actionLabel = lobbies[i].matchStarted ? "In Game" : (shownCount >= 4 ? "Watch" : "Join");
+			std::string countStr = std::to_string(shownCount) + "/4  " + actionLabel;
 			float countW = uiFont.getStringBoundingBox(countStr, 0, 0).width;
 			drawPixelTextBaseline(uiFont, lobbies[i].name, leftX + 8.0f, lY + rowH * 0.72f, kBookBodyScale, ink);
 			drawPixelTextBaseline(uiFont, countStr, leftX + leftW - countW - 8.0f, lY + rowH * 0.72f, kBookBodyScale, hov ? ofColor(25, 120, 35) : ofColor(70, 65, 60));
@@ -21505,12 +21568,14 @@ void ofApp::setupGame() {
 				}
 			}
 
-			p.visualPos = gridToWorld(p.x, p.y);
+			// Clear walls if any default/custom wall happens to be on a corner spawn
+			board[p.x][p.y].hasWall = false;
 			board[p.x][p.y].hasPlayer = true;
+			p.visualPos = gridToWorld(p.x, p.y);
 			players.push_back(p);
 		}
 
-		// Remove keys on tiles where a player starts (unoccupied corners keep their keys)
+		// Remove keys on tiles where any of the 4 players start
 		for (const auto & p : players) {
 			for (int k = (int)floatingKeyInstances.size() - 1; k >= 0; --k) {
 				if (floatingKeyInstances[k].pos.x == p.x && floatingKeyInstances[k].pos.y == p.y) {
@@ -34198,6 +34263,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 					steamManager.sendPacket(&retPkt, sizeof(retPkt));
 
 					if (wasHost) {
+						steamManager.setLobbyActivePlayerCount(-2);
 						broadcastLobbyState(steamManager);
 					}
 				} else {
@@ -34221,6 +34287,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 				s_localRematchOffered = false;
 				s_remoteRematchOffered = false;
 				if (isMultiplayer) {
+					if (isHost()) steamManager.setLobbyActivePlayerCount(-1);
 					steamManager.leaveLobby();
 					isMultiplayer = false;
 					hasReceivedHandshake = false;
@@ -34350,6 +34417,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 		if (button == OF_MOUSE_BUTTON_LEFT && gameOverReturnBtn.inside(x, y)) {
 			if (isMultiplayer) {
+				if (isHost()) steamManager.setLobbyActivePlayerCount(-1);
 				steamManager.leaveLobby();
 				isMultiplayer = false;
 				hasReceivedHandshake = false;
@@ -34459,20 +34527,13 @@ void ofApp::mousePressed(int x, int y, int button) {
 						break;
 					}
 				}
-				if (isMultiplayer && hasHumanOpponents && localStillAlive && !g_isGameOver && !g_isSpectator && myLocalPlayerID != 255) {
-					InputCommandPacket cmd = {};
-					cmd.type = PKT_INPUT_COMMAND;
-					cmd.playerID = myLocalPlayerID;
-					cmd.commandId = 0;
-					cmd.turnNumber = globalTurnCounter;
-					cmd.commandType = CMD_PSEUDO_ACTION;
-					strncpy(cmd.stringData, "Forfeit", sizeof(cmd.stringData) - 1);
-					cmd.stringData[sizeof(cmd.stringData) - 1] = '\0';
-					steamManager.sendPacket(&cmd, sizeof(cmd));
-				} else if (isMultiplayer && !localStillAlive) {
+				if (isMultiplayer && !localStillAlive) {
 					steamManager.disarmLeaverBuster();
 				}
 				if (isMultiplayer) {
+					if (isHost() && (g_isGameOver || !hasHumanOpponents)) {
+						steamManager.setLobbyActivePlayerCount(-1);
+					}
 					s_knownSpectatorSeeds.clear();
 					steamManager.leaveLobby();
 					isMultiplayer = false;
@@ -34845,12 +34906,19 @@ void ofApp::mousePressed(int x, int y, int button) {
 							steamManager.sendPacket(&leavePkt, sizeof(leavePkt));
 						} else if (isHostUser) {
 							s_knownSpectatorSeeds.clear();
+							ChatMessagePacket closePkt = {};
+							closePkt.type = PKT_CHAT_MESSAGE;
+							closePkt.playerID = 0;
+							strncpy(closePkt.message, "\aLOBBY_CLOSED", sizeof(closePkt.message) - 1);
+							steamManager.sendPacket(&closePkt, sizeof(closePkt));
+							steamManager.setLobbyActivePlayerCount(-1);
 						}
 						steamManager.leaveLobby();
 						g_inLobby = false;
 						g_isHostingLobby = false;
 						g_isConnectingToLobby = false;
 						g_isSpectator = false;
+						myLocalPlayerID = 0;
 						isMultiplayer = false;
 						isVsAI = false;
 						isAIvsAI = false;
@@ -34865,8 +34933,13 @@ void ofApp::mousePressed(int x, int y, int button) {
 						executedCommandKeys.clear();
 						skippedOptimisticCommands.clear();
 						g_lobbyPlayers.clear();
+						for (int i = 0; i < 4; ++i) {
+							g_lobbyPlayerSteamIDs[i] = 0;
+							g_lobbyPlayerSeeds[i] = 0;
+						}
 						isChatOpen = false;
 						isChatMinimized = true;
+						steamManager.refreshLobbies();
 						return;
 					}
 
@@ -35098,6 +35171,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 					} else if (mpHostButton.inside(x, y) && steamManager.isConnected()) {
 						clickedUI = true;
 						s_knownSpectatorSeeds.clear();
+						steamManager.leaveLobby();
 						g_isSpectator = false;
 						isMultiplayer = false;
 						isVsAI = false;
@@ -35127,20 +35201,28 @@ void ofApp::mousePressed(int x, int y, int button) {
 						if (myElo <= 0) myElo = 1000;
 
 						g_lobbyPlayers.clear();
+						for (int i = 0; i < 4; ++i) {
+							g_lobbyPlayerSteamIDs[i] = 0;
+							g_lobbyPlayerSeeds[i] = 0;
+						}
 						LobbyPlayer lp;
 						lp.playerID = 0;
 						lp.seed = localSeedComponent;
+						lp.steamID = steamManager.getLocalSteamID().ConvertToUint64();
 						lp.elo = myElo;
 						lp.isReady = true;
 						lp.isBot = false;
 						lp.name = steamManager.isConnected() ? steamManager.getLocalPlayerName() : "Player 1";
 						if (lp.name.empty()) lp.name = "Player 1";
 						g_lobbyPlayers.push_back(lp);
+						g_lobbyPlayerSteamIDs[0] = lp.steamID;
+						g_lobbyPlayerSeeds[0] = lp.seed;
 					} else if (steamManager.isConnected()) {
 						auto lobbies = steamManager.getLobbyList();
 						for (size_t i = 0; i < mpLobbyButtons.size() && i < lobbies.size(); ++i) {
 							if (mpLobbyButtons[i].inside(x, y)) {
 								clickedUI = true;
+								steamManager.leaveLobby();
 								isMultiplayer = false;
 								isVsAI = false;
 								isAIvsAI = false;
@@ -35645,6 +35727,9 @@ void ofApp::mousePressed(int x, int y, int button) {
 			if (s_connectingCancelBtn.inside(x, y)) {
 				steamManager.leaveLobby();
 				g_isConnectingToLobby = false;
+				g_isSpectator = false;
+				hasReceivedHandshake = false;
+				myLocalPlayerID = 0;
 			}
 			return; // Consume click
 		}
@@ -41897,8 +41982,8 @@ bool ofApp::sendInputCommand(InputCommandPacket & cmd, bool applyLocally) {
 			// CRITICAL FIX: Restore Optimistic UI for the Client!
 			// Apply the action locally immediately so there is zero input lag.
 			if (applyLocally) {
-				// Assign a massive fake ID so the local lockstep queue processes it instantly
-				cmd.commandId = 0x7FFFFFFF + cmd.seq;
+				// Stagger by playerID so Client 1, 2, and 3 never collide on fake command IDs
+				cmd.commandId = 0x70000000 + ((uint32_t)myLocalPlayerID * 0x02000000) + cmd.seq;
 				queueInputCommand(cmd);
 				processCommandQueue();
 			}
@@ -53757,6 +53842,12 @@ std::string ofApp::buildSnapshotString() {
 	}
 	ss << "\n";
 
+	ss << "LOBBY_IDS\t" << g_lobbyPlayers.size();
+	for (const auto & lp : g_lobbyPlayers) {
+		ss << "\t" << lp.playerID << "\t" << lp.steamID << "\t" << lp.seed;
+	}
+	ss << "\n";
+
 	// Save graveyard (dead units' decks)
 	ss << "GRAVEYARD\t" << graveyard.size() << "\n";
 	for (const auto & grave : graveyard) {
@@ -53860,6 +53951,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	std::string line;
 
 	bool parseOk = true;
+	bool wasInMenus = (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || g_inLobby);
 
 	// NUCLEAR UI RESET — use centralized interaction state where possible
 	cancelAllTargeting();
@@ -54185,7 +54277,30 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 					lp.isReady = (std::stoi(parts[pIdx++]) != 0);
 					lp.isBot = (std::stoi(parts[pIdx++]) != 0);
 					lp.name = unescapeField(parts[pIdx++]);
+					if (lp.playerID < 4) {
+						lp.steamID = g_lobbyPlayerSteamIDs[lp.playerID];
+						lp.seed = g_lobbyPlayerSeeds[lp.playerID];
+					}
 					g_lobbyPlayers.push_back(lp);
+				}
+			} else if (parts[0] == "LOBBY_IDS" && parts.size() >= 2) {
+				int cnt = std::stoi(parts[1]);
+				int pIdx = 2;
+				for (int i = 0; i < cnt && (pIdx + 2) < (int)parts.size(); ++i) {
+					uint32_t pid = (uint32_t)std::stoul(parts[pIdx++]);
+					uint64_t sid = (uint64_t)std::stoull(parts[pIdx++]);
+					uint32_t sd = (uint32_t)std::stoul(parts[pIdx++]);
+					if (pid < 4) {
+						g_lobbyPlayerSteamIDs[pid] = sid;
+						g_lobbyPlayerSeeds[pid] = sd;
+					}
+					for (auto & lp : g_lobbyPlayers) {
+						if (lp.playerID == pid) {
+							lp.steamID = sid;
+							lp.seed = sd;
+							break;
+						}
+					}
 				}
 			} else if (parts[0] == "OPP_DEC_Q" && parts.size() >= 2) {
 				tmpOppDecisionQueue.clear();
@@ -54968,6 +55083,39 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	// Clear any per-player deck dirty flags
 	for (auto & p : players)
 		p.deckNeedsShuffle = false;
+
+	if (cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_AMNESIA && amnesiaDeckCopy.empty()
+		&& amnesiaTargetPlayerIndex >= 0 && amnesiaTargetPlayerIndex < (int)players.size()) {
+		amnesiaDeckCopy = players[amnesiaTargetPlayerIndex].deck;
+	}
+
+	if (fromNetworkSnapshot && wasInMenus) {
+		ensureModelsLoaded();
+		for (int i = 0; i < 4; ++i) {
+			if (!g_playerCustomSkins[i].empty() && g_playerCustomSkins[i] != "Wizard") {
+				if (g_playerCustomSkins[i] == "2D Knight")
+					load2DKnightSprites();
+				else
+					getOrLoadCustomSkinModel(g_playerCustomSkins[i], this);
+			}
+		}
+		cameraTargetZoom = 32.0f;
+		cameraCurrentZoom = 32.0f;
+		cameraTargetPan = g_boardCenterWorld;
+		cameraCurrentPan = g_boardCenterWorld;
+		isTopDownView = false;
+		cameraShakeTimer = 0.0f;
+		cameraShakeOffset = glm::vec3(0.0f);
+
+		float angle = getCameraAngleForPlayer(myLocalPlayerID);
+		glm::mat4 rot = glm::rotate(glm::mat4(1.0f), glm::radians(angle), glm::vec3(0.0f, 1.0f, 0.0f));
+		glm::vec3 baseOffset(0.0f, cameraCurrentZoom * 1.35f, cameraCurrentZoom * 0.60f + 3.0f);
+		cameraCurrentPos = g_boardCenterWorld + glm::vec3(rot * glm::vec4(baseOffset, 1.0f));
+		cameraCurrentLookAt = g_boardCenterWorld;
+		cam.setPosition(cameraCurrentPos);
+		cam.lookAt(cameraCurrentLookAt);
+		cam.setAspectRatio((float)std::max(1, ofGetWidth()) / (float)std::max(1, ofGetHeight()));
+	}
 
 	ofLogNotice("Snapshot") << "applySnapshotString complete. Players: " << players.size() << " CurrentPlayer: " << currentPlayerIndex;
 }
@@ -57667,6 +57815,12 @@ void ofApp::cleanupGame() {
 	waitingForClientHandshake = false;
 	hostWaitingForClientsReadyStartTime = 0.0f;
 	g_lobbyPlayers.clear();
+	s_seedToSteamID.clear();
+	for (int i = 0; i < 4; ++i) {
+		g_lobbyPlayerSteamIDs[i] = 0;
+		g_lobbyPlayerSeeds[i] = 0;
+	}
+	myLocalPlayerID = 0;
 	s_isCampaignMode = false;
 	s_campaignMatchResultProcessed = false;
 	s_campaignRewardDraftActive = false;
@@ -61570,7 +61724,6 @@ void ofApp::exit() {
 	timeEndPeriod(1); // Release kernel timer precision
 #endif
 
-	// --- INSTANT RESIGN ON ALT+F4 OR WINDOW CLOSE (HUMAN MATCHES ONLY) ---
 	bool hasHumanOpponents = false;
 	for (const auto & lp : g_lobbyPlayers) {
 		if (!lp.isBot && (int)lp.playerID != myLocalPlayerID) {
@@ -61579,17 +61732,8 @@ void ofApp::exit() {
 		}
 	}
 
-	if (isMultiplayer && hasHumanOpponents && !g_isGameOver && !g_isSpectator && myLocalPlayerID != 255) {
-		InputCommandPacket cmd = {};
-		cmd.type = PKT_INPUT_COMMAND;
-		cmd.playerID = myLocalPlayerID;
-		cmd.commandId = 0;
-		cmd.turnNumber = globalTurnCounter;
-		cmd.commandType = CMD_PSEUDO_ACTION;
-		strncpy(cmd.stringData, "Forfeit", sizeof(cmd.stringData) - 1);
-		steamManager.sendPacket(&cmd, sizeof(cmd));
-
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	if (!headless && steamManager.isHost() && (g_inLobby || g_isGameOver || !hasHumanOpponents)) {
+		steamManager.setLobbyActivePlayerCount(-1);
 	}
 
 	// 1. Close network sockets first
@@ -61689,9 +61833,12 @@ void ofApp::processNetworkPackets() {
 
 		PacketHeader * header = (PacketHeader *)buffer.data();
 
-		// Drop unexpected packets if disconnected or desynced (allow lobby packets through while in lobby)
+		// Drop unexpected packets if disconnected or desynced (allow handshake, snapshot, and lobby control packets while joining/rejoining)
 		if ((!isMultiplayer && !g_inLobby) || currentState == STATE_DESYNC) {
-			if (header->type != PKT_HANDSHAKE && header->type != PKT_CLIENT_READY && header->type != PKT_LOBBY_UPDATE) {
+			bool allowPreMatch = (header->type == PKT_HANDSHAKE || header->type == PKT_CLIENT_READY || header->type == PKT_LOBBY_UPDATE
+				|| header->type == PKT_SNAPSHOT_BEGIN || header->type == PKT_SNAPSHOT_CHUNK || header->type == PKT_SNAPSHOT_END
+				|| header->type == PKT_SNAPSHOT_REQUEST || header->type == PKT_CHAT_MESSAGE);
+			if (!allowPreMatch) {
 				continue;
 			}
 		}
@@ -61759,8 +61906,7 @@ void ofApp::processNetworkPackets() {
 						if (lp.playerID == 0) player0SteamName = lp.name;
 						if (lp.playerID == 1) player1SteamName = lp.name;
 					}
-					// Ensure local name for Player 3 or 4 is also updated
-					if (myLocalPlayerID < g_lobbyPlayers.size()) {
+					if (myLocalPlayerID >= 0 && (size_t)myLocalPlayerID < g_lobbyPlayers.size()) {
 						if (myLocalPlayerID == 0)
 							player0SteamName = g_lobbyPlayers[0].name;
 						else if (myLocalPlayerID == 1)
@@ -61789,65 +61935,140 @@ void ofApp::processNetworkPackets() {
 				if (steamManager.isHost()) {
 					if (pkt->playerID == 255 || (pkt->playerID >= 0 && pkt->playerID <= 3)) {
 						int assignedID = -1;
-						// Reconnect check by seed
-						for (auto & lp : g_lobbyPlayers) {
-							if (lp.seed == pkt->seed && lp.playerID != 0) {
-								assignedID = lp.playerID;
-								break;
+
+						// Look up persistent SteamID if received from CLIENT_HELLO
+						uint64_t clientSteamID = 0;
+						auto itSid = s_seedToSteamID.find(pkt->seed);
+						if (itSid != s_seedToSteamID.end()) {
+							clientSteamID = itSid->second;
+						}
+
+						// Priority A: Match by persistent SteamID64 (survives game restart)
+						if (clientSteamID != 0) {
+							for (auto & lp : g_lobbyPlayers) {
+								if (!lp.isBot && (int)lp.playerID != myLocalPlayerID && lp.steamID == clientSteamID) {
+									assignedID = lp.playerID;
+									lp.seed = pkt->seed; // update session seed
+									break;
+								}
+							}
+							if (assignedID == -1) {
+								for (int i = 0; i < 4; ++i) {
+									if (i != myLocalPlayerID && g_lobbyPlayerSteamIDs[i] == clientSteamID) {
+										assignedID = i;
+										break;
+									}
+								}
 							}
 						}
 
-						// Assign new ID or reuse stale unready placeholder (or spectate if match already started)
+						// Priority B: Match by local session seed
+						if (assignedID == -1) {
+							for (auto & lp : g_lobbyPlayers) {
+								if (lp.seed == pkt->seed && (int)lp.playerID != myLocalPlayerID) {
+									assignedID = lp.playerID;
+									break;
+								}
+							}
+						}
+
+						// Priority C: Match an active wizard in-game marked as disconnected
+						if (assignedID == -1 && isMultiplayer) {
+							for (const auto & p : players) {
+								if (!p.isMinion && p.health > 0 && p.playerID != myLocalPlayerID) {
+									bool hasConn = false;
+									if (p.playerID < 4 && g_lobbyPlayerSteamIDs[p.playerID] != 0) {
+										hasConn = (steamManager.findConnectionForSteamID(g_lobbyPlayerSteamIDs[p.playerID]) != k_HSteamNetConnection_Invalid);
+									}
+									if (!hasConn) {
+										assignedID = p.playerID;
+										break;
+									}
+								}
+							}
+						}
+
+						// If still not recognized:
 						if (assignedID == -1) {
 							if (isMultiplayer) {
-								assignedID = 255; // Match already started; join as Spectator
+								assignedID = 255; // Active match in progress: enter as Spectator
 							} else {
-								// Check if an unready placeholder slot exists to reuse before creating a new slot
+								// Reclaim placeholder slot in pre-game lobby if available
 								for (size_t i = 1; i < g_lobbyPlayers.size(); i++) {
 									if (g_lobbyPlayers[i].name.rfind("Player ", 0) == 0 && !g_lobbyPlayers[i].isReady) {
 										assignedID = g_lobbyPlayers[i].playerID;
 										g_lobbyPlayers[i].seed = pkt->seed;
+										if (clientSteamID != 0) g_lobbyPlayers[i].steamID = clientSteamID;
 										break;
 									}
 								}
 
 								if (assignedID == -1) {
-									if (g_lobbyPlayers.size() < 4) { // Max 4 Players
+									if (g_lobbyPlayers.size() < 4) {
 										assignedID = (int)g_lobbyPlayers.size();
 										LobbyPlayer lp;
 										lp.playerID = assignedID;
 										lp.seed = pkt->seed;
+										lp.steamID = clientSteamID;
 										lp.elo = (pkt->elo > 0) ? (int)pkt->elo : 1000;
 										lp.isReady = false;
 										lp.isBot = false;
 										lp.name = "Player " + std::to_string(assignedID + 1);
 										g_lobbyPlayers.push_back(lp);
 									} else {
-										assignedID = 255; // Spectator
+										assignedID = 255; // Lobby full: Spectator
 									}
 								}
 							}
 						}
 
-						// If assigned as spectator, move connection to the spectator pool
+						// Separate connection socket into spectator or active duelist pool
+						HSteamNetConnection clientConn = k_HSteamNetConnection_Invalid;
+						if (clientSteamID != 0) {
+							clientConn = steamManager.findConnectionForSteamID(clientSteamID);
+						}
 						if (assignedID == 255) {
-							steamManager.markLastClientAsSpectator();
+							if (clientConn != k_HSteamNetConnection_Invalid) {
+								steamManager.markConnectionAsSpectator(clientConn);
+							} else {
+								steamManager.markLastClientAsSpectator();
+							}
+						} else {
+							// Legitimate rejoining player: ensure they are in the active client pool, NOT spectator pool
+							if (clientConn != k_HSteamNetConnection_Invalid) {
+								auto itSpec = std::find(g_spectatorConnections.begin(), g_spectatorConnections.end(), clientConn);
+								if (itSpec != g_spectatorConnections.end()) {
+									g_spectatorConnections.erase(itSpec);
+								}
+								if (std::find(g_activeClientConnections.begin(), g_activeClientConnections.end(), clientConn) == g_activeClientConnections.end()) {
+									g_activeClientConnections.push_back(clientConn);
+								}
+							}
 						}
 
-						// Ensure Host's own Steam name is saved in lobby entry 0
+						// Ensure Host info is accurately stored
 						if (!g_lobbyPlayers.empty() && g_lobbyPlayers[0].playerID == 0) {
 							std::string hostName = steamManager.getLocalPlayerName();
 							if (!hostName.empty()) g_lobbyPlayers[0].name = hostName;
+							if (g_lobbyPlayers[0].steamID == 0 && steamManager.isConnected()) {
+								g_lobbyPlayers[0].steamID = steamManager.getLocalSteamID().ConvertToUint64();
+							}
 						}
 
-						if (assignedID >= 0 && assignedID < 4 && pkt->elo > 0) {
-							g_lobbyPlayerElos[assignedID] = (int)pkt->elo;
-							for (auto & lp : g_lobbyPlayers) {
-								if ((int)lp.playerID == assignedID) {
-									lp.elo = (int)pkt->elo;
-									break;
+						if (assignedID >= 0 && assignedID < 4) {
+							if (pkt->elo > 0) {
+								g_lobbyPlayerElos[assignedID] = (int)pkt->elo;
+								for (auto & lp : g_lobbyPlayers) {
+									if ((int)lp.playerID == assignedID) {
+										lp.elo = (int)pkt->elo;
+										break;
+									}
 								}
 							}
+							if (clientSteamID != 0) {
+								g_lobbyPlayerSteamIDs[assignedID] = clientSteamID;
+							}
+							g_lobbyPlayerSeeds[assignedID] = pkt->seed;
 						}
 
 						if (myElo <= 0 && steamManager.isConnected()) {
@@ -61855,22 +62076,36 @@ void ofApp::processNetworkPackets() {
 							if (fetched > 0) myElo = fetched;
 						}
 
-						// Echo seed and send assigned ID back to client
+						// Echo seed and assigned ID back to client
 						HandshakePacket reply = {};
 						reply.type = PKT_HANDSHAKE;
 						reply.playerID = assignedID;
 						reply.seq = 1002;
 						reply.seed = pkt->seed;
 						reply.elo = (myElo > 0) ? myElo : 1000;
-						steamManager.sendPacket(&reply, sizeof(reply));
+						if (clientConn != k_HSteamNetConnection_Invalid) {
+							steamManager.sendPacketToConnection(clientConn, &reply, sizeof(reply));
+						} else {
+							steamManager.sendPacket(&reply, sizeof(reply));
+						}
 
-						broadcastLobbyState(steamManager);
+						// If match is active, send authoritative game snapshot directly to rejoining player
+						if (isMultiplayer) {
+							sendSnapshotToClient(true, clientConn);
+						} else {
+							broadcastLobbyState(steamManager);
+						}
 					}
 				}
 				// 2. CLIENT RECEIVES ASSIGNED ID FROM HOST
 				else if (!steamManager.isHost() && pkt->seed == localSeedComponent && !hasReceivedHandshake) {
 					myLocalPlayerID = pkt->playerID;
-					if (myLocalPlayerID == 255) g_isSpectator = true;
+					if (myLocalPlayerID == 255) {
+						g_isSpectator = true;
+					} else {
+						g_isSpectator = false;
+					}
+
 					if (pkt->elo > 0) {
 						opponentElo = (int)pkt->elo;
 						g_lobbyPlayerElos[0] = (int)pkt->elo;
@@ -61880,13 +62115,18 @@ void ofApp::processNetworkPackets() {
 					gameplaySeededByHost = true;
 					g_isConnectingToLobby = false;
 
-					// Open the lobby view
-					g_inLobby = true;
-					currentState = STATE_MULTIPLAYER_MENU;
-					isChatOpen = true;
-					isChatMinimized = false;
+					// If match is already in progress, stay in menu waiting for the incoming snapshot
+					if (steamManager.isMatchStarted()) {
+						g_inLobby = false;
+						addGameLog("Rejoining match in progress... Receiving game snapshot.");
+					} else {
+						g_inLobby = true;
+						currentState = STATE_MULTIPLAYER_MENU;
+						isChatOpen = true;
+						isChatMinimized = false;
+					}
 
-					// Sync our Steam name, skin, ELO & level with the host
+					// Sync Steam name, skin, ELO & level with the host
 					std::string myName = steamManager.getLocalPlayerName();
 					if (myName.empty()) myName = "Player " + std::to_string(myLocalPlayerID + 1);
 					ChatMessagePacket syncPkt = {};
@@ -61975,6 +62215,79 @@ void ofApp::processNetworkPackets() {
 						if (!found) {
 							s_availableMaps.push_back(mapName);
 							s_onlineMapIndex = (int)s_availableMaps.size() - 1;
+						}
+					}
+					continue;
+				}
+				// Client Hello: registers persistent SteamID64 with the handshake seed
+				if (strncmp(pkt->message, "\aCLIENT_HELLO:", 14) == 0) {
+					std::string rest = std::string(pkt->message + 14);
+					size_t colon = rest.find(':');
+					if (colon != std::string::npos) {
+						try {
+							uint64_t sID = std::stoull(rest.substr(0, colon));
+							uint32_t sSeed = (uint32_t)std::stoul(rest.substr(colon + 1));
+							s_seedToSteamID[sSeed] = sID;
+						} catch (...) { }
+					}
+					continue;
+				}
+
+				// Host closed the lobby while players were in pre-game
+				if (strncmp(pkt->message, "\aLOBBY_CLOSED", 13) == 0) {
+					if (!steamManager.isHost()) {
+						steamManager.leaveLobby();
+						g_inLobby = false;
+						g_isConnectingToLobby = false;
+						g_isSpectator = false;
+						hasReceivedHandshake = false;
+						myLocalPlayerID = 0;
+						g_lobbyPlayers.clear();
+						isChatOpen = false;
+						isChatMinimized = true;
+						addGameLog("Host closed the lobby.");
+					}
+					continue;
+				}
+
+				// Client left pre-game lobby: remove them from host's roster and update peers
+				if (strncmp(pkt->message, "\aLEAVE_LOBBY", 12) == 0) {
+					int leavingID = (int)pkt->playerID;
+					if (steamManager.isHost() && !isMultiplayer) {
+						for (auto it = g_lobbyPlayers.begin(); it != g_lobbyPlayers.end(); ++it) {
+							if ((int)it->playerID == leavingID && !it->isBot) {
+								if (leavingID < 4) {
+									g_lobbyPlayerSteamIDs[leavingID] = 0;
+									g_lobbyPlayerSeeds[leavingID] = 0;
+									g_lobbyPlayerSkins[leavingID] = "Wizard";
+								}
+								addGameLog(it->name + " left the lobby.");
+								g_lobbyPlayers.erase(it);
+								break;
+							}
+						}
+						broadcastLobbyState(steamManager);
+					}
+					continue;
+				}
+
+				// Synchronize persistent SteamIDs and seeds across all clients
+				if (strncmp(pkt->message, "\aLOBBY_IDS:", 11) == 0) {
+					std::stringstream sss(std::string(pkt->message + 11));
+					std::string tok;
+					for (int si = 0; si < 4 && std::getline(sss, tok, ','); ++si) {
+						size_t colon = tok.find(':');
+						if (colon != std::string::npos) {
+							try {
+								g_lobbyPlayerSteamIDs[si] = (uint64_t)std::stoull(tok.substr(0, colon));
+								g_lobbyPlayerSeeds[si] = (uint32_t)std::stoul(tok.substr(colon + 1));
+							} catch (...) { }
+						}
+					}
+					for (auto & lp : g_lobbyPlayers) {
+						if (lp.playerID < 4) {
+							lp.steamID = g_lobbyPlayerSteamIDs[lp.playerID];
+							lp.seed = g_lobbyPlayerSeeds[lp.playerID];
 						}
 					}
 					continue;
@@ -62221,15 +62534,15 @@ void ofApp::processNetworkPackets() {
 			if (header->type == PKT_SNAPSHOT_REQUEST) {
 				if (buffer.size() < sizeof(SnapshotRequestPacket)) continue;
 				SnapshotRequestPacket * rp = (SnapshotRequestPacket *)header;
-				// If requested by a spectator, send only to their socket connection
-				HSteamNetConnection specConn = k_HSteamNetConnection_Invalid;
+				HSteamNetConnection targetConn = k_HSteamNetConnection_Invalid;
 				if (rp->playerID == 255) {
-					// Look up spectator socket
 					if (!g_spectatorConnections.empty()) {
-						specConn = g_spectatorConnections.back();
+						targetConn = g_spectatorConnections.back();
 					}
+				} else if (rp->playerID < 4 && g_lobbyPlayerSteamIDs[rp->playerID] != 0) {
+					targetConn = steamManager.findConnectionForSteamID(g_lobbyPlayerSteamIDs[rp->playerID]);
 				}
-				sendSnapshotToClient(true, specConn);
+				sendSnapshotToClient(true, targetConn);
 				continue;
 			}
 
