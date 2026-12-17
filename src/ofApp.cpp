@@ -2771,11 +2771,48 @@ static void triggerRockCrushVfx(const glm::vec3 & worldPos, const glm::ivec2 & t
 }
 
 static void loadKeyPickupVfx() {
-	if (s_keyPickupVfxLoaded) return;
-	s_keyPickupVfxLoaded = true;
-	loadVfxImageSafe(s_keyPickupGoldSheet, "Board/VFX/Key Pickup/keypickup.png", GL_NEAREST);
-	loadVfxImageSafe(s_keyPickupSilverSheet, "Board/VFX/Key Pickup/keypickupsilver.png", GL_NEAREST);
-	loadVfxImageSafe(s_keyPickupBronzeSheet, "Board/VFX/Key Pickup/keypickupbronze.png", GL_NEAREST);
+	if (s_keyPickupVfxLoaded && s_keyPickupGoldSheet.isAllocated() && s_keyPickupSilverSheet.isAllocated() && s_keyPickupBronzeSheet.isAllocated()) return;
+
+	auto loadSheetVariants = [](ofImage & img, const std::vector<std::string> & candidates, const std::string & token) {
+		if (img.isAllocated()) return;
+		for (const auto & rel : candidates) {
+			loadVfxImageSafe(img, rel, GL_NEAREST);
+			if (img.isAllocated()) return;
+		}
+
+		// Directory scan fallback for case-insensitive matching (handles .PNG, CamelCase, spaces, underscores)
+		const std::string dirs[4] = {
+			ofToDataPath("Board/VFX/Key Pickup", true),
+			"Board/VFX/Key Pickup",
+			"data/Board/VFX/Key Pickup",
+			"bin/data/Board/VFX/Key Pickup"
+		};
+		for (const auto & d : dirs) {
+			ofDirectory dir(d);
+			if (!dir.exists()) continue;
+			dir.allowExt("png");
+			dir.allowExt("PNG");
+			dir.listDir();
+			for (size_t i = 0; i < dir.size(); ++i) {
+				std::string nameLower = ofToLower(dir.getName(i));
+				if (nameLower.find(token) != std::string::npos) {
+					loadVfxImageSafe(img, dir.getPath(i), GL_NEAREST);
+					if (img.isAllocated()) return;
+				}
+			}
+		}
+	};
+
+	loadSheetVariants(s_keyPickupGoldSheet, { "Board/VFX/Key Pickup/keypickup.png", "Board/VFX/Key Pickup/keypickup.PNG", "Board/VFX/Key Pickup/KeyPickup.png", "Board/VFX/Key Pickup/KeyPickup.PNG", "Board/VFX/Key Pickup/keypickupgold.png", "Board/VFX/Key Pickup/keypickupgold.PNG", "Board/VFX/Key Pickup/keypickup_gold.png", "Board/VFX/Key Pickup/gold.png" }, "gold");
+	if (!s_keyPickupGoldSheet.isAllocated()) {
+		loadVfxImageSafe(s_keyPickupGoldSheet, "Board/VFX/Key Pickup/keypickup.png", GL_NEAREST);
+	}
+
+	loadSheetVariants(s_keyPickupSilverSheet, { "Board/VFX/Key Pickup/keypickupsilver.png", "Board/VFX/Key Pickup/keypickupsilver.PNG", "Board/VFX/Key Pickup/keypickupSilver.png", "Board/VFX/Key Pickup/keypickupSilver.PNG", "Board/VFX/Key Pickup/KeyPickupSilver.png", "Board/VFX/Key Pickup/KeyPickupSilver.PNG", "Board/VFX/Key Pickup/keypickup_silver.png", "Board/VFX/Key Pickup/silver.png" }, "silver");
+
+	loadSheetVariants(s_keyPickupBronzeSheet, { "Board/VFX/Key Pickup/keypickupbronze.png", "Board/VFX/Key Pickup/keypickupbronze.PNG", "Board/VFX/Key Pickup/keypickupBronze.png", "Board/VFX/Key Pickup/keypickupBronze.PNG", "Board/VFX/Key Pickup/KeyPickupBronze.png", "Board/VFX/Key Pickup/KeyPickupBronze.PNG", "Board/VFX/Key Pickup/keypickup_bronze.png", "Board/VFX/Key Pickup/keypickup bronze.png", "Board/VFX/Key Pickup/bronze.png" }, "bronze");
+
+	s_keyPickupVfxLoaded = s_keyPickupGoldSheet.isAllocated() && s_keyPickupSilverSheet.isAllocated() && s_keyPickupBronzeSheet.isAllocated();
 	ofLogNotice("VFX") << "Loaded Key Pickup VFX: gold=" << (s_keyPickupGoldSheet.isAllocated() ? "YES" : "NO")
 					   << " silver=" << (s_keyPickupSilverSheet.isAllocated() ? "YES" : "NO")
 					   << " bronze=" << (s_keyPickupBronzeSheet.isAllocated() ? "YES" : "NO");
@@ -4521,6 +4558,8 @@ static void SafeDrawText(const ofTrueTypeFont & font, const std::string & text, 
 	TEXT_PASS_END()
 }
 
+extern std::vector<HSteamNetConnection> g_activeClientConnections;
+extern std::vector<HSteamNetConnection> g_spectatorConnections;
 extern bool g_isSpectator;
 
 // Path constants
@@ -4581,6 +4620,18 @@ struct LobbyPlayer {
 
 std::vector<LobbyPlayer> g_lobbyPlayers;
 bool g_inLobby = false;
+static std::set<uint32_t> s_knownSpectatorSeeds;
+
+static int getLeftSideHudOwnerID(int localID, const std::deque<Player> & players) {
+	if (localID != 255) return localID;
+	for (const auto & p : players) {
+		if (!p.isMinion && p.playerID == 0 && p.health > 0) return 0;
+	}
+	for (const auto & p : players) {
+		if (!p.isMinion && p.health > 0) return p.playerID;
+	}
+	return 0;
+}
 
 static int getLocalFogViewerID(bool isMultiplayer, int myLocalPlayerID, bool isVsAI, bool isAIvsAI, int currentPlayerIndex, const std::deque<Player> & players) {
 	static int s_lastHumanViewerID = 0;
@@ -5779,6 +5830,7 @@ struct LobbyUpdatePacket {
 
 void broadcastLobbyState(SteamManager & steamManager) {
 	if (!steamManager.isHost()) return;
+	steamManager.setLobbyActivePlayerCount((int)g_lobbyPlayers.size());
 
 	// Broadcast active map selection to peers via Chat packet
 	if (!s_availableMaps.empty() && s_onlineMapIndex < (int)s_availableMaps.size()) {
@@ -5862,6 +5914,7 @@ void broadcastLobbyState(SteamManager & steamManager) {
 }
 // --- PHASE 2 HELPERS ---
 std::string getPlayerNameByID(int id) {
+	if (id == 255) return "Spectator";
 	for (const auto & lp : g_lobbyPlayers) {
 		if ((int)lp.playerID == id) return lp.name;
 	}
@@ -5875,9 +5928,8 @@ std::string getPlayerNameByID(int id) {
 
 float getCameraAngleForPlayer(int playerID) {
 	// Rotates the camera perfectly around the center of the board
-	if (playerID == 0 || playerID == 2) return 0.0f; // Normal View
-	if (playerID == 1 || playerID == 3) return 180.0f; // Flipped View
-	return 0.0f; // Spectators default to P0 view
+	if (playerID == 1 || playerID == 3) return 180.0f; // P2 (Top-Right) & P4 (Top-Left) rotate 180
+	return 0.0f; // P1 (Bottom-Left), P3 (Bottom-Right), & Spectators (255)
 }
 // ------------------------------
 void ofApp::triggerCameraShake(float intensity, float duration) {
@@ -7410,6 +7462,9 @@ static int choosePlayedCardDisplaySide(int casterPlayerIndex, const std::deque<P
 		0.0f,
 		(caster.y - BOARD_HEIGHT / 2.0f) * tileSize + (tileSize / 2.0f));
 	glm::vec3 screenPos = activeCam.worldToScreen(worldPos);
+	if (myLocalPlayerID == 2 || myLocalPlayerID == 3) {
+		screenPos.x = (float)ofGetWidth() - screenPos.x;
+	}
 
 	if (screenPos.z >= 0.0f && screenPos.z <= 1.0f && !std::isnan(screenPos.x) && !std::isnan(screenPos.y)) {
 		PlayedCardDisplaySlotLayout leftLay = computePlayedCardDisplayLayout(0, turnTimerEnabled, timerStateVisible);
@@ -9049,19 +9104,19 @@ static glm::vec3 getInitiativeDieWorldPos(int playerID, int totalPlayers, float 
 	}
 
 	// 3 or 4 Players: Dedicated corner of the invisible square matching starting positions
-	// P0: Bottom-Left (South-West)
-	// P1: Top-Left    (North-West)
-	// P2: Top-Right   (North-East)
-	// P3: Bottom-Right(South-East)
+	// P1 (id 0): Bottom-Left  (South-West)
+	// P2 (id 1): Top-Right    (North-East)
+	// P3 (id 2): Bottom-Right (South-East)
+	// P4 (id 3): Top-Left     (North-West)
 	switch (playerID) {
 	case 0:
 		return g_boardCenterWorld + glm::vec3(-d, diceY, d);
 	case 1:
-		return g_boardCenterWorld + glm::vec3(-d, diceY, -d);
-	case 2:
 		return g_boardCenterWorld + glm::vec3(d, diceY, -d);
-	case 3:
+	case 2:
 		return g_boardCenterWorld + glm::vec3(d, diceY, d);
+	case 3:
+		return g_boardCenterWorld + glm::vec3(-d, diceY, -d);
 	default:
 		return g_boardCenterWorld + glm::vec3(0.0f, diceY, 0.0f);
 	}
@@ -10438,6 +10493,40 @@ void ofApp::handleOwnerForfeit(int loserOwnerId, const std::string & reason) {
 		if (owner == loserOwnerId && p.health > 0) {
 			p.health = 0;
 		}
+	}
+
+	int aliveMainCount = 0;
+	for (const auto & p : players) {
+		if (!p.isMinion && p.health > 0) aliveMainCount++;
+	}
+
+	bool inInitialDraft = (currentState == STATE_DRAFTING || (currentState == STATE_PAUSED && pausedFromState == STATE_DRAFTING)) && !isInGameDraft && !initialDraftComplete;
+	if (inInitialDraft && aliveMainCount > 1) {
+		int curDraftOwner = (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size())
+			? (players[draftPlayerIndex].isMinion ? players[draftPlayerIndex].ownerID : players[draftPlayerIndex].playerID)
+			: -1;
+		if (curDraftOwner == loserOwnerId) {
+			draftNextScheduled = false;
+			draftEndScheduled = false;
+			currentDraftingOrderIndex++;
+			while (currentDraftingOrderIndex < (int)matchTurnOrder.size()) {
+				int nextIdx = findPlayerIndexByID(matchTurnOrder[currentDraftingOrderIndex]);
+				if (nextIdx >= 0 && players[nextIdx].health > 0) {
+					draftPlayerIndex = nextIdx;
+					draftStage = 0;
+					generateDraftOptions(1);
+					return;
+				}
+				currentDraftingOrderIndex++;
+			}
+			initialDraftComplete = true;
+			if (currentState == STATE_PAUSED)
+				pausedFromState = STATE_GAMEPLAY;
+			else
+				currentState = STATE_GAMEPLAY;
+			requestStartNewTurn();
+		}
+		return;
 	}
 
 	// Force the game out of draft/initiative states so gameplay can resume (or end)
@@ -14072,9 +14161,20 @@ std::string ofApp::getPlayerDisplayName(int index) {
 	return prefix + " " + ofToString(ord);
 }
 void ofApp::updateStateMachine() {
+	if (g_inLobby && !steamManager.isHost() && !g_isSimulatedMultiplayer && hasReceivedHandshake) {
+		if (!steamManager.isConnected() || !steamManager.hasOpponent() || steamManager.checkAndClearDisconnectFlag()) {
+			steamManager.leaveLobby();
+			g_inLobby = false;
+			g_isConnectingToLobby = false;
+			g_isSpectator = false;
+			hasReceivedHandshake = false;
+			g_lobbyPlayers.clear();
+			addGameLog("Host closed the lobby.");
+		}
+	}
+
 	// Disconnection / reconnection handling (multiplayer)
-	if (isMultiplayer && !g_isSimulatedMultiplayer) {
-		// Only check for disconnection if there are other human players in the game
+	if (isMultiplayer && !g_isSimulatedMultiplayer) { // Only check for disconnection if there are other human players in the game
 		bool hasHumanOpponents = false;
 		for (const auto & lp : g_lobbyPlayers) {
 			if (!lp.isBot && (int)lp.playerID != myLocalPlayerID) {
@@ -14089,8 +14189,8 @@ void ofApp::updateStateMachine() {
 		if (!matchHadHumanOpponents && !hasHumanOpponents) {
 			isDisconnected = false;
 		} else {
-			// HOST MIGRATION: If host disconnected, promote next valid client to host
-			if (!isHost() && !steamManager.hasOpponent() && steamManager.isConnected()) {
+			// HOST MIGRATION: If host disconnected, promote next valid active client to host (never a spectator)
+			if (!isHost() && !g_isSpectator && myLocalPlayerID != 255 && !steamManager.hasOpponent() && steamManager.isConnected()) {
 				if (steamManager.isLocalLobbyOwner()) {
 					ofLogNotice("Network") << "HOST MIGRATION: Host disconnected. Promoting local client to Host.";
 					steamManager.becomeHost();
@@ -14099,9 +14199,11 @@ void ofApp::updateStateMachine() {
 				}
 			}
 
-			if (matchHadHumanOpponents) {
+			if (g_isSpectator || myLocalPlayerID == 255) {
+				isDisconnected = !steamManager.isConnected() || !steamManager.hasOpponent();
+			} else if (matchHadHumanOpponents) {
 				// In matches that had human opponents, disconnects require defeat of remaining bots or trigger penalty
-				isDisconnected = g_isSpectator ? !steamManager.isConnected() : !steamManager.hasOpponent();
+				isDisconnected = !steamManager.hasOpponent();
 			}
 		}
 
@@ -14591,7 +14693,7 @@ void ofApp::update() {
 	}
 
 	// --- MATCH PROGRESSION & XP AWARDING (ALL MATCHES) ---
-	if (g_isGameOver && !progressionAwardedThisMatch && currentState != STATE_DESYNC) {
+	if (g_isGameOver && !progressionAwardedThisMatch && currentState != STATE_DESYNC && !g_isSpectator && myLocalPlayerID != 255 && !isReplayMode) {
 		progressionAwardedThisMatch = true;
 		if (!headless) {
 			int localChkID = (myLocalPlayerID >= 0 && myLocalPlayerID <= 3) ? myLocalPlayerID : 0;
@@ -15510,25 +15612,10 @@ void ofApp::update() {
 					pkt.elo = myElo;
 					steamManager.sendPacket(&pkt, sizeof(pkt));
 				}
-
-				// Only transition to Spectator if we explicitly joined as a spectator from the menu
-				if (g_isSpectator) {
-					ofLogNotice("Spectator") << "Joining as spectator and requesting snapshot...";
-					myLocalPlayerID = 255; // Keep 255 so we don't collide with Player 2 (3rd player)
-					isMultiplayer = true;
-					hasReceivedHandshake = true;
-					g_isConnectingToLobby = false;
-
-					// Request state immediately
-					SnapshotRequestPacket req = {};
-					req.type = PKT_SNAPSHOT_REQUEST;
-					req.playerID = myLocalPlayerID;
-					steamManager.sendPacket(&req, sizeof(req));
-				}
 			}
 
-			// Continuous spectator snapshot request loop while still in the menu:
-			if (g_isSpectator && isMultiplayer && (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU)) {
+			// Continuous spectator snapshot request loop while waiting to enter an active match:
+			if (g_isSpectator && !g_inLobby && isMultiplayer && (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU)) {
 				static float lastSpectatorSnapshotReqTime = 0.0f;
 				float nowTime = ofGetElapsedTimef();
 				if (nowTime - lastSpectatorSnapshotReqTime > 1.5f) {
@@ -17325,10 +17412,17 @@ void ofApp::draw() {
 				for (int i = matchPlacementOrder.size() - 1; i >= 0; --i) {
 					displayOrder.push_back(matchPlacementOrder[i]);
 				}
-				int maxPlayers = !g_lobbyPlayers.empty() ? (int)g_lobbyPlayers.size() : 2;
-				for (int pID = 0; pID < maxPlayers; pID++) {
-					if (std::find(displayOrder.begin(), displayOrder.end(), pID) == displayOrder.end()) {
-						displayOrder.push_back(pID);
+				if (!g_lobbyPlayers.empty()) {
+					for (const auto & lp : g_lobbyPlayers) {
+						if (std::find(displayOrder.begin(), displayOrder.end(), (int)lp.playerID) == displayOrder.end()) {
+							displayOrder.push_back((int)lp.playerID);
+						}
+					}
+				} else {
+					for (int pID = 0; pID < 2; pID++) {
+						if (std::find(displayOrder.begin(), displayOrder.end(), pID) == displayOrder.end()) {
+							displayOrder.push_back(pID);
+						}
 					}
 				}
 
@@ -20013,7 +20107,9 @@ void ofApp::drawMultiplayerMenu() {
 			ofDrawRectRounded(lRect, 4.0f);
 			ofFill();
 
-			std::string countStr = std::to_string(lobbies[i].numPlayers) + "/4  " + (lobbies[i].numPlayers >= 4 ? "Watch" : "Join");
+			int shownCount = std::min(4, std::max(0, lobbies[i].activePlayers));
+			bool watchOnly = lobbies[i].matchStarted || (shownCount >= 4);
+			std::string countStr = std::to_string(shownCount) + "/4  " + (watchOnly ? "Watch" : "Join");
 			float countW = uiFont.getStringBoundingBox(countStr, 0, 0).width;
 			drawPixelTextBaseline(uiFont, lobbies[i].name, leftX + 8.0f, lY + rowH * 0.72f, kBookBodyScale, ink);
 			drawPixelTextBaseline(uiFont, countStr, leftX + leftW - countW - 8.0f, lY + rowH * 0.72f, kBookBodyScale, hov ? ofColor(25, 120, 35) : ofColor(70, 65, 60));
@@ -21201,7 +21297,7 @@ void ofApp::setupGame() {
 			}
 		}
 
-		if (hasHumanOpponent) {
+		if (hasHumanOpponent && !g_isSpectator && myLocalPlayerID != 255) {
 			persistCrashReason("setupGame", "Before armLeaverBuster");
 			steamManager.armLeaverBuster(opponentElo);
 			ofLogNotice("Setup") << "LeaverBuster armed against human opponent (Rating: " << opponentElo << ")";
@@ -21396,16 +21492,16 @@ void ofApp::setupGame() {
 			} else {
 				if (p.playerID == 0) {
 					p.x = 0;
-					p.y = BOARD_HEIGHT - 1;
+					p.y = BOARD_HEIGHT - 1; // Player 1: Bottom-Left
 				} else if (p.playerID == 1) {
-					p.x = 0;
-					p.y = 0;
+					p.x = BOARD_WIDTH - 1;
+					p.y = 0; // Player 2: Top-Right
 				} else if (p.playerID == 2) {
 					p.x = BOARD_WIDTH - 1;
-					p.y = 0;
+					p.y = BOARD_HEIGHT - 1; // Player 3: Bottom-Right
 				} else if (p.playerID == 3) {
-					p.x = BOARD_WIDTH - 1;
-					p.y = BOARD_HEIGHT - 1;
+					p.x = 0;
+					p.y = 0; // Player 4: Top-Left
 				}
 			}
 
@@ -21740,8 +21836,9 @@ void ofApp::prepareGameVisualState() {
 			glm::vec3 fwd = glm::normalize(fwdXZ);
 			glm::vec3 rht = glm::normalize(glm::cross(fwd, glm::vec3(0.0f, 1.0f, 0.0f)));
 
+			float mirrorSign = shouldMirrorCamera() ? -1.0f : 1.0f;
 			float panSpeed = TILE_SIZE * 5.0f * std::clamp(settingsCameraSensitivity, 0.4f, 2.5f);
-			cameraTargetPan += (rht * moveInput.x + fwd * moveInput.y) * (panSpeed * deltaTime);
+			cameraTargetPan += (rht * (moveInput.x * mirrorSign) + fwd * moveInput.y) * (panSpeed * deltaTime);
 
 			float maxPanX = BOARD_WIDTH * TILE_SIZE * 0.45f;
 			float maxPanZ = BOARD_HEIGHT * TILE_SIZE * 0.45f;
@@ -22051,7 +22148,7 @@ void ofApp::prepareGameVisualState() {
 		glm::vec2 centerPos(ofGetWidth() * 0.5f, ofGetHeight() * 0.5f);
 		if (elapsed < kCardShowcaseFlyInSec) {
 			float t = ofMap(elapsed, 0.0f, kCardShowcaseFlyInSec, 0.0f, 1.0f, true);
-			anim.currentPos = glm::mix(glm::vec2(getActiveCamera().worldToScreen(anim.startPos)), centerPos, t);
+			anim.currentPos = glm::mix(glm::vec2(projectWorldToScreen(anim.startPos)), centerPos, t);
 			anim.currentScale = ofLerp(0.7f, kCardShowcaseCenterScale, t);
 			anim.currentAlpha = ofLerp(0.0f, 255.0f, t);
 		} else if (elapsed < kCardShowcaseFlyInSec + kCardShowcaseHoldSec) {
@@ -22145,7 +22242,7 @@ void ofApp::prepareGameVisualState() {
 		if (anim.startIsScreenSpace)
 			start2D = glm::vec2(anim.startPos.x, anim.startPos.y);
 		else
-			start2D = glm::vec2((float)getActiveCamera().worldToScreen(anim.startPos).x, (float)getActiveCamera().worldToScreen(anim.startPos).y);
+			start2D = glm::vec2((float)projectWorldToScreen(anim.startPos).x, (float)projectWorldToScreen(anim.startPos).y);
 		float minY = 40.0f;
 		float maxY = ofGetHeight() - 80.0f;
 		start2D.y = ofClamp(start2D.y, minY, maxY);
@@ -22594,7 +22691,7 @@ void ofApp::prepareGameVisualState() {
 	std::vector<int> p1_minionIndices;
 
 	int fogViewerID = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
-	int leftSideOwnerID = (myLocalPlayerID != 255) ? myLocalPlayerID : 0;
+	int leftSideOwnerID = getLeftSideHudOwnerID(myLocalPlayerID, players);
 	for (int i = 0; i < (int)players.size(); ++i) {
 		if (!players[i].isMinion) continue;
 		int ownerID = players[i].ownerID;
@@ -24240,6 +24337,7 @@ void ofApp::drawGame() {
 	auto drawDiceAndCoinsMeshes = [&]() {
 		ofDisableLighting();
 		ofSetColor(255, 255, 255, 255);
+		float mirrorDieX = shouldMirrorCamera() ? -1.0f : 1.0f;
 
 		// 1. D4
 		d4Texture.bind();
@@ -24247,7 +24345,7 @@ void ofApp::drawGame() {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 4) {
 				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d4Scale, d4Scale, d4Scale);
+				ofScale(d4Scale * mirrorDieX, d4Scale, d4Scale);
 				d4Mesh.draw();
 				ofPopMatrix();
 			}
@@ -24260,7 +24358,7 @@ void ofApp::drawGame() {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 2) {
 				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(coinScale, coinScale, coinScale);
+				ofScale(coinScale * mirrorDieX, coinScale, coinScale);
 				coinMesh.draw();
 				ofPopMatrix();
 			}
@@ -24273,7 +24371,7 @@ void ofApp::drawGame() {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 6) {
 				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d6Scale, d6Scale, d6Scale);
+				ofScale(d6Scale * mirrorDieX, d6Scale, d6Scale);
 				d6Mesh.draw();
 				ofPopMatrix();
 			}
@@ -24286,7 +24384,7 @@ void ofApp::drawGame() {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 10) {
 				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d10Scale, d10Scale, d10Scale);
+				ofScale(d10Scale * mirrorDieX, d10Scale, d10Scale);
 				d10Mesh.draw();
 				ofPopMatrix();
 			}
@@ -24299,7 +24397,7 @@ void ofApp::drawGame() {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 20) {
 				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d20Scale, d20Scale, d20Scale);
+				ofScale(d20Scale * mirrorDieX, d20Scale, d20Scale);
 				d20Mesh.draw();
 				ofPopMatrix();
 			}
@@ -24311,6 +24409,12 @@ void ofApp::drawGame() {
 		if (activeDiceRolls.empty()) return;
 		ofCamera & activeCam = getActiveCamera();
 		activeCam.begin();
+		if (shouldMirrorCamera()) {
+			ofSetMatrixMode(OF_MATRIX_PROJECTION);
+			glm::mat4 proj = ofGetCurrentMatrix(OF_MATRIX_PROJECTION);
+			ofLoadMatrix(glm::scale(glm::mat4(1.0f), glm::vec3(-1.0f, 1.0f, 1.0f)) * proj);
+			ofSetMatrixMode(OF_MATRIX_MODELVIEW);
+		}
 		ofPushStyle();
 		ofEnableDepthTest();
 		glDepthMask(GL_TRUE);
@@ -24455,6 +24559,12 @@ void ofApp::drawGame() {
 
 		ofCamera & activeCam = getActiveCamera();
 		activeCam.begin();
+		if (shouldMirrorCamera()) {
+			ofSetMatrixMode(OF_MATRIX_PROJECTION);
+			glm::mat4 proj = ofGetCurrentMatrix(OF_MATRIX_PROJECTION);
+			ofLoadMatrix(glm::scale(glm::mat4(1.0f), glm::vec3(-1.0f, 1.0f, 1.0f)) * proj);
+			ofSetMatrixMode(OF_MATRIX_MODELVIEW);
+		}
 		ofEnableLighting();
 		// --- MINIMAL LIGHTING SETUP ---
 		uiLight.disable();
@@ -25172,7 +25282,7 @@ void ofApp::drawGame() {
 						float rad = glm::radians(player.facingAngle);
 						glm::vec3 unitForward(-std::sin(rad), 0.0f, -std::cos(rad));
 						glm::vec3 camRight = activeCam.getXAxis();
-						float rightDot = glm::dot(unitForward, camRight);
+						float rightDot = glm::dot(unitForward, camRight) * (shouldMirrorCamera() ? -1.0f : 1.0f);
 						if (rightDot < -0.15f)
 							kState.facingLeft = true;
 						else if (rightDot > 0.15f)
@@ -29260,8 +29370,9 @@ void ofApp::drawGame() {
 				glm::vec3 planeNormal(0, 1, 0);
 
 				ofRectangle windowVp(0.0f, 0.0f, (float)ofGetWidth(), (float)ofGetHeight());
-				glm::vec3 rayOrigin = activeCamLocal.screenToWorld(glm::vec3((float)ofGetMouseX(), (float)ofGetMouseY(), 0.0f), windowVp);
-				glm::vec3 rayDirection = activeCamLocal.screenToWorld(glm::vec3((float)ofGetMouseX(), (float)ofGetMouseY(), 1.0f), windowVp) - rayOrigin;
+				float camMouseX = shouldMirrorCamera() ? ((float)ofGetWidth() - (float)ofGetMouseX()) : (float)ofGetMouseX();
+				glm::vec3 rayOrigin = activeCamLocal.screenToWorld(glm::vec3(camMouseX, (float)ofGetMouseY(), 0.0f), windowVp);
+				glm::vec3 rayDirection = activeCamLocal.screenToWorld(glm::vec3(camMouseX, (float)ofGetMouseY(), 1.0f), windowVp) - rayOrigin;
 				float distance;
 				if (glm::intersectRayPlane(rayOrigin, rayDirection, planePoint, planeNormal, distance)) {
 					mouseWorldIntersect = rayOrigin + rayDirection * distance;
@@ -29287,7 +29398,7 @@ void ofApp::drawGame() {
 					if (aimX >= 0 && aimX < BOARD_WIDTH && aimY >= 0 && aimY < BOARD_HEIGHT && !g_voidTiles[aimX][aimY]) {
 						bool needsTarget = true;
 						int oppPlayerIdx = -1;
-						int oppID = (myLocalPlayerID == 0) ? 1 : 0;
+						int oppID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
 						for (size_t k = 0; k < players.size(); ++k) {
 							if (players[k].playerID == oppID && !players[k].isMinion) {
 								oppPlayerIdx = (int)k;
@@ -29609,8 +29720,6 @@ void ofApp::drawGame() {
 
 		if (previewCardIndex >= 0 && previewCardIndex < (int)previewCaster.hand.size()) {
 			const Card & previewCard = previewCaster.hand[previewCardIndex];
-			ofCamera & previewCam = getActiveCamera();
-			ofRectangle windowVp(0.0f, 0.0f, (float)ofGetWidth(), (float)ofGetHeight());
 			std::vector<PreviewLabel> previewLabelsToDraw;
 			int previewLocalTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 			for (size_t i = 0; i < players.size(); ++i) {
@@ -29622,7 +29731,7 @@ void ofApp::drawGame() {
 				float chance = computePreviewChanceForUnit(previewCard, unit);
 				if (chance <= 0.0f) continue;
 				glm::vec3 headWorld = gridToWorld(unit.x, unit.y) + glm::vec3(0, 3.2f, 0);
-				glm::vec3 screen = previewCam.worldToScreen(headWorld, windowVp);
+				glm::vec3 screen = projectWorldToScreen(headWorld);
 				previewLabelsToDraw.push_back({ glm::vec2(screen.x, screen.y - 14.0f), ofToString((int)round(chance * 100.0f)) + "%", ofColor::white });
 			}
 
@@ -29746,31 +29855,23 @@ void ofApp::drawGame() {
 	float p0_profileX = sideInset;
 	float p1_profileX = ofGetWidth() - sideInset - profileW;
 
-	int viewID = (myLocalPlayerID == 255) ? 0 : myLocalPlayerID;
+	int viewID = getLeftSideHudOwnerID(myLocalPlayerID, players);
 	string p0Name = getPlayerNameByID(viewID);
 	string p1Name = getPlayerNameByID(g_viewedOpponentID);
-	if (!isMultiplayer) {
-		p0Name = "Player 1";
-		p1Name = "Player 2";
-	}
 
 	// Determine active states for glowing borders
 	bool p0Active = false;
 	bool p1Active = false;
 	if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
 		int activeOwnerID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
-		if (isMultiplayer) {
-			p0Active = (activeOwnerID == viewID);
-			p1Active = (activeOwnerID != viewID);
-		} else {
-			p0Active = (activeOwnerID == 0);
-			p1Active = (activeOwnerID == 1);
-		}
+		p0Active = (activeOwnerID == viewID);
+		p1Active = (activeOwnerID == g_viewedOpponentID);
 	}
 
 	auto drawProfile = [&](float x, float y, float w, float h, int playerID, string name, bool isActive, int elo) {
-		bool isLocal = (playerID == myLocalPlayerID);
-		if (logThisDraw) persistCrashReason("drawProfile", std::string("enter isLocal=") + (isLocal ? "1" : "0") + " elo=" + std::to_string(elo));
+		bool isLeftProfile = (playerID == viewID);
+		bool isLocalUser = (playerID == myLocalPlayerID);
+		if (logThisDraw) persistCrashReason("drawProfile", std::string("enter isLeft=") + (isLeftProfile ? "1" : "0") + " elo=" + std::to_string(elo));
 
 		ofSetColor(20, 20, 25, 210);
 		ofDrawRectangle(x, y, w, h); // Non-rounded
@@ -29788,18 +29889,18 @@ void ofApp::drawGame() {
 
 		float borderPadding = 3.0f * scale;
 		float avatarSize = std::max(1.0f, h - (borderPadding * 2.0f));
-		float avatarX = isLocal ? (x + borderPadding) : (x + w - avatarSize - borderPadding);
+		float avatarX = isLeftProfile ? (x + borderPadding) : (x + w - avatarSize - borderPadding);
 		float avatarY = y + borderPadding;
 
 		ofSetColor(40, 40, 50, 255);
 		ofDrawRectangle(avatarX, avatarY, avatarSize, avatarSize); // Non-rounded avatar
 
 		ofSetColor(255);
-		if (isLocal && localAvatarReady && localAvatarImage.isAllocated() && localAvatarImage.getTexture().isAllocated()) {
+		if (isLocalUser && localAvatarReady && localAvatarImage.isAllocated() && localAvatarImage.getTexture().isAllocated()) {
 			if (logThisDraw) persistCrashReason("drawProfile", "before localAvatarImage.draw");
 			localAvatarImage.draw(avatarX, avatarY, avatarSize, avatarSize);
 			if (logThisDraw) persistCrashReason("drawProfile", "after localAvatarImage.draw");
-		} else if (!isLocal && opponentAvatarReady && opponentAvatarImage.isAllocated() && opponentAvatarImage.getTexture().isAllocated()) {
+		} else if (!isLocalUser && !g_isSpectator && g_lobbyPlayers.size() <= 2 && opponentAvatarReady && opponentAvatarImage.isAllocated() && opponentAvatarImage.getTexture().isAllocated()) {
 			if (logThisDraw) persistCrashReason("drawProfile", "before opponentAvatarImage.draw");
 			opponentAvatarImage.draw(avatarX, avatarY, avatarSize, avatarSize);
 			if (logThisDraw) persistCrashReason("drawProfile", "after opponentAvatarImage.draw");
@@ -29817,20 +29918,20 @@ void ofApp::drawGame() {
 		}
 
 		// Text
-		float textX = isLocal ? (avatarX + avatarSize + 12.0f * scale) : (x + 12.0f * scale);
+		float textX = isLeftProfile ? (avatarX + avatarSize + 12.0f * scale) : (x + 12.0f * scale);
 		float textW = std::max(10.0f, w - avatarSize - 24.0f * scale);
 
-		if (name.empty()) name = isLocal ? "Player 1" : "Bot";
+		if (name.empty()) name = isLeftProfile ? "Player 1" : "Bot";
 
 		if (elo >= 0) {
 			if (logThisDraw) persistCrashReason("drawProfile", "before getMageRank / getLocalLevel");
 			auto rank = getMageRank(elo);
-			int playerLevel = isLocal ? getEffectiveLocalLevel(steamManager)
-									  : ((playerID >= 0 && playerID < 4) ? g_lobbyPlayerLevels[playerID] : 1);
+			int playerLevel = isLocalUser ? getEffectiveLocalLevel(steamManager)
+										  : ((playerID >= 0 && playerID < 4) ? g_lobbyPlayerLevels[playerID] : 1);
 			std::string rankStr = "Lv." + std::to_string(playerLevel) + " " + rank.first + " (" + std::to_string(elo) + ")";
 
 			std::string h2hStr = "";
-			if (!isLocal && isMultiplayer && steamManager.getOpponentSteamID().IsValid() && steamManager.getOpponentSteamID().ConvertToUint64() != 0) {
+			if (!isLocalUser && !g_isSpectator && isMultiplayer && steamManager.getOpponentSteamID().IsValid() && steamManager.getOpponentSteamID().ConvertToUint64() != 0) {
 				std::string oppIDStr = std::to_string(steamManager.getOpponentSteamID().ConvertToUint64());
 				if (h2hStatsMap.find(oppIDStr) != h2hStatsMap.end()) {
 					const auto & h2h = h2hStatsMap[oppIDStr];
@@ -29878,7 +29979,24 @@ void ofApp::drawGame() {
 		if (logThisDraw) persistCrashReason("drawProfile", "exit drawProfile");
 	};
 
-	int p0Elo = isMultiplayer ? ((myElo > 0) ? myElo : std::max(1000, steamManager.getLocalElo())) : -1;
+	int p0Elo = -1;
+	if (isMultiplayer) {
+		if (viewID == myLocalPlayerID) {
+			p0Elo = (myElo > 0) ? myElo : std::max(1000, steamManager.getLocalElo());
+		} else {
+			bool p0IsBot = false;
+			for (const auto & lp : g_lobbyPlayers) {
+				if ((int)lp.playerID == viewID) {
+					p0IsBot = lp.isBot;
+					if (!lp.isBot && lp.elo > 0) p0Elo = lp.elo;
+					break;
+				}
+			}
+			if (!p0IsBot && p0Elo <= 0 && viewID >= 0 && viewID < 4 && g_lobbyPlayerElos[viewID] > 0) {
+				p0Elo = g_lobbyPlayerElos[viewID];
+			}
+		}
+	}
 	int p1Elo = -1;
 	if (isMultiplayer) {
 		bool oppIsBot = false;
@@ -29896,11 +30014,11 @@ void ofApp::drawGame() {
 		}
 	}
 
-	std::string myName = getPlayerNameByID(myLocalPlayerID);
+	std::string myName = getPlayerNameByID(viewID);
 	std::string oppName = getPlayerNameByID(g_viewedOpponentID);
 
 	if (logThisDraw) persistCrashReason("drawGame", "3. Before drawProfile P0");
-	drawProfile(p0_profileX, profileY, profileW, profileH, myLocalPlayerID, myName, p0Active, p0Elo);
+	drawProfile(p0_profileX, profileY, profileW, profileH, viewID, myName, p0Active, p0Elo);
 	if (logThisDraw) persistCrashReason("drawGame", "4. Before drawProfile P1");
 	drawProfile(p1_profileX, profileY, profileW, profileH, g_viewedOpponentID, oppName, p1Active, p1Elo);
 	{
@@ -29970,10 +30088,10 @@ void ofApp::drawGame() {
 		float heartY = 0.0f;
 	};
 
-	auto drawHealthBar = [&](Player & player, float x, float y, ofColor healthColor) -> HealthBarLayoutOut {
+	auto drawHealthBar = [&](Player & player, float x, float y, ofColor healthColor, bool isRightSide) -> HealthBarLayoutOut {
 		(void)x;
 		(void)healthColor;
-		bool isOpponent = (player.playerID != myLocalPlayerID);
+		bool isOpponent = isRightSide;
 		int totalArmor = player.block + player.fortification + player.barrier + player.holyBlock + player.ward;
 		int mx = ofGetMouseX();
 		int my = ofGetMouseY();
@@ -30182,7 +30300,7 @@ void ofApp::drawGame() {
 	if ((playerAction == PIECE_SELECTED || showAutoMoveBadge) && hoverPath.size() > 1) {
 		int apCost = (int)hoverPath.size() - 1;
 		glm::vec3 destWorld = gridToWorld(hoverPath.back().x, hoverPath.back().y);
-		glm::vec3 destScreen = getActiveCamera().worldToScreen(destWorld + glm::vec3(0, 0.4f, 0));
+		glm::vec3 destScreen = projectWorldToScreen(destWorld + glm::vec3(0, 0.4f, 0));
 
 		if (destScreen.z >= 0.0f && destScreen.z <= 1.0f) {
 			std::string badgeStr = "-" + ofToString(apCost);
@@ -30374,7 +30492,7 @@ void ofApp::drawGame() {
 			if ((int)uIdx == currentPlayerIndex) headY += 1.6f;
 
 			glm::vec3 headWorld = unitRealPos + glm::vec3(0, headY, 0);
-			glm::vec3 sp = getActiveCamera().worldToScreen(headWorld);
+			glm::vec3 sp = projectWorldToScreen(headWorld);
 			if (sp.z < 0.0f || sp.z > 1.0f) continue;
 
 			float barW = 44.0f * uiScaleLocal;
@@ -30999,7 +31117,7 @@ void ofApp::drawGame() {
 			}
 		}
 
-		glm::vec2 screenPos = getActiveCamera().worldToScreen(ft.worldPos);
+		glm::vec2 screenPos = projectWorldToScreen(ft.worldPos);
 
 		float life = (ofGetElapsedTimef() - ft.startTime) / ft.duration;
 		float alpha = 255.0f * (1.0f - powf(life, 3.0f));
@@ -31031,17 +31149,19 @@ void ofApp::drawGame() {
 	}
 	// --- MAIN UI DRAWING (4-PLAYER READY) ---
 
-	// Failsafe: Don't view yourself or a non-existent player
+	int leftHudOwnerID = getLeftSideHudOwnerID(myLocalPlayerID, players);
+
+	// Failsafe: Don't view the left-side player or a non-existent player on the right HUD
 	bool validViewedOpponent = false;
 	for (const auto & p : players) {
-		if (!p.isMinion && p.playerID != myLocalPlayerID && p.playerID == g_viewedOpponentID) {
+		if (!p.isMinion && p.health > 0 && p.playerID != leftHudOwnerID && p.playerID == g_viewedOpponentID) {
 			validViewedOpponent = true;
 			break;
 		}
 	}
 	if (!validViewedOpponent) {
 		for (const auto & p : players) {
-			if (!p.isMinion && p.playerID != myLocalPlayerID) {
+			if (!p.isMinion && p.health > 0 && p.playerID != leftHudOwnerID) {
 				g_viewedOpponentID = p.playerID;
 				break;
 			}
@@ -31053,22 +31173,29 @@ void ofApp::drawGame() {
 
 	for (auto & p : players) {
 		if (!p.isMinion) {
-			if (p.playerID == myLocalPlayerID) localPlayer = &p;
+			if (p.playerID == leftHudOwnerID) localPlayer = &p;
 			if (p.playerID == g_viewedOpponentID) opponentPlayer = &p;
 		}
 	}
 
-	// If opponent player was not found by g_viewedOpponentID, find any non-minion player that is not localPlayer
 	if (!opponentPlayer) {
 		for (auto & p : players) {
-			if (!p.isMinion && p.playerID != myLocalPlayerID) {
+			if (!p.isMinion && p.playerID != leftHudOwnerID) {
 				opponentPlayer = &p;
 				break;
 			}
 		}
 	}
 
-	// Safety fallbacks: keep HUD alive if one side is temporarily unresolved
+	// Safety fallbacks: pick the first non-minion wizard if one side is temporarily unresolved
+	if (!localPlayer) {
+		for (auto & p : players) {
+			if (!p.isMinion) {
+				localPlayer = &p;
+				break;
+			}
+		}
+	}
 	if (!localPlayer && !players.empty()) localPlayer = &players[0];
 	if (!opponentPlayer) opponentPlayer = localPlayer;
 
@@ -31108,7 +31235,7 @@ void ofApp::drawGame() {
 		float healthBottomGap = std::max(2.0f, deckBottomGap * 0.25f);
 		float p0_healthX = p0_deckRect.getRight() + gap + healthBarInwardNudge;
 		float p0_healthY = ofGetHeight() - healthBarHeight - healthBottomGap;
-		HealthBarLayoutOut p0BarLayout = drawHealthBar(*localPlayer, p0_healthX, p0_healthY, ofColor::red);
+		HealthBarLayoutOut p0BarLayout = drawHealthBar(*localPlayer, p0_healthX, p0_healthY, ofColor::red, false);
 
 		const int hoverMouseX = ofGetMouseX();
 		const int hoverMouseY = ofGetMouseY();
@@ -31126,10 +31253,10 @@ void ofApp::drawGame() {
 			Player & activePlayer = players[currentPlayerIndex];
 			if (isMultiplayer) {
 				isLocalPlayersTurnForMainDeck = (activePlayer.playerID == myLocalPlayerID && !activePlayer.isMinion);
-				isOpponentPlayersTurnForMainDeck = (activePlayer.playerID != myLocalPlayerID && !activePlayer.isMinion);
+				isOpponentPlayersTurnForMainDeck = (activePlayer.playerID == g_viewedOpponentID && !activePlayer.isMinion);
 			} else {
-				isLocalPlayersTurnForMainDeck = (activePlayer.playerID == 0 && !activePlayer.isMinion);
-				isOpponentPlayersTurnForMainDeck = (activePlayer.playerID != 0 && !activePlayer.isMinion);
+				isLocalPlayersTurnForMainDeck = (activePlayer.playerID == leftHudOwnerID && !activePlayer.isMinion);
+				isOpponentPlayersTurnForMainDeck = (activePlayer.playerID == g_viewedOpponentID && !activePlayer.isMinion);
 			}
 			activeMainDeckAlreadyDrawn = activePlayer.hasDrawnThisTurn;
 		}
@@ -31204,7 +31331,7 @@ void ofApp::drawGame() {
 		// Opponent: mirror the layout and place health bar immediately to the left of their deck (lowered slightly)
 		float p1_healthX = p1_deckRect.getLeft() - gap - healthBarWidth - healthBarInwardNudge;
 		float p1_healthY = ofGetHeight() - healthBarHeight - healthBottomGap;
-		HealthBarLayoutOut p1BarLayout = drawHealthBar(*opponentPlayer, p1_healthX, p1_healthY, ofColor::red);
+		HealthBarLayoutOut p1BarLayout = drawHealthBar(*opponentPlayer, p1_healthX, p1_healthY, ofColor::red, true);
 
 		bool showP1DiscardFace = true;
 		if (!opponentPlayer->discardPile.empty() && g_modifierFogOfWar) {
@@ -31509,12 +31636,13 @@ void ofApp::drawGame() {
 		opponentViewTabs.clear();
 		std::vector<int> opponentIDs;
 		for (const auto & p : players) {
-			if (!p.isMinion && p.playerID != myLocalPlayerID) {
+			if (!p.isMinion && p.health > 0 && p.playerID != leftHudOwnerID) {
 				if (std::find(opponentIDs.begin(), opponentIDs.end(), p.playerID) == opponentIDs.end()) {
 					opponentIDs.push_back(p.playerID);
 				}
 			}
 		}
+		std::sort(opponentIDs.begin(), opponentIDs.end());
 
 		if (opponentIDs.size() > 1) {
 			float tabW = std::clamp(56.0f * scale, 44.0f * scale, s_p1ApOrbRect.width * 0.85f);
@@ -33989,6 +34117,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 		if (button == OF_MOUSE_BUTTON_LEFT) {
 			// 1. Rematch Button (Retries Campaign level cleanly if in Campaign mode)
 			if (gameOverRematchBtn.inside(x, y)) {
+				if (g_isSpectator || myLocalPlayerID == 255) return;
 				if (s_isCampaignMode) {
 					int lv = s_currentCampaignLevel;
 					bool ch = s_campaignChallengeActive;
@@ -34023,6 +34152,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 				bool wasMp = isMultiplayer;
 				bool wasHost = steamManager.isHost();
+				bool savedIsSpectator = g_isSpectator;
 				int savedLocalID = myLocalPlayerID;
 				int savedElo = myElo;
 				std::vector<LobbyPlayer> savedLobby = g_lobbyPlayers;
@@ -34038,6 +34168,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 					isMultiplayer = false;
 					g_inLobby = true;
 					g_isHostingLobby = wasHost;
+					g_isSpectator = savedIsSpectator;
 					myLocalPlayerID = savedLocalID;
 					myElo = savedElo;
 					hasReceivedHandshake = true;
@@ -34321,7 +34452,14 @@ void ofApp::mousePressed(int x, int y, int button) {
 						break;
 					}
 				}
-				if (isMultiplayer && hasHumanOpponents && !g_isGameOver && !g_isSpectator && myLocalPlayerID != 255) {
+				bool localStillAlive = false;
+				for (const auto & p : players) {
+					if (!p.isMinion && p.playerID == myLocalPlayerID && p.health > 0) {
+						localStillAlive = true;
+						break;
+					}
+				}
+				if (isMultiplayer && hasHumanOpponents && localStillAlive && !g_isGameOver && !g_isSpectator && myLocalPlayerID != 255) {
 					InputCommandPacket cmd = {};
 					cmd.type = PKT_INPUT_COMMAND;
 					cmd.playerID = myLocalPlayerID;
@@ -34331,8 +34469,11 @@ void ofApp::mousePressed(int x, int y, int button) {
 					strncpy(cmd.stringData, "Forfeit", sizeof(cmd.stringData) - 1);
 					cmd.stringData[sizeof(cmd.stringData) - 1] = '\0';
 					steamManager.sendPacket(&cmd, sizeof(cmd));
+				} else if (isMultiplayer && !localStillAlive) {
+					steamManager.disarmLeaverBuster();
 				}
 				if (isMultiplayer) {
+					s_knownSpectatorSeeds.clear();
 					steamManager.leaveLobby();
 					isMultiplayer = false;
 				}
@@ -34696,6 +34837,15 @@ void ofApp::mousePressed(int x, int y, int button) {
 					// Leave Lobby
 					if (s_bookLobbyLeaveBtn.inside(x, y)) {
 						clickedUI = true;
+						if (!isHostUser && myLocalPlayerID != 255) {
+							ChatMessagePacket leavePkt = {};
+							leavePkt.type = PKT_CHAT_MESSAGE;
+							leavePkt.playerID = myLocalPlayerID;
+							strncpy(leavePkt.message, "\aLEAVE_LOBBY", sizeof(leavePkt.message) - 1);
+							steamManager.sendPacket(&leavePkt, sizeof(leavePkt));
+						} else if (isHostUser) {
+							s_knownSpectatorSeeds.clear();
+						}
 						steamManager.leaveLobby();
 						g_inLobby = false;
 						g_isHostingLobby = false;
@@ -34729,6 +34879,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 							} else {
 								s_onlineMapIndex = (s_onlineMapIndex + 1) % (int)s_availableMaps.size();
 							}
+							broadcastLobbyState(steamManager);
 						}
 						return;
 					}
@@ -34946,6 +35097,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						steamManager.fetchLeaderboard();
 					} else if (mpHostButton.inside(x, y) && steamManager.isConnected()) {
 						clickedUI = true;
+						s_knownSpectatorSeeds.clear();
 						g_isSpectator = false;
 						isMultiplayer = false;
 						isVsAI = false;
@@ -35005,7 +35157,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 								chatHistory.clear();
 								gameLog.clear();
 								if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
-								bool inProgress = (lobbies[i].numPlayers >= 4);
+								bool inProgress = lobbies[i].matchStarted || (lobbies[i].activePlayers >= 4);
 								g_isSpectator = inProgress;
 								myLocalPlayerID = 255;
 								steamManager.joinLobbyByID(lobbies[i].lobbyID);
@@ -36757,6 +36909,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 					// Determine owner/player identity for this minion
 					int ownerIndex = uiMinion.isMinion ? uiMinion.ownerID : uiMinion.playerID;
+					if (isMultiplayer && ownerIndex != myLocalPlayerID) continue;
 
 					// Decide which "has drawn" flag applies: if the minion belongs to the local player
 					// then use `hasDrawnCardsThisTurn`, otherwise use `opponentHasDrawnCardsThisTurn`.
@@ -36782,41 +36935,17 @@ void ofApp::mousePressed(int x, int y, int button) {
 			if (players.empty() || currentPlayerIndex < 0) return;
 
 			// --- MAIN PLAYER DECK CLICK LOGIC ---
-			Player * p0 = nullptr;
-			Player * p1 = nullptr;
-			for (auto & p : players) {
-				if (p.playerID == 0 && !p.isMinion) p0 = &p;
-				if (p.playerID == 1 && !p.isMinion) p1 = &p;
-			}
-
-			if (!p0 || !p1) return;
-
 			Player & activePlayer = players[currentPlayerIndex];
-
-			// Determine which local player object represents "us" for drawing.
-			// In multiplayer this is fixed by `myLocalPlayerID`. In singleplayer
-			// the local controller should be whichever player is currently active
-			// so that Player 2 can be clicked to draw when it's their turn.
-			Player * localPlayer = nullptr;
-			if (isMultiplayer) {
-				localPlayer = (myLocalPlayerID == 0) ? p0 : p1;
-			} else {
-				localPlayer = &activePlayer;
-			}
 
 			bool isLocalPlayersTurnForMainDeck = false;
 			if (isMultiplayer) {
 				isLocalPlayersTurnForMainDeck = (activePlayer.playerID == myLocalPlayerID && !activePlayer.isMinion);
 			} else {
-				// Singleplayer: allow drawing for whichever non-minion is currently active
 				isLocalPlayersTurnForMainDeck = (!activePlayer.isMinion);
 			}
 
-			// Main Deck Click: Map the target deck rect dynamically based on local perspective
-			ofRectangle activeDeckRect = (activePlayer.playerID == myLocalPlayerID) ? p0_deckRect : p1_deckRect;
-			if (!isMultiplayer) {
-				activeDeckRect = (currentPlayer.playerID == 0) ? p0_deckRect : p1_deckRect;
-			}
+			int leftHudOwnerID = getLeftSideHudOwnerID(myLocalPlayerID, players);
+			ofRectangle activeDeckRect = (activePlayer.playerID == leftHudOwnerID) ? p0_deckRect : p1_deckRect;
 
 			// Only allow draw if it's the active player's main-deck turn and they haven't drawn yet
 			bool activeAlreadyDrew = activePlayer.hasDrawnThisTurn;
@@ -36832,7 +36961,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 				// Queue deterministic draw command
 				InputCommandPacket out = {};
 				out.type = PKT_INPUT_COMMAND;
-				out.playerID = myLocalPlayerID;
+				out.playerID = isMultiplayer ? (uint32_t)myLocalPlayerID : (uint32_t)(activePlayer.isMinion ? activePlayer.ownerID : activePlayer.playerID);
 				out.commandId = 0; // sendInputCommand will assign canonical commandId
 				out.turnNumber = globalTurnCounter;
 				out.commandType = CMD_DRAW_CARDS;
@@ -37236,8 +37365,9 @@ void ofApp::mouseDragged(int x, int y, int button) {
 		glm::vec3 fwd = glm::normalize(fwdXZ);
 		glm::vec3 rht = glm::normalize(glm::cross(fwd, glm::vec3(0.0f, 1.0f, 0.0f)));
 
+		float mirrorSign = shouldMirrorCamera() ? -1.0f : 1.0f;
 		float panScale = 0.05f * (TILE_SIZE / 4.0f) * std::clamp(settingsCameraSensitivity, 0.4f, 2.5f);
-		cameraTargetPan -= rht * dx * panScale;
+		cameraTargetPan -= rht * (dx * mirrorSign) * panScale;
 		cameraTargetPan += fwd * dy * panScale;
 
 		float maxPanX = BOARD_WIDTH * TILE_SIZE * 0.45f;
@@ -42133,8 +42263,9 @@ void ofApp::simulationTick() {
 			selectedDraftIndices.clear();
 
 			ofLogNotice("Draft") << "Draft end timer hit! Starting match. nextPlayer=" << draftEndNextPlayerIndex;
-			if (draftEndNextPlayerIndex >= 0 && draftEndNextPlayerIndex < (int)players.size()) {
-				currentPlayerIndex = (draftEndNextPlayerIndex - 1 + players.size()) % players.size();
+			int startIdx = findPlayerIndexByID(draftEndNextPlayerIndex);
+			if (startIdx >= 0 && startIdx < (int)players.size()) {
+				currentPlayerIndex = (startIdx - 1 + (int)players.size()) % (int)players.size();
 			}
 
 			if (currentState == STATE_PAUSED) {
@@ -42461,6 +42592,9 @@ void ofApp::simulationTick() {
 					if (std::find(matchPlacementOrder.begin(), matchPlacementOrder.end(), deadPlayerID) == matchPlacementOrder.end()) {
 						matchPlacementOrder.push_back(deadPlayerID);
 						addGameLog(getPlayerNameByID(deadPlayerID) + " has been ELIMINATED!");
+						if (!headless && isMultiplayer && deadPlayerID == myLocalPlayerID) {
+							steamManager.disarmLeaverBuster();
+						}
 					}
 
 					// Instantly kill ALL minions owned by this player so they vanish
@@ -42837,7 +42971,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 		matchReplayLog.push_back(rc);
 
 		// TRACK STATS: Cards Played
-		if (cmd.commandType == CMD_PLAY_CARD && cmd.playerID <= 1) {
+		if (cmd.commandType == CMD_PLAY_CARD && cmd.playerID <= 3) {
 			matchStats[cmd.playerID].cardsPlayed++;
 		}
 	}
@@ -44291,11 +44425,13 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 				draftEndAt = (float)(simulationFrame + (uint32_t)(delay * turnTimerFramesPerSecond));
 
 				// The First Player to act is the one who won Initiative!
-				draftEndNextPlayerIndex = matchTurnOrder[0];
+				draftEndNextPlayerIndex = !matchTurnOrder.empty() ? matchTurnOrder[0] : 0;
 
 				// Optional: View the first player's UI automatically
 				g_viewedOpponentID = draftEndNextPlayerIndex;
-				if (g_viewedOpponentID == myLocalPlayerID) g_viewedOpponentID = matchTurnOrder[1];
+				if ((g_viewedOpponentID == myLocalPlayerID || (myLocalPlayerID == 255 && g_viewedOpponentID == 0)) && matchTurnOrder.size() > 1) {
+					g_viewedOpponentID = matchTurnOrder[1];
+				}
 
 				ofLogNotice("Draft") << "Draft complete! Match starting. Player " << draftEndNextPlayerIndex << " goes first.";
 			}
@@ -44534,9 +44670,6 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 				}
 				if (!hasHumanOpponentInLobby) {
 					isVsAI = true;
-					// When playing only against bots in lobby, run in local simulation mode
-					// so steam disconnect watchdogs and network packet broadcasts don't crash
-					g_isSimulatedMultiplayer = true;
 				}
 				if (!headless) {
 					currentAIMode = AI_MODE_RULE_BASED;
@@ -47660,11 +47793,11 @@ bool ofApp::processEffectOp(EffectOp & op) {
 
 								glm::vec2 start2D = slotLay.mainRect.getCenter();
 								if (currentCardOutcome.cardType == CARD_RAISE_DEAD) {
-									glm::vec3 sp = getActiveCamera().worldToScreen(gridToWorld(target.x, target.y));
+									glm::vec3 sp = projectWorldToScreen(gridToWorld(target.x, target.y));
 									start2D = glm::vec2(sp.x, sp.y);
 								} else if ((s_activeDisplayContext.serial != s_cardPlaySerial || activeCardDisplays.empty())
 									&& currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-									glm::vec3 sp = getActiveCamera().worldToScreen(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y));
+									glm::vec3 sp = projectWorldToScreen(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y));
 									start2D = glm::vec2(sp.x, sp.y);
 								}
 
@@ -51790,15 +51923,25 @@ void ofApp::createCardDisplay(const Card & card, int playerIndex, bool forceVisi
 	s_activeDisplayContext.casterPlayerID = (playerIndex >= 0 && playerIndex < (int)players.size()) ? players[playerIndex].playerID : -1;
 }
 //--------------------------------------------------------------
+glm::vec3 ofApp::projectWorldToScreen(const glm::vec3 & worldPos) {
+	ofRectangle windowVp(0.0f, 0.0f, (float)ofGetWidth(), (float)ofGetHeight());
+	glm::vec3 sp = getActiveCamera().worldToScreen(worldPos, windowVp);
+	if (shouldMirrorCamera()) {
+		sp.x = (float)ofGetWidth() - sp.x;
+	}
+	return sp;
+}
+
 ofVec2f ofApp::mouseToBoard(int x, int y) {
 	// Use the appropriate camera for raycasting based on which player we are
 	ofCamera & activeCam = getActiveCamera();
 
 	ofRectangle windowVp(0.0f, 0.0f, (float)ofGetWidth(), (float)ofGetHeight());
+	int camX = shouldMirrorCamera() ? (ofGetWidth() - x) : x;
 	glm::vec3 planePoint(0, 0, 0);
 	glm::vec3 planeNormal(0, 1, 0);
-	glm::vec3 rayOrigin = activeCam.screenToWorld(glm::vec3(x, y, 0), windowVp);
-	glm::vec3 rayDirection = activeCam.screenToWorld(glm::vec3(x, y, 1), windowVp) - rayOrigin;
+	glm::vec3 rayOrigin = activeCam.screenToWorld(glm::vec3(camX, y, 0), windowVp);
+	glm::vec3 rayDirection = activeCam.screenToWorld(glm::vec3(camX, y, 1), windowVp) - rayOrigin;
 	float distance;
 	bool intersects = glm::intersectRayPlane(rayOrigin, rayDirection, planePoint, planeNormal, distance);
 	if (intersects) {
@@ -53593,6 +53736,27 @@ std::string ofApp::buildSnapshotString() {
 		ss << "\n";
 	}
 
+	ss << "TURNORDER\t" << matchTurnOrder.size() << "\t" << currentDraftingOrderIndex;
+	for (int tid : matchTurnOrder)
+		ss << "\t" << tid;
+	ss << "\n";
+
+	ss << "PLACEORDER\t" << matchPlacementOrder.size();
+	for (int pid : matchPlacementOrder)
+		ss << "\t" << pid;
+	ss << "\n";
+
+	ss << "GAMEOVER\t" << (g_isGameOver ? 1 : 0) << "\t" << (g_isDraw ? 1 : 0) << "\t" << g_winnerID << "\n";
+
+	ss << "SKINS\t" << escapeField(g_playerCustomSkins[0]) << "\t" << escapeField(g_playerCustomSkins[1])
+	   << "\t" << escapeField(g_playerCustomSkins[2]) << "\t" << escapeField(g_playerCustomSkins[3]) << "\n";
+
+	ss << "LOBBY_ROSTER\t" << g_lobbyPlayers.size();
+	for (const auto & lp : g_lobbyPlayers) {
+		ss << "\t" << lp.playerID << "\t" << lp.elo << "\t" << (lp.isReady ? 1 : 0) << "\t" << (lp.isBot ? 1 : 0) << "\t" << escapeField(lp.name);
+	}
+	ss << "\n";
+
 	// Save graveyard (dead units' decks)
 	ss << "GRAVEYARD\t" << graveyard.size() << "\n";
 	for (const auto & grave : graveyard) {
@@ -53988,6 +54152,41 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 				tmpPendingDraftQueue.clear();
 				for (size_t i = 2; i < parts.size(); ++i)
 					tmpPendingDraftQueue.push_back(std::stoi(parts[i]));
+			} else if (parts[0] == "TURNORDER" && parts.size() >= 3) {
+				matchTurnOrder.clear();
+				int cnt = std::stoi(parts[1]);
+				currentDraftingOrderIndex = std::stoi(parts[2]);
+				for (int i = 0; i < cnt && (3 + i) < (int)parts.size(); ++i) {
+					matchTurnOrder.push_back(std::stoi(parts[3 + i]));
+				}
+			} else if (parts[0] == "PLACEORDER" && parts.size() >= 2) {
+				matchPlacementOrder.clear();
+				int cnt = std::stoi(parts[1]);
+				for (int i = 0; i < cnt && (2 + i) < (int)parts.size(); ++i) {
+					matchPlacementOrder.push_back(std::stoi(parts[2 + i]));
+				}
+			} else if (parts[0] == "GAMEOVER" && parts.size() >= 4) {
+				g_isGameOver = (std::stoi(parts[1]) != 0);
+				g_isDraw = (std::stoi(parts[2]) != 0);
+				g_winnerID = std::stoi(parts[3]);
+			} else if (parts[0] == "SKINS" && parts.size() >= 5) {
+				for (int i = 0; i < 4; ++i) {
+					g_playerCustomSkins[i] = unescapeField(parts[1 + i]);
+					g_lobbyPlayerSkins[i] = g_playerCustomSkins[i];
+				}
+			} else if (parts[0] == "LOBBY_ROSTER" && parts.size() >= 2) {
+				int cnt = std::stoi(parts[1]);
+				g_lobbyPlayers.clear();
+				int pIdx = 2;
+				for (int i = 0; i < cnt && (pIdx + 4) < (int)parts.size(); ++i) {
+					LobbyPlayer lp;
+					lp.playerID = (uint32_t)std::stoul(parts[pIdx++]);
+					lp.elo = std::stoi(parts[pIdx++]);
+					lp.isReady = (std::stoi(parts[pIdx++]) != 0);
+					lp.isBot = (std::stoi(parts[pIdx++]) != 0);
+					lp.name = unescapeField(parts[pIdx++]);
+					g_lobbyPlayers.push_back(lp);
+				}
 			} else if (parts[0] == "OPP_DEC_Q" && parts.size() >= 2) {
 				tmpOppDecisionQueue.clear();
 				int count = std::stoi(parts[1]);
@@ -54607,7 +54806,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 		reconnectForfeitStartTime = -1.0f;
 	}
 
-	if (currentTurnOwnerID < 0 || currentTurnOwnerID > 1) {
+	if (currentTurnOwnerID < 0 || currentTurnOwnerID > 3) {
 		currentTurnOwnerID = getOwnerIdForActorIndex(currentPlayerIndex);
 	}
 
@@ -54765,6 +54964,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	waitingForDraftOptionsStartTime = 0.0f;
 	g_isConnectingToLobby = false;
 	g_isHostingLobby = false;
+	g_inLobby = false;
 	// Clear any per-player deck dirty flags
 	for (auto & p : players)
 		p.deckNeedsShuffle = false;
@@ -54773,34 +54973,27 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 }
 
 //--------------------------------------------------------------
-void ofApp::sendSnapshotToClient(bool isRecoveryOrReconnect) {
+void ofApp::sendSnapshotToClient(bool isRecoveryOrReconnect, HSteamNetConnection targetConn) {
 	if (!isMultiplayer || !steamManager.isHost()) return;
-
-	// STRICT GATE: never send full snapshots during active live gameplay
-	// unless this is an actual reconnect or desync recovery.
-	if (!isRecoveryOrReconnect) {
-		ofLogNotice("Snapshot") << "Suppressing live snapshot send outside reconnect/desync recovery.";
-		return;
-	}
-
-	// Rate-limit outgoing snapshots to prevent chunk collision and buffer corruption
-	static float lastSendTime = 0.0f;
-	float now = ofGetElapsedTimef();
-	if (now - lastSendTime < 1.0f) {
-		ofLogWarning("Snapshot") << "Suppressed duplicate snapshot send (sent less than 1.0s ago).";
-		return;
-	}
-	lastSendTime = now;
+	if (!isRecoveryOrReconnect && targetConn == k_HSteamNetConnection_Invalid) return;
 
 	std::string data = buildSnapshotString();
 	uint32_t snapshotId = ++lastSnapshotId;
+
+	auto sendData = [&](const void * pktData, uint32_t size) {
+		if (targetConn != k_HSteamNetConnection_Invalid) {
+			steamManager.sendPacketToConnection(targetConn, pktData, size);
+		} else {
+			steamManager.sendPacket(pktData, size);
+		}
+	};
 
 	SnapshotBeginPacket begin = {};
 	begin.type = PKT_SNAPSHOT_BEGIN;
 	begin.playerID = myLocalPlayerID;
 	begin.snapshotId = snapshotId;
 	begin.totalSize = (uint32_t)data.size();
-	steamManager.sendPacket(&begin, sizeof(begin));
+	sendData(&begin, sizeof(begin));
 
 	const size_t chunkSize = sizeof(((SnapshotChunkPacket *)0)->data);
 	for (size_t offset = 0; offset < data.size(); offset += chunkSize) {
@@ -54811,14 +55004,14 @@ void ofApp::sendSnapshotToClient(bool isRecoveryOrReconnect) {
 		chunk.offset = (uint32_t)offset;
 		chunk.chunkSize = (uint16_t)std::min(chunkSize, data.size() - offset);
 		memcpy(chunk.data, data.data() + offset, chunk.chunkSize);
-		steamManager.sendPacket(&chunk, sizeof(chunk));
+		sendData(&chunk, sizeof(chunk));
 	}
 
 	SnapshotEndPacket end = {};
 	end.type = PKT_SNAPSHOT_END;
 	end.playerID = myLocalPlayerID;
 	end.snapshotId = snapshotId;
-	steamManager.sendPacket(&end, sizeof(end));
+	sendData(&end, sizeof(end));
 }
 
 //--------------------------------------------------------------
@@ -54843,7 +55036,7 @@ bool ofApp::findNearestTargetableTile(int clickGridX, int clickGridY, int & outG
 	// If direct click missed, check all targetable tiles to see if the screen-space click
 	// falls within their rendered bounds (accounting for wall height)
 	ofCamera & cam = getActiveCamera();
-	int mouseX = ofGetMouseX();
+	int mouseX = shouldMirrorCamera() ? (ofGetWidth() - ofGetMouseX()) : ofGetMouseX();
 	int mouseY = ofGetMouseY();
 
 	float closestDist = FLT_MAX;
@@ -62028,7 +62221,15 @@ void ofApp::processNetworkPackets() {
 			if (header->type == PKT_SNAPSHOT_REQUEST) {
 				if (buffer.size() < sizeof(SnapshotRequestPacket)) continue;
 				SnapshotRequestPacket * rp = (SnapshotRequestPacket *)header;
-				sendSnapshotToClient(true);
+				// If requested by a spectator, send only to their socket connection
+				HSteamNetConnection specConn = k_HSteamNetConnection_Invalid;
+				if (rp->playerID == 255) {
+					// Look up spectator socket
+					if (!g_spectatorConnections.empty()) {
+						specConn = g_spectatorConnections.back();
+					}
+				}
+				sendSnapshotToClient(true, specConn);
 				continue;
 			}
 

@@ -17,6 +17,8 @@ public:
 		std::string name;
 		int numPlayers;
 		int maxPlayers;
+		int activePlayers = 0;
+		bool matchStarted = false;
 	};
 
 	struct LeaderboardEntry {
@@ -51,8 +53,12 @@ public:
 		m_lobbyCreationSucceeded = false;
 		m_lobbyCreationFailed = false;
 	}
+	void setLobbyActivePlayerCount(int count);
 	void markLastClientAsSpectator();
-
+	void markConnectionAsSpectator(HSteamNetConnection conn);
+	bool sendPacketToConnection(HSteamNetConnection conn, const void * data, uint32_t size);
+	bool sendPacketToSpectators(const void * data, uint32_t size);
+	HSteamNetConnection findConnectionForSteamID(uint64_t steamID64) const;
 	// Data Logic
 	bool sendPacket(const void * data, uint32_t size);
 

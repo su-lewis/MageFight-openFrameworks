@@ -1403,7 +1403,7 @@ public:
 	bool harnessLoadAndPrintChecksum(const std::string & path);
 	void harnessAutoAdvanceTurns(int turns);
 
-	void sendSnapshotToClient(bool isRecoveryOrReconnect = false);
+	void sendSnapshotToClient(bool isRecoveryOrReconnect = false, HSteamNetConnection targetConn = k_HSteamNetConnection_Invalid);
 	std::string buildSnapshotString();
 	void applySnapshotString(const std::string & data, bool fromNetworkSnapshot = true);
 
@@ -1471,7 +1471,9 @@ public:
 	bool localAvatarReady = false;
 	bool opponentAvatarReady = false;
 
-	bool shouldFlipCamera() const { return isMultiplayer && myLocalPlayerID == 1; }
+	bool shouldFlipCamera() const { return isMultiplayer && (myLocalPlayerID == 1 || myLocalPlayerID == 3); }
+	bool shouldMirrorCamera() const { return isMultiplayer && (myLocalPlayerID == 2 || myLocalPlayerID == 3); }
+	glm::vec3 projectWorldToScreen(const glm::vec3 & worldPos);
 	ofCamera & getActiveCamera();
 	glm::vec3 transformGridToWorld(int gx, int gy);
 	glm::ivec2 transformWorldToGrid(glm::vec3 worldPos);

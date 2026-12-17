@@ -1,5 +1,6 @@
 #include "SteamManager.h"
 #include <algorithm>
+#include <unordered_map>
 
 #ifdef _WIN32
 	#define S_CALLTYPE __cdecl
@@ -8,7 +9,7 @@
 #endif
 
 // Define the safe Flat C API functions manually to avoid MinGW C++ VTable/Stack alignment crashes
-#pragma pack(push, 8) // CRITICAL FIX: Force MSVC-compatible struct alignment for Steam structs
+#pragma pack(push, 8)
 extern "C" {
 uint64_t S_CALLTYPE SteamAPI_ISteamUser_GetSteamID(intptr_t instancePtr);
 
@@ -61,6 +62,8 @@ int S_CALLTYPE SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection(intp
 int S_CALLTYPE SteamAPI_ISteamNetworkingSockets_AcceptConnection(intptr_t instancePtr, HSteamNetConnection hConn);
 bool S_CALLTYPE SteamAPI_ISteamNetworkingSockets_CloseConnection(intptr_t instancePtr, HSteamNetConnection hPeer, int nReason, const char * pszDebug, bool bEnableLinger);
 bool S_CALLTYPE SteamAPI_ISteamNetworkingSockets_CloseListenSocket(intptr_t instancePtr, HSteamListenSocket hSocket);
+
+bool S_CALLTYPE SteamAPI_ISteamNetworkingSockets_GetConnectionInfo(intptr_t instancePtr, HSteamNetConnection hConn, SteamNetConnectionInfo_t * pInfo);
 
 // --- CRITICAL FIX: Safe message memory release ---
 void S_CALLTYPE SteamAPI_SteamNetworkingMessage_t_Release(void * pMsg);
@@ -122,8 +125,6 @@ void SteamManager::setup() {
 
 	if (SteamAPI_Init()) {
 		m_bInitialized = true;
-
-		// Tells Steam to hold callbacks in a Flat C queue instead of using C++ VTables
 		SteamAPI_ManualDispatch_Init();
 
 		if (!SteamAPI_IsSteamRunning()) {
@@ -190,7 +191,6 @@ bool SteamManager::hasOpponent() const {
 void SteamManager::update() {
 	if (!m_bInitialized) return;
 
-	// --- NEW FLAT C CALLBACK ROUTER ---
 	int32_t hPipe = SteamAPI_GetHSteamPipe();
 	SteamAPI_ManualDispatch_RunFrame(hPipe);
 
@@ -229,9 +229,18 @@ void SteamManager::update() {
 				free(pData);
 			}
 		}
-		// 2. Check for Standard Callbacks (Join Requests, Network Events, etc)
+		// 2. Check for Standard Callbacks
 		else {
 			switch (callbackMsg.m_iCallback) {
+			case LobbyCreated_t::k_iCallback:
+				OnLobbyCreated((LobbyCreated_t *)callbackMsg.m_pubParam, false);
+				break;
+			case LobbyEnter_t::k_iCallback:
+				OnLobbyEnter((LobbyEnter_t *)callbackMsg.m_pubParam, false);
+				break;
+			case LobbyMatchList_t::k_iCallback:
+				OnLobbyMatchList((LobbyMatchList_t *)callbackMsg.m_pubParam, false);
+				break;
 			case UserStatsReceived_t::k_iCallback:
 				onUserStatsReceived((UserStatsReceived_t *)callbackMsg.m_pubParam);
 				break;
@@ -249,7 +258,6 @@ void SteamManager::update() {
 
 		SteamAPI_ManualDispatch_FreeLastCallback(hPipe);
 	}
-	// --- END FLAT C ROUTER ---
 
 	if (!m_bIsHost && m_LobbyID.IsValid() && m_hConnection == k_HSteamNetConnection_Invalid) {
 		static float lastReconnectTime = 0.0f;
@@ -259,9 +267,7 @@ void SteamManager::update() {
 				CSteamID owner((uint64)SteamAPI_ISteamMatchmaking_GetLobbyOwner((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64()));
 				if (owner.IsValid() && SteamNetworkingSockets()) {
 					SteamNetworkingIdentity identity;
-					memset(&identity, 0, sizeof(identity)); // <--- CRITICAL PADDING FIX
-
-					// CRITICAL FIX: Manually assign the SteamID and Type to bypass MinGW C++ method crashes
+					memset(&identity, 0, sizeof(identity));
 					identity.m_eType = k_ESteamNetworkingIdentityType_SteamID;
 					identity.m_cbSize = sizeof(uint64);
 					identity.SetSteamID64(owner.ConvertToUint64());
@@ -336,7 +342,6 @@ bool SteamManager::createLobby() {
 	}
 	if (m_bIsHost) return true;
 
-	// Set lobby limit to 32 (4 players + up to 28 spectators)
 	SteamAPI_ISteamMatchmaking_CreateLobby((intptr_t)SteamMatchmaking(), k_ELobbyTypePublic, 32);
 	m_bIsHost = true;
 	return true;
@@ -396,10 +401,8 @@ void SteamManager::closeConnection() {
 bool SteamManager::sendPacket(const void * data, uint32_t size) {
 	if (!m_bInitialized || !SteamNetworkingSockets()) return false;
 
-	// CRITICAL FIX: Prevent Segfaults by providing a valid memory address for the Flat C API
-	// to write the outgoing message number into, instead of passing nullptr!
 	int64_t dummyOutMsgNum = 0;
-	int sendFlags = 8; // k_nSteamNetworkingSend_Reliable = 8
+	int sendFlags = 8; // k_nSteamNetworkingSend_Reliable
 
 	if (!m_bIsHost && m_hConnection == k_HSteamNetConnection_Invalid) {
 		if (m_LobbyID.IsValid() && SteamMatchmaking()) {
@@ -433,7 +436,7 @@ bool SteamManager::sendPacket(const void * data, uint32_t size) {
 		}
 		return true;
 	} else {
-		return SteamAPI_ISteamNetworkingSockets_SendMessageToConnection((intptr_t)SteamNetworkingSockets(), m_hConnection, data, size, sendFlags, &dummyOutMsgNum) == 1; // k_EResultOK = 1
+		return SteamAPI_ISteamNetworkingSockets_SendMessageToConnection((intptr_t)SteamNetworkingSockets(), m_hConnection, data, size, sendFlags, &dummyOutMsgNum) == 1;
 	}
 }
 
@@ -513,6 +516,7 @@ void SteamManager::openFriendOverlay() {
 		SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog((intptr_t)SteamFriends(), m_LobbyID.ConvertToUint64());
 	}
 }
+
 void SteamManager::OnLobbyCreated(LobbyCreated_t * pCallback, bool bIOFailure) {
 	if (!pCallback || bIOFailure || pCallback->m_eResult != k_EResultOK) {
 		m_bIsHost = false;
@@ -562,9 +566,7 @@ void SteamManager::OnLobbyEnter(LobbyEnter_t * pCallback, bool bIOFailure) {
 		m_bIsHost = false;
 		if (owner.IsValid() && owner.ConvertToUint64() != 0) {
 			SteamNetworkingIdentity identity;
-			memset(&identity, 0, sizeof(identity)); // <--- CRITICAL PADDING FIX
-
-			// CRITICAL FIX: Manually assign the SteamID and Type to bypass C++ method crashes
+			memset(&identity, 0, sizeof(identity));
 			identity.m_eType = k_ESteamNetworkingIdentityType_SteamID;
 			identity.m_cbSize = sizeof(uint64);
 			identity.SetSteamID64(owner.ConvertToUint64());
@@ -591,11 +593,15 @@ void SteamManager::OnNetConnectionStatusChanged(SteamNetConnectionStatusChangedC
 
 			bool removedClient = removeConnection(g_activeClientConnections);
 			bool removedSpectator = removeConnection(g_spectatorConnections);
-			if (removedClient || removedSpectator) {
+			// Only flag disconnect if an ACTUAL DUELIST left, never a spectator!
+			if (removedClient) {
 				opponentDisconnected = true;
-				if (g_activeClientConnections.empty() && g_spectatorConnections.empty()) {
+				if (g_activeClientConnections.empty()) {
 					m_OpponentID = CSteamID();
 				}
+			}
+			if (removedSpectator) {
+				ofLogNotice("Steam") << "A spectator left the match.";
 			}
 		} else if (pInfo->m_hConn == m_hConnection) {
 			opponentDisconnected = true;
@@ -617,18 +623,25 @@ void SteamManager::OnNetConnectionStatusChanged(SteamNetConnectionStatusChangedC
 
 	case k_ESteamNetworkingConnectionState_Connected: {
 		if (m_bIsHost) {
-			if (std::find(g_activeClientConnections.begin(), g_activeClientConnections.end(), pInfo->m_hConn) == g_activeClientConnections.end()) {
+			bool alreadySpectator = (std::find(g_spectatorConnections.begin(), g_spectatorConnections.end(), pInfo->m_hConn) != g_spectatorConnections.end());
+			if (!alreadySpectator && std::find(g_activeClientConnections.begin(), g_activeClientConnections.end(), pInfo->m_hConn) == g_activeClientConnections.end()) {
 				g_activeClientConnections.push_back(pInfo->m_hConn);
 			}
 			if (pInfo->m_info.m_identityRemote.GetSteamID64() != 0) {
 				m_OpponentID = CSteamID(pInfo->m_info.m_identityRemote.GetSteamID64());
-				opponentReconnected = true;
+				if (opponentDisconnected) {
+					opponentReconnected = true;
+					opponentDisconnected = false;
+				}
 			}
 		} else {
 			m_hConnection = pInfo->m_hConn;
 			if (pInfo->m_info.m_identityRemote.GetSteamID64() != 0) {
 				m_OpponentID = CSteamID(pInfo->m_info.m_identityRemote.GetSteamID64());
-				opponentReconnected = true;
+				if (opponentDisconnected) {
+					opponentReconnected = true;
+					opponentDisconnected = false;
+				}
 			}
 		}
 		break;
@@ -660,12 +673,14 @@ void SteamManager::setMatchStarted() {
 		SteamAPI_ISteamMatchmaking_SetLobbyData((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64(), "match_started", "1");
 	}
 }
+
 bool SteamManager::isMatchStarted() const {
 	if (!m_bInitialized || !SteamMatchmaking() || !m_LobbyID.IsValid() || m_LobbyID.ConvertToUint64() == 0) return false;
 	const char * val = SteamAPI_ISteamMatchmaking_GetLobbyData((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64(), "match_started");
 	if (!val) return false;
 	return std::string(val) == "1";
 }
+
 void SteamManager::setLobbySeed(uint32_t seed) {
 	if (m_bInitialized && SteamMatchmaking() && m_LobbyID.IsValid() && m_LobbyID.ConvertToUint64() != 0) {
 		static char seedBuffer[64];
@@ -673,6 +688,7 @@ void SteamManager::setLobbySeed(uint32_t seed) {
 		SteamAPI_ISteamMatchmaking_SetLobbyData((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64(), "seed", seedBuffer);
 	}
 }
+
 uint32_t SteamManager::getLobbySeed() const {
 	if (!m_bInitialized || !SteamMatchmaking() || !m_LobbyID.IsValid() || m_LobbyID.ConvertToUint64() == 0) return 0;
 	const char * v = SteamAPI_ISteamMatchmaking_GetLobbyData((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64(), "seed");
@@ -683,16 +699,19 @@ uint32_t SteamManager::getLobbySeed() const {
 		return 0;
 	}
 }
+
 bool SteamManager::checkAndClearDisconnectFlag() {
 	bool result = opponentDisconnected;
 	opponentDisconnected = false;
 	return result;
 }
+
 bool SteamManager::checkAndClearReconnectFlag() {
 	bool result = opponentReconnected;
 	opponentReconnected = false;
 	return result;
 }
+
 void SteamManager::refreshLobbies() {
 	if (!SteamMatchmaking()) return;
 	SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter((intptr_t)SteamMatchmaking(), 50);
@@ -700,6 +719,7 @@ void SteamManager::refreshLobbies() {
 	SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter((intptr_t)SteamMatchmaking(), "MageFightLobby", "Active", 0);
 	SteamAPI_ISteamMatchmaking_RequestLobbyList((intptr_t)SteamMatchmaking());
 }
+
 void SteamManager::OnLobbyMatchList(LobbyMatchList_t * pCallback, bool bIOFailure) {
 	currentLobbies.clear();
 	if (!pCallback || bIOFailure) return;
@@ -712,18 +732,26 @@ void SteamManager::OnLobbyMatchList(LobbyMatchList_t * pCallback, bool bIOFailur
 		info.numPlayers = SteamAPI_ISteamMatchmaking_GetNumLobbyMembers((intptr_t)SteamMatchmaking(), lobbyID.ConvertToUint64());
 		info.maxPlayers = SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit((intptr_t)SteamMatchmaking(), lobbyID.ConvertToUint64());
 		if (info.maxPlayers <= 0) info.maxPlayers = 4;
+		const char * startedStr = SteamAPI_ISteamMatchmaking_GetLobbyData((intptr_t)SteamMatchmaking(), lobbyID.ConvertToUint64(), "match_started");
+		info.matchStarted = (startedStr && std::string(startedStr) == "1");
+		const char * activeStr = SteamAPI_ISteamMatchmaking_GetLobbyData((intptr_t)SteamMatchmaking(), lobbyID.ConvertToUint64(), "active_players");
+		info.activePlayers = (activeStr && activeStr[0]) ? std::atoi(activeStr) : info.numPlayers;
 		currentLobbies.push_back(info);
 	}
 }
+
 std::vector<SteamManager::LobbyInfo> SteamManager::getLobbyList() { return currentLobbies; }
+
 void SteamManager::joinLobbyByID(CSteamID lobbyID) {
 	if (!SteamMatchmaking()) return;
 	SteamAPI_ISteamMatchmaking_JoinLobby((intptr_t)SteamMatchmaking(), lobbyID.ConvertToUint64());
 }
+
 void SteamManager::fetchLeaderboard() {
 	if (!SteamUserStats()) return;
 	SteamAPI_ISteamUserStats_FindLeaderboard((intptr_t)SteamUserStats(), "Global_Rankings");
 }
+
 void SteamManager::OnLeaderboardFindResult(LeaderboardFindResult_t * pCallback, bool bIOFailure) {
 	if (pCallback && !bIOFailure && pCallback->m_bLeaderboardFound) {
 		currentLeaderboardHandle = pCallback->m_hSteamLeaderboard;
@@ -732,6 +760,7 @@ void SteamManager::OnLeaderboardFindResult(LeaderboardFindResult_t * pCallback, 
 		}
 	}
 }
+
 void SteamManager::OnLeaderboardScoresDownloaded(LeaderboardScoresDownloaded_t * pCallback, bool bIOFailure) {
 	currentLeaderboard.clear();
 	if (!pCallback || bIOFailure) return;
@@ -747,7 +776,9 @@ void SteamManager::OnLeaderboardScoresDownloaded(LeaderboardScoresDownloaded_t *
 		currentLeaderboard.push_back(entry);
 	}
 }
+
 std::vector<SteamManager::LeaderboardEntry> SteamManager::getLeaderboardEntries() { return currentLeaderboard; }
+
 int SteamManager::getLocalElo() {
 	if (!m_bInitialized || !m_bStatsLoaded || !SteamUserStats()) return -1;
 	int32_t elo = 1000;
@@ -756,6 +787,7 @@ int SteamManager::getLocalElo() {
 	}
 	return (int)elo;
 }
+
 void SteamManager::setLocalElo(int elo) {
 	if (!m_bInitialized || !m_bStatsLoaded || !SteamUserStats()) return;
 	if (elo <= 300) elo = 300;
@@ -765,22 +797,26 @@ void SteamManager::setLocalElo(int elo) {
 		SteamAPI_ISteamUserStats_UploadLeaderboardScore((intptr_t)SteamUserStats(), currentLeaderboardHandle, 2, elo, nullptr, 0);
 	}
 }
+
 void SteamManager::armLeaverBuster(int oppElo) {
 	if (!m_bInitialized || !m_bStatsLoaded || !SteamUserStats()) return;
 	if (!SteamAPI_ISteamUserStats_SetStatInt32((intptr_t)SteamUserStats(), "leaver_opp_elo", oppElo)) return;
 	SteamAPI_ISteamUserStats_StoreStats((intptr_t)SteamUserStats());
 }
+
 void SteamManager::disarmLeaverBuster() {
 	if (!m_bInitialized || !m_bStatsLoaded || !SteamUserStats()) return;
 	if (!SteamAPI_ISteamUserStats_SetStatInt32((intptr_t)SteamUserStats(), "leaver_opp_elo", 0)) return;
 	SteamAPI_ISteamUserStats_StoreStats((intptr_t)SteamUserStats());
 }
+
 int SteamManager::checkLeaverBuster() {
 	if (!m_bInitialized || !m_bStatsLoaded || !SteamUserStats()) return 0;
 	int32_t oppElo = 0;
 	if (!SteamAPI_ISteamUserStats_GetStatInt32((intptr_t)SteamUserStats(), "leaver_opp_elo", &oppElo)) return 0;
 	return (int)oppElo;
 }
+
 void SteamManager::updateRichPresence(const std::string & presenceText) {
 	if (!m_bInitialized || !SteamAPI_IsSteamRunning() || !SteamFriends()) return;
 	char presenceBuffer[256] = { 0 };
@@ -788,6 +824,7 @@ void SteamManager::updateRichPresence(const std::string & presenceText) {
 	SteamAPI_ISteamFriends_SetRichPresence((intptr_t)SteamFriends(), "status", presenceBuffer);
 	SteamAPI_ISteamFriends_SetRichPresence((intptr_t)SteamFriends(), "steam_display", "#Status");
 }
+
 void SteamManager::onUserStatsReceived(UserStatsReceived_t * pCallback) {
 	if (pCallback && pCallback->m_eResult == k_EResultOK) m_bStatsLoaded = true;
 }
@@ -929,6 +966,7 @@ SteamManager::XPGainResult SteamManager::addXP(int amount) {
 	saveLocalProgressionBackup(curXP, curLvl);
 	return result;
 }
+
 void SteamManager::becomeHost() {
 	m_bIsHost = true;
 	g_isHostingLobby = true;
@@ -942,6 +980,7 @@ void SteamManager::becomeHost() {
 		m_hListenSocket = SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P((intptr_t)SteamNetworkingSockets(), 0, 0, nullptr);
 	}
 }
+
 CSteamID SteamManager::getLobbyOwner() const {
 	if (!m_bInitialized || !m_LobbyID.IsValid() || !SteamMatchmaking()) return CSteamID();
 	return CSteamID((uint64)SteamAPI_ISteamMatchmaking_GetLobbyOwner((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64()));
@@ -950,6 +989,7 @@ CSteamID SteamManager::getLobbyOwner() const {
 bool SteamManager::isLocalLobbyOwner() const {
 	return getLobbyOwner() == m_LocalID;
 }
+
 void SteamManager::markLastClientAsSpectator() {
 	if (g_activeClientConnections.empty()) return;
 	HSteamNetConnection conn = g_activeClientConnections.back();
@@ -958,4 +998,57 @@ void SteamManager::markLastClientAsSpectator() {
 		g_spectatorConnections.push_back(conn);
 	}
 	ofLogNotice("Steam") << "Moved connection to spectator pool. Spectators count: " << g_spectatorConnections.size();
+}
+bool SteamManager::sendPacketToConnection(HSteamNetConnection conn, const void * data, uint32_t size) {
+	if (!m_bInitialized || !SteamNetworkingSockets() || conn == k_HSteamNetConnection_Invalid) return false;
+	int64_t dummy = 0;
+	return SteamAPI_ISteamNetworkingSockets_SendMessageToConnection(
+			   (intptr_t)SteamNetworkingSockets(), conn, data, size, 8 /* reliable */, &dummy)
+		== 1;
+}
+
+void SteamManager::setLobbyActivePlayerCount(int count) {
+	if (m_bInitialized && SteamMatchmaking() && m_LobbyID.IsValid() && m_LobbyID.ConvertToUint64() != 0) {
+		char buf[16] = { 0 };
+		snprintf(buf, sizeof(buf), "%d", count);
+		SteamAPI_ISteamMatchmaking_SetLobbyData((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64(), "active_players", buf);
+	}
+}
+
+bool SteamManager::sendPacketToSpectators(const void * data, uint32_t size) {
+	if (!m_bInitialized || !SteamNetworkingSockets() || !m_bIsHost) return false;
+	bool anySent = false;
+	for (auto conn : g_spectatorConnections) {
+		if (conn != k_HSteamNetConnection_Invalid) {
+			if (sendPacketToConnection(conn, data, size)) anySent = true;
+		}
+	}
+	return anySent;
+}
+
+HSteamNetConnection SteamManager::findConnectionForSteamID(uint64_t steamID64) const {
+	if (!SteamNetworkingSockets()) return k_HSteamNetConnection_Invalid;
+	auto checkList = [&](const std::vector<HSteamNetConnection> & conns) -> HSteamNetConnection {
+		for (auto c : conns) {
+			SteamNetConnectionInfo_t info;
+			if (SteamAPI_ISteamNetworkingSockets_GetConnectionInfo((intptr_t)SteamNetworkingSockets(), c, &info)) {
+				if (info.m_identityRemote.GetSteamID64() == steamID64) return c;
+			}
+		}
+		return k_HSteamNetConnection_Invalid;
+	};
+	HSteamNetConnection found = checkList(g_spectatorConnections);
+	if (found != k_HSteamNetConnection_Invalid) return found;
+	return checkList(g_activeClientConnections);
+}
+void SteamManager::markConnectionAsSpectator(HSteamNetConnection conn) {
+	if (conn == k_HSteamNetConnection_Invalid) return;
+	auto it = std::find(g_activeClientConnections.begin(), g_activeClientConnections.end(), conn);
+	if (it != g_activeClientConnections.end()) {
+		g_activeClientConnections.erase(it);
+	}
+	if (std::find(g_spectatorConnections.begin(), g_spectatorConnections.end(), conn) == g_spectatorConnections.end()) {
+		g_spectatorConnections.push_back(conn);
+	}
+	ofLogNotice("Steam") << "Moved connection " << conn << " to spectator pool. Spectators count: " << g_spectatorConnections.size();
 }
