@@ -1793,9 +1793,81 @@ static void spawnVfx(glm::vec3 pos, int type, int count) {
 // --- CENTRALIZED VFX SYSTEM: GROUNDING & BILLBOARDS ---
 static float getVfxGroundY(int tileX, int tileY, const Tile boardGrid[BOARD_WIDTH][BOARD_HEIGHT], float tileSize) {
 	if (tileX >= 0 && tileX < BOARD_WIDTH && tileY >= 0 && tileY < BOARD_HEIGHT && boardGrid[tileX][tileY].hasWall) {
-		return (tileSize * 0.5f) + 0.02f;
+		return (tileSize * 0.5f);
 	}
-	return 0.02f;
+	return 0.0f;
+}
+
+static ofShader s_vfxBrightShader;
+static bool s_vfxBrightShaderAttempted = false;
+static bool s_vfxBrightShaderLoaded = false;
+
+static void ensureVfxBrightShaderLoaded() {
+	if (s_vfxBrightShaderAttempted) return;
+	s_vfxBrightShaderAttempted = true;
+	if (std::getenv("MAGEFIGHT_HEADLESS") != nullptr) return;
+
+	std::string vSrc = R"(#version 150
+uniform mat4 modelViewProjectionMatrix;
+in vec4 position;
+in vec2 texcoord;
+out vec2 vTexCoord;
+void main() {
+    vTexCoord = texcoord;
+    gl_Position = modelViewProjectionMatrix * position;
+}
+)";
+	std::string fSrc = R"(#version 150
+uniform sampler2D tex0;
+uniform vec4 uColor;
+uniform float uGlowGain;
+in vec2 vTexCoord;
+out vec4 fragColor;
+void main() {
+    vec4 col = texture(tex0, vTexCoord) * uColor;
+    if (col.a < 0.01) discard;
+    float luma = dot(col.rgb, vec3(0.299, 0.587, 0.114));
+    vec3 vivid = mix(vec3(luma), col.rgb, 1.38);
+    vec3 lifted = pow(clamp(vivid, 0.0, 1.0), vec3(0.68)) * 1.40;
+    fragColor = vec4(clamp(lifted * uGlowGain, 0.0, 1.0), col.a);
+}
+)";
+	s_vfxBrightShader.setupShaderFromSource(GL_VERTEX_SHADER, vSrc);
+	s_vfxBrightShader.setupShaderFromSource(GL_FRAGMENT_SHADER, fSrc);
+	s_vfxBrightShader.bindDefaults();
+	s_vfxBrightShader.linkProgram();
+	s_vfxBrightShaderLoaded = s_vfxBrightShader.isLoaded();
+}
+
+static void drawBrightVfxMesh(const ofTexture & tex, ofMesh & mesh) {
+	ensureVfxBrightShaderLoaded();
+	if (!s_vfxBrightShaderLoaded) {
+		tex.bind();
+		mesh.draw();
+		tex.unbind();
+		return;
+	}
+
+	// Pass 1: Vivid Alpha base (preserves crisp dark outlines & shapes)
+	tex.bind();
+	s_vfxBrightShader.begin();
+	s_vfxBrightShader.setUniformTexture("tex0", tex, 0);
+	s_vfxBrightShader.setUniform4f("uColor", 1.0f, 1.0f, 1.0f, 1.0f);
+	s_vfxBrightShader.setUniform1f("uGlowGain", 1.0f);
+	mesh.draw();
+	s_vfxBrightShader.end();
+
+	// Pass 2: Soft Additive glow (brightens translucent halos over dark floor tiles)
+	ofPushStyle();
+	ofEnableBlendMode(OF_BLENDMODE_ADD);
+	s_vfxBrightShader.begin();
+	s_vfxBrightShader.setUniformTexture("tex0", tex, 0);
+	s_vfxBrightShader.setUniform4f("uColor", 1.0f, 1.0f, 1.0f, 1.0f);
+	s_vfxBrightShader.setUniform1f("uGlowGain", 0.50f);
+	mesh.draw();
+	s_vfxBrightShader.end();
+	ofPopStyle();
+	tex.unbind();
 }
 
 // Ground-rooted vertical billboard: base is at y=0, stands 100% straight up, rotates around Y to face camera
@@ -1803,16 +1875,19 @@ static void drawGroundedVfxBillboard(const ofCamera & cam, const ofTexture & tex
 	if (!tex.isAllocated() || w <= 0.0f || h <= 0.0f) return;
 	float hw = w * 0.5f;
 
+	// Slight negative base sink (-0.04f) anchors the sprite directly into the stone texture without any gap
+	const float baseSinkY = -0.04f;
+
 	static ofMesh groundedQuad;
 	groundedQuad.clear();
 	groundedQuad.setMode(OF_PRIMITIVE_TRIANGLES);
-	groundedQuad.addVertex(glm::vec3(-hw, 0.0f, 0.0f)); // bottom-left
+	groundedQuad.addVertex(glm::vec3(-hw, baseSinkY, 0.0f)); // bottom-left
 	groundedQuad.addTexCoord(glm::vec2(u0, v1));
-	groundedQuad.addVertex(glm::vec3(hw, 0.0f, 0.0f)); // bottom-right
+	groundedQuad.addVertex(glm::vec3(hw, baseSinkY, 0.0f)); // bottom-right
 	groundedQuad.addTexCoord(glm::vec2(u1, v1));
-	groundedQuad.addVertex(glm::vec3(hw, h, 0.0f)); // top-right
+	groundedQuad.addVertex(glm::vec3(hw, h + baseSinkY, 0.0f)); // top-right
 	groundedQuad.addTexCoord(glm::vec2(u1, v0));
-	groundedQuad.addVertex(glm::vec3(-hw, h, 0.0f)); // top-left
+	groundedQuad.addVertex(glm::vec3(-hw, h + baseSinkY, 0.0f)); // top-left
 	groundedQuad.addTexCoord(glm::vec2(u0, v0));
 	groundedQuad.addIndex(0);
 	groundedQuad.addIndex(1);
@@ -1828,9 +1903,7 @@ static void drawGroundedVfxBillboard(const ofCamera & cam, const ofTexture & tex
 	ofTranslate(basePos.x, basePos.y, basePos.z);
 	ofRotateYDeg(yawDeg);
 
-	tex.bind();
-	groundedQuad.draw();
-	tex.unbind();
+	drawBrightVfxMesh(tex, groundedQuad);
 
 	ofPopMatrix();
 }
@@ -1859,9 +1932,7 @@ static void drawVfxBillboardQuad(const ofTexture & tex, float w, float h, float 
 	vfxQuad.addIndex(2);
 	vfxQuad.addIndex(3);
 
-	tex.bind();
-	vfxQuad.draw();
-	tex.unbind();
+	drawBrightVfxMesh(tex, vfxQuad);
 }
 
 // Full camera-facing billboard: directly faces the player's view (best for shields, auras, self-buffs)
@@ -4813,6 +4884,11 @@ void main() {
 static std::string s_equippedPlayerSkin = "Wizard";
 static std::string g_playerCustomSkins[4] = { "Wizard", "Wizard", "Wizard", "Wizard" };
 static std::string g_lobbyPlayerSkins[4] = { "Wizard", "Wizard", "Wizard", "Wizard" };
+static int g_lobbyPlayerElos[4] = { 1000, 1000, 1000, 1000 };
+static int g_lobbyPlayerLevels[4] = { 1, 1, 1, 1 };
+static bool s_opponentDisconnectedInMatch = false;
+static bool s_resetClientPingTimer = false;
+static ofRectangle s_connectingCancelBtn;
 static std::unordered_map<std::string, ofxAssimpModelLoader> s_customSkinModels;
 
 static bool isPlayer2DKnight(const Player & p) {
@@ -5730,8 +5806,18 @@ void broadcastLobbyState(SteamManager & steamManager) {
 			break;
 		}
 	}
+	int localElo = steamManager.isConnected() ? steamManager.getLocalElo() : 1000;
+	if (localElo <= 0) localElo = 1000;
 	if (hostID >= 0 && hostID < 4) {
 		g_lobbyPlayerSkins[hostID] = s_equippedPlayerSkin;
+		g_lobbyPlayerElos[hostID] = localElo;
+		g_lobbyPlayerLevels[hostID] = getEffectiveLocalLevel(steamManager);
+		for (auto & lp : g_lobbyPlayers) {
+			if ((int)lp.playerID == hostID) {
+				lp.elo = localElo;
+				break;
+			}
+		}
 	}
 	{
 		ChatMessagePacket skinPkt = {};
@@ -5740,6 +5826,17 @@ void broadcastLobbyState(SteamManager & steamManager) {
 		std::string payload = "\aLOBBY_SKINS:" + g_lobbyPlayerSkins[0] + "," + g_lobbyPlayerSkins[1] + "," + g_lobbyPlayerSkins[2] + "," + g_lobbyPlayerSkins[3];
 		strncpy(skinPkt.message, payload.c_str(), sizeof(skinPkt.message) - 1);
 		steamManager.sendPacket(&skinPkt, sizeof(skinPkt));
+
+		ChatMessagePacket statsPkt = {};
+		statsPkt.type = PKT_CHAT_MESSAGE;
+		statsPkt.playerID = 0;
+		std::string statsPayload = "\aLOBBY_STATS:"
+			+ std::to_string(g_lobbyPlayerElos[0]) + ":" + std::to_string(g_lobbyPlayerLevels[0]) + ","
+			+ std::to_string(g_lobbyPlayerElos[1]) + ":" + std::to_string(g_lobbyPlayerLevels[1]) + ","
+			+ std::to_string(g_lobbyPlayerElos[2]) + ":" + std::to_string(g_lobbyPlayerLevels[2]) + ","
+			+ std::to_string(g_lobbyPlayerElos[3]) + ":" + std::to_string(g_lobbyPlayerLevels[3]);
+		strncpy(statsPkt.message, statsPayload.c_str(), sizeof(statsPkt.message) - 1);
+		steamManager.sendPacket(&statsPkt, sizeof(statsPkt));
 	}
 
 	LobbyUpdatePacket lup = {};
@@ -13617,25 +13714,30 @@ void ofApp::setup() {
 		// Primary Key Light (Warm Torch Amber)
 		keyLight.setup();
 		keyLight.setPointLight();
-		keyLight.setPosition(25, 95, 40);
-		keyLight.setDiffuseColor(ofColor(230, 185, 130));
-		keyLight.setSpecularColor(ofColor(45, 32, 18));
-		keyLight.setAttenuation(1.0f, 0.0018f, 0.000045f);
+		keyLight.setPosition(25, 130, 40);
+		keyLight.setDiffuseColor(ofColor(95, 80, 56));
+		keyLight.setSpecularColor(ofColor(28, 20, 11));
+		keyLight.setAttenuation(1.0f, 0.0f, 0.0f);
 		lights.push_back(keyLight);
 
 		// Back Rim Light (Cool Dungeon Blue Moonlight)
 		rimLight.setup();
 		rimLight.setPointLight();
 		rimLight.setPosition(-35, 80, -45);
-		rimLight.setDiffuseColor(ofColor(80, 120, 190));
-		rimLight.setSpecularColor(ofColor(22, 36, 62));
-		rimLight.setAttenuation(1.0f, 0.0018f, 0.00004f);
+		rimLight.setDiffuseColor(ofColor(52, 78, 124));
+		rimLight.setSpecularColor(ofColor(14, 23, 40));
+		rimLight.setAttenuation(1.0f, 0.0f, 0.0f);
 		rimLight.enable();
 		lights.push_back(rimLight);
 
+		// Player Camera Light (Gentle full-board fill)
+		headlight.setup();
+		headlight.setPointLight();
+		headlight.setAttenuation(1.0f, 0.0f, 0.0f);
+
 		// --- LIGHTING SETUP ---
 		uiLight.disable();
-		headlight.disable();
+		headlight.enable();
 		keyLight.enable();
 		rimLight.enable();
 		ofDisableLighting();
@@ -13970,11 +14072,6 @@ std::string ofApp::getPlayerDisplayName(int index) {
 	return prefix + " " + ofToString(ord);
 }
 void ofApp::updateStateMachine() {
-
-	// Draft scheduled generation / end handling runs inside simulationTick() so seeking stays deterministic.
-
-	// (Obsolete ClientReady timeout removed — StartMatch begins the initiative phase immediately)
-
 	// Disconnection / reconnection handling (multiplayer)
 	if (isMultiplayer && !g_isSimulatedMultiplayer) {
 		// Only check for disconnection if there are other human players in the game
@@ -14026,6 +14123,7 @@ void ofApp::updateStateMachine() {
 				if (!waitingForReconnect) {
 					ofLogNotice("Network") << "Connection lost. Invisible forfeit timer armed.";
 					waitingForReconnect = true;
+					s_opponentDisconnectedInMatch = true;
 					reconnectForfeitStartTime = 0.0f; // Reset and begin accumulator
 
 					ChatMessage msg;
@@ -14071,7 +14169,6 @@ void ofApp::updateStateMachine() {
 						}
 					}
 				}
-
 			} else {
 				// Abort Guard: Disconnections in lobby/setup occur before any match states are active
 				ofLogNotice("Network") << "Connection dropped during lobby setup. Awaiting Steam auto-reconnect...";
@@ -14079,7 +14176,10 @@ void ofApp::updateStateMachine() {
 			}
 		}
 
+		if (waitingForReconnect) s_opponentDisconnectedInMatch = true;
+
 		if (steamManager.checkAndClearDisconnectFlag()) {
+			s_opponentDisconnectedInMatch = true;
 			ChatMessage msg;
 			msg.playerName = "[SERVER]";
 			std::string opponentName = (myLocalPlayerID == 0) ? player1SteamName : player0SteamName;
@@ -14094,17 +14194,20 @@ void ofApp::updateStateMachine() {
 		}
 
 		if (steamManager.checkAndClearReconnectFlag()) {
-			ChatMessage msg;
-			msg.playerName = "[SERVER]";
-			std::string opponentName = steamManager.getOpponentName();
-			msg.message = opponentName + " reconnected";
-			msg.timestamp = ofGetElapsedTimef();
-			chatHistory.push_back(msg);
-			if (chatHistory.size() > static_cast<size_t>(maxChatMessages)) {
-				chatHistory.erase(chatHistory.begin());
+			if (s_opponentDisconnectedInMatch || waitingForReconnect) {
+				s_opponentDisconnectedInMatch = false;
+				ChatMessage msg;
+				msg.playerName = "[SERVER]";
+				std::string opponentName = steamManager.getOpponentName();
+				msg.message = opponentName + " reconnected";
+				msg.timestamp = ofGetElapsedTimef();
+				chatHistory.push_back(msg);
+				if (chatHistory.size() > static_cast<size_t>(maxChatMessages)) {
+					chatHistory.erase(chatHistory.begin());
+				}
+				lastChatInteractionTime = ofGetElapsedTimef();
+				ofLogNotice("Network") << opponentName << " reconnected - message added to chat";
 			}
-			lastChatInteractionTime = ofGetElapsedTimef();
-			ofLogNotice("Network") << opponentName << " reconnected - message added to chat";
 			if (waitingForReconnect) {
 				if (steamManager.isHost()) {
 					if (reconnectTurnTimerPausedByDisconnect) {
@@ -14135,8 +14238,6 @@ void ofApp::updateStateMachine() {
 			}
 		}
 	}
-
-	// Initiative resolution is handled deterministically inside simulation ticks.
 
 	// --- LOCKSTEP DETERMINISTIC SIMULATION TICK LOOP ---
 	// Accumulate frame time and run fixed-step simulation ticks here so all
@@ -15345,7 +15446,7 @@ void ofApp::update() {
 	// ============================================================
 	// 1. STEAM CONNECTION TRIGGER (SYNCED)
 	// ============================================================
-	if ((currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU) && (steamManager.hasOpponent() || (g_isSpectator && steamManager.isConnected()) || (steamManager.isConnected() && steamManager.isMatchStarted()))) {
+	if ((currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU) && !g_inLobby && (steamManager.hasOpponent() || (g_isSpectator && steamManager.isConnected()) || (steamManager.isConnected() && steamManager.isMatchStarted()))) {
 		static bool loggedDetection = false;
 		if (!loggedDetection) {
 			ofLogNotice("Network") << "DEBUG: Connection trigger active, currentState=" << currentState;
@@ -15391,7 +15492,8 @@ void ofApp::update() {
 
 				// RECONNECT / WAKE-UP PING: Actively send our seed to the Host to provoke a handshake
 				static float lastClientPingTime = 0.0f;
-				if (ofGetElapsedTimef() - lastClientPingTime > 0.5f) {
+				if (s_resetClientPingTimer || (ofGetElapsedTimef() - lastClientPingTime > 0.15f)) {
+					s_resetClientPingTimer = false;
 					lastClientPingTime = ofGetElapsedTimef();
 
 					if (localSeedComponent == 0) {
@@ -19926,7 +20028,25 @@ void ofApp::drawMultiplayerMenu() {
 	float rightW = pa.rightPage.width - 16.0f;
 	float rY = pa.rightPage.y + 24.0f;
 
-	if (!g_inLobby) {
+	if (!g_inLobby && g_isConnectingToLobby) {
+		s_historyReplayBtns.clear();
+		drawBookSectionUnderline(uiFont, "JOINING MATCH", rightX, rY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
+		drawPixelTextCentered(uiFont, "Connecting to lobby...", rightX + rightW * 0.5f, pa.rightPage.getCenter().y - 16.0f, kBookSubheaderScale, ofColor(115, 50, 25));
+
+		float cancelW = 140.0f;
+		float cancelH = 36.0f;
+		s_connectingCancelBtn.set(rightX + (rightW - cancelW) * 0.5f, pa.rightPage.getCenter().y + 24.0f, cancelW, cancelH);
+		bool hovCancel = s_connectingCancelBtn.inside(mx, my);
+		ofSetColor(hovCancel ? ofColor(140, 40, 40, 45) : ofColor(40, 30, 25, 20));
+		ofDrawRectRounded(s_connectingCancelBtn, 4.0f);
+		ofNoFill();
+		ofSetLineWidth(1.5f);
+		ofSetColor(ink);
+		ofDrawRectRounded(s_connectingCancelBtn, 4.0f);
+		ofFill();
+		drawPixelTextCentered(uiFont, "Cancel", s_connectingCancelBtn.getCenter().x, s_connectingCancelBtn.getCenter().y, kBookBodyScale, ink);
+	} else if (!g_inLobby) {
+		s_connectingCancelBtn.set(0, 0, 0, 0);
 		s_historyReplayBtns.clear();
 		float sfX = (float)ofGetViewportWidth() / (float)ofGetWidth();
 		float sfY = (float)ofGetViewportHeight() / (float)ofGetHeight();
@@ -21492,6 +21612,12 @@ void ofApp::setupGame() {
 	// This prevents the opponent's model from snapping to your local tile on the client's screen on startup.
 	playerVisualPos = gridToWorld(players[0].x, players[0].y);
 
+	s_opponentDisconnectedInMatch = false;
+	if (!headless) {
+		steamManager.checkAndClearDisconnectFlag();
+		steamManager.checkAndClearReconnectFlag();
+	}
+
 	persistCrashReason("setupGame", "Before startInitiativePhase");
 	startInitiativePhase();
 	persistCrashReason("setupGame", "Before recalculateUI");
@@ -21696,14 +21822,15 @@ void ofApp::prepareGameVisualState() {
 	float intensity = ofMap(flicker, 0, 1, 0.8f, 1.3f);
 	float wiggleX = ofNoise(time * 0.4f, 0) * 15.0f - 7.5f;
 	float wiggleY = ofNoise(time * 0.4f, 100) * 10.0f - 5.0f;
-	// FIX: Reduced camera torch to a gentle ambient fill so spells can overpower the shadows
+	// Camera torch extended with zero distance falloff to cover the entire board evenly
 	headlight.setDiffuseColor(ofColor(
-		(int)(35.0f * intensity),
-		(int)(25.0f * intensity),
-		(int)(15.0f * intensity)));
+		(int)(36.0f * intensity),
+		(int)(26.0f * intensity),
+		(int)(16.0f * intensity)));
 	headlight.setSpecularColor(ofColor(0, 0, 0));
-	headlight.setPosition(cam.getPosition() + glm::vec3(wiggleX, wiggleY, 0));
-	headlight.setAttenuation(1.0f, 0.001f, 0.0f);
+	glm::vec3 camPosLight = cam.getPosition();
+	headlight.setPosition(glm::vec3(camPosLight.x + wiggleX, std::max(75.0f, camPosLight.y + 32.0f), camPosLight.z + wiggleY));
+	headlight.setAttenuation(1.0f, 0.0f, 0.0f);
 
 	float scale = (ofGetHeight() / 1080.0f) * g_settingsUIScale;
 	float btnWidth = 260.0f * scale;
@@ -24331,8 +24458,8 @@ void ofApp::drawGame() {
 		ofEnableLighting();
 		// --- MINIMAL LIGHTING SETUP ---
 		uiLight.disable();
-		headlight.disable();
-		keyLight.setPosition(g_boardCenterWorld + glm::vec3(25.0f, 95.0f, 40.0f));
+		headlight.enable();
+		keyLight.setPosition(g_boardCenterWorld + glm::vec3(25.0f, 130.0f, 40.0f));
 		rimLight.setPosition(g_boardCenterWorld + glm::vec3(-35.0f, 80.0f, -45.0f));
 		rimLight.enable();
 		keyLight.enable();
@@ -24381,6 +24508,22 @@ void ofApp::drawGame() {
 			}
 		}
 
+		auto enableBrightSpellLight = [&](const glm::vec3 & lightPos, const ofColor & col, float boost, float specScale) {
+			s_spellLight.setPosition(lightPos);
+			s_spellLight.setDiffuseColor(ofFloatColor(
+				(col.r / 255.0f) * boost,
+				(col.g / 255.0f) * boost,
+				(col.b / 255.0f) * boost,
+				1.0f));
+			s_spellLight.setSpecularColor(ofFloatColor(specScale, specScale, specScale, 1.0f));
+
+			// Tight 3-tile cutoff: steeper quadratic falloff compensates for HDR boost so area does not grow
+			float spellRadius = TILE_SIZE * 3.0f;
+			float quadAtten = 5.0f / (spellRadius * spellRadius);
+			s_spellLight.setAttenuation(1.0f, 0.02f, quadAtten);
+			s_spellLight.enable();
+		};
+
 		float now = ofGetElapsedTimef();
 		bool spellLightLitFloor = false;
 		for (const auto & tr : activeTracers) {
@@ -24393,24 +24536,10 @@ void ofApp::drawGame() {
 					int gy = (int)gPos.y;
 					if (gx < 0 || gx >= BOARD_WIDTH || gy < 0 || gy >= BOARD_HEIGHT || !g_visibleTiles[gx][gy]) continue;
 				}
-				currentPos.y = 2.2f;
-
+				currentPos.y = 2.4f;
 				float intensity = sin(life * PI);
-				ofColor c = tr.color;
-
-				s_spellLight.setPosition(currentPos);
-				float boost = 2.5f * std::max(0.35f, intensity);
-				s_spellLight.setDiffuseColor(ofColor(
-					std::min(255, (int)(c.r * boost)),
-					std::min(255, (int)(c.g * boost)),
-					std::min(255, (int)(c.b * boost))));
-				s_spellLight.setSpecularColor(ofColor(220, 220, 220));
-
-				// Max 3 tiles radius cutoff
-				float spellRadius = TILE_SIZE * 3.0f;
-				float quadAtten = 1.6f / (spellRadius * spellRadius);
-				s_spellLight.setAttenuation(1.0f, 0.02f, quadAtten);
-				s_spellLight.enable();
+				float boost = 5.0f * std::max(0.45f, intensity);
+				enableBrightSpellLight(currentPos, tr.color, boost, 1.1f);
 				spellLightLitFloor = true;
 				break;
 			}
@@ -24423,17 +24552,8 @@ void ofApp::drawGame() {
 				if (g_modifierFogOfWar && fogLocalTeam != 255) {
 					if (b.tile.x < 0 || b.tile.x >= BOARD_WIDTH || b.tile.y < 0 || b.tile.y >= BOARD_HEIGHT || !g_visibleTiles[b.tile.x][b.tile.y]) continue;
 				}
-				float boost = 2.8f * std::max(0.25f, sinf(life * PI));
-				ofColor c = getTracerColorForDamageType(DAMAGE_HOLY);
-				s_spellLight.setPosition(b.worldPos + glm::vec3(0.0f, 2.2f, 0.0f));
-				s_spellLight.setDiffuseColor(ofColor(
-					std::min(255, (int)(c.r * boost)),
-					std::min(255, (int)(c.g * boost)),
-					std::min(255, (int)(c.b * boost))));
-				s_spellLight.setSpecularColor(ofColor(220, 220, 220));
-				float spellRadius = TILE_SIZE * 3.0f;
-				s_spellLight.setAttenuation(1.0f, 0.02f, 1.6f / (spellRadius * spellRadius));
-				s_spellLight.enable();
+				float boost = 5.5f * std::max(0.35f, sinf(life * PI));
+				enableBrightSpellLight(b.worldPos + glm::vec3(0.0f, 2.4f, 0.0f), getTracerColorForDamageType(DAMAGE_HOLY), boost, 1.1f);
 				spellLightLitFloor = true;
 				break;
 			}
@@ -24446,17 +24566,8 @@ void ofApp::drawGame() {
 				if (g_modifierFogOfWar && fogLocalTeam != 255) {
 					if (c.tile.x < 0 || c.tile.x >= BOARD_WIDTH || c.tile.y < 0 || c.tile.y >= BOARD_HEIGHT || !g_visibleTiles[c.tile.x][c.tile.y]) continue;
 				}
-				float boost = 3.0f * std::max(0.25f, sinf(life * PI));
-				ofColor col = getTracerColorForDamageType(DAMAGE_ELECTRIC);
-				s_spellLight.setPosition(c.worldPos + glm::vec3(0.0f, 2.2f, 0.0f));
-				s_spellLight.setDiffuseColor(ofColor(
-					std::min(255, (int)(col.r * boost)),
-					std::min(255, (int)(col.g * boost)),
-					std::min(255, (int)(col.b * boost))));
-				s_spellLight.setSpecularColor(ofColor(220, 220, 220));
-				float spellRadius = TILE_SIZE * 3.0f;
-				s_spellLight.setAttenuation(1.0f, 0.02f, 1.6f / (spellRadius * spellRadius));
-				s_spellLight.enable();
+				float boost = 5.8f * std::max(0.35f, sinf(life * PI));
+				enableBrightSpellLight(c.worldPos + glm::vec3(0.0f, 2.4f, 0.0f), getTracerColorForDamageType(DAMAGE_ELECTRIC), boost, 1.1f);
 				break;
 			}
 		}
@@ -24613,26 +24724,9 @@ void ofApp::drawGame() {
 					int gy = (int)gPos.y;
 					if (gx < 0 || gx >= BOARD_WIDTH || gy < 0 || gy >= BOARD_HEIGHT || !g_visibleTiles[gx][gy]) continue;
 				}
-
-				// Place the light source slightly above the floor so it illuminates both the tiles and the vertical brick faces
-				s_spellLight.setPosition(tracerWorldPos + glm::vec3(0, 1.4f, 0));
-
 				float intensity = sin(life * PI);
-				ofColor col = tr.color;
-
-				// Vibrant, clean lighting that matches the spell tracer color
-				float boost = 3.2f * std::max(0.25f, intensity);
-				s_spellLight.setDiffuseColor(ofColor(
-					std::min(255, (int)(col.r * boost)),
-					std::min(255, (int)(col.g * boost)),
-					std::min(255, (int)(col.b * boost))));
-				s_spellLight.setSpecularColor(ofColor(180, 180, 180));
-
-				// Smooth natural falloff terminating comfortably within 3 tiles (no banding steps)
-				float maxRadiusWorld = TILE_SIZE * 3.0f;
-				float quadAtten = 2.0f / (maxRadiusWorld * maxRadiusWorld);
-				s_spellLight.setAttenuation(1.0f, 0.05f, quadAtten);
-				s_spellLight.enable();
+				float boost = 5.5f * std::max(0.35f, intensity);
+				enableBrightSpellLight(tracerWorldPos + glm::vec3(0.0f, 1.6f, 0.0f), tr.color, boost, 0.85f);
 				spellLightLitUnits = true;
 				break;
 			}
@@ -24645,17 +24739,8 @@ void ofApp::drawGame() {
 				if (g_modifierFogOfWar && fogLocalTeam != 255) {
 					if (b.tile.x < 0 || b.tile.x >= BOARD_WIDTH || b.tile.y < 0 || b.tile.y >= BOARD_HEIGHT || !g_visibleTiles[b.tile.x][b.tile.y]) continue;
 				}
-				float boost = 3.2f * std::max(0.25f, sinf(life * PI));
-				ofColor col = getTracerColorForDamageType(DAMAGE_HOLY);
-				s_spellLight.setPosition(b.worldPos + glm::vec3(0.0f, 1.4f, 0.0f));
-				s_spellLight.setDiffuseColor(ofColor(
-					std::min(255, (int)(col.r * boost)),
-					std::min(255, (int)(col.g * boost)),
-					std::min(255, (int)(col.b * boost))));
-				s_spellLight.setSpecularColor(ofColor(180, 180, 180));
-				float maxRadiusWorld = TILE_SIZE * 3.0f;
-				s_spellLight.setAttenuation(1.0f, 0.05f, 2.0f / (maxRadiusWorld * maxRadiusWorld));
-				s_spellLight.enable();
+				float boost = 5.5f * std::max(0.35f, sinf(life * PI));
+				enableBrightSpellLight(b.worldPos + glm::vec3(0.0f, 1.6f, 0.0f), getTracerColorForDamageType(DAMAGE_HOLY), boost, 0.85f);
 				spellLightLitUnits = true;
 				break;
 			}
@@ -24668,17 +24753,8 @@ void ofApp::drawGame() {
 				if (g_modifierFogOfWar && fogLocalTeam != 255) {
 					if (c.tile.x < 0 || c.tile.x >= BOARD_WIDTH || c.tile.y < 0 || c.tile.y >= BOARD_HEIGHT || !g_visibleTiles[c.tile.x][c.tile.y]) continue;
 				}
-				float boost = 3.2f * std::max(0.25f, sinf(life * PI));
-				ofColor col = getTracerColorForDamageType(DAMAGE_ELECTRIC);
-				s_spellLight.setPosition(c.worldPos + glm::vec3(0.0f, 1.4f, 0.0f));
-				s_spellLight.setDiffuseColor(ofColor(
-					std::min(255, (int)(col.r * boost)),
-					std::min(255, (int)(col.g * boost)),
-					std::min(255, (int)(col.b * boost))));
-				s_spellLight.setSpecularColor(ofColor(180, 180, 180));
-				float maxRadiusWorld = TILE_SIZE * 3.0f;
-				s_spellLight.setAttenuation(1.0f, 0.05f, 2.0f / (maxRadiusWorld * maxRadiusWorld));
-				s_spellLight.enable();
+				float boost = 5.8f * std::max(0.35f, sinf(life * PI));
+				enableBrightSpellLight(c.worldPos + glm::vec3(0.0f, 1.6f, 0.0f), getTracerColorForDamageType(DAMAGE_ELECTRIC), boost, 0.85f);
 				break;
 			}
 		}
@@ -24804,7 +24880,7 @@ void ofApp::drawGame() {
 					ofPushMatrix();
 					ofTranslate(wp.x, groundY + 0.02f, wp.z);
 					ofRotateXDeg(90.0f);
-					frameImg->draw(-summonTileSize * 0.5f, -summonTileSize * 0.5f, summonTileSize, summonTileSize);
+					drawVfxBillboardQuad(frameImg->getTexture(), summonTileSize, summonTileSize);
 					ofPopMatrix();
 				}
 
@@ -25556,22 +25632,18 @@ void ofApp::drawGame() {
 				float h = 7.5f * scaleMult;
 				float w = h * aspect;
 
-				glm::vec3 camPos = activeCam.getPosition();
-				glm::vec3 toCam = glm::vec3(camPos.x - pos.x, 0.0f, camPos.z - pos.z);
-				float toCamLen = glm::length(toCam);
-				if (toCamLen > 0.001f) toCam /= toCamLen;
+				float u0 = (float)col / (float)cols;
+				float u1 = (float)(col + 1) / (float)cols;
+				float v0 = (float)row / (float)rows;
+				float v1 = (float)(row + 1) / (float)rows;
 
 				ofPushStyle();
 				ofDisableLighting();
-				ofEnableBlendMode(OF_BLENDMODE_ALPHA);
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 				ofSetColor(255, 255, 255, 255);
 
-				ofPushMatrix();
-				ofTranslate(pos.x + toCam.x * 0.85f, pos.y + (h * 0.45f), pos.z + toCam.z * 0.85f);
-				float angle = atan2(camPos.x - pos.x, camPos.z - pos.z) * RAD_TO_DEG;
-				ofRotateYDeg(angle);
-				s_regenSheetImg.drawSubsection(-w * 0.5f, -h * 0.5f, w, h, col * frameW, row * frameH, frameW, frameH);
-				ofPopMatrix();
+				glm::vec3 regenCenter(pos.x, pos.y + (h * 0.45f), pos.z);
+				drawCameraFacingVfxBillboard(activeCam, s_regenSheetImg.getTexture(), regenCenter, w, h, u0, v0, u1, v1);
 
 				safePopStyle();
 			}
@@ -25622,18 +25694,34 @@ void ofApp::drawGame() {
 
 			if (burnImg && burnImg->isAllocated()) {
 				float aspect = (burnImg->getHeight() > 0.0f) ? (burnImg->getWidth() / burnImg->getHeight()) : 1.0f;
-				float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.45f : 1.0f;
-				float h = 9.0f * scaleMult;
+				float scaleMult = (player.isDemon || player.isGolem || player.isWallUnit || player.isMagicWallUnit) ? 1.55f : 1.15f;
+				float h = 9.5f * scaleMult;
 				float w = h * aspect;
+
+				// Offset behind the unit relative to camera line of sight
+				glm::vec3 camPos = activeCam.getPosition();
+				glm::vec3 toCam = glm::vec3(camPos.x - pos.x, 0.0f, camPos.z - pos.z);
+				float toCamDist = glm::length(toCam);
+				glm::vec3 behindOffset(0.0f);
+				if (toCamDist > 0.01f) {
+					// Push back ~0.85 world units away from the camera so the unit body stands in front of the fire core
+					behindOffset = -(toCam / toCamDist) * 0.85f;
+				} else {
+					behindOffset = glm::vec3(0.0f, 0.0f, -0.85f);
+				}
 
 				ofPushStyle();
 				ofDisableLighting();
+				// Enable depth test so the opaque unit model occludes the flames in front
+				ofEnableDepthTest();
+				glDepthMask(GL_FALSE);
 				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 				ofSetColor(255, 255, 255, 255);
 
-				// Grounded directly at unit feet and stands straight up
-				drawGroundedVfxBillboard(activeCam, burnImg->getTexture(), glm::vec3(pos.x, unitGroundY, pos.z), w, h);
+				// Grounded directly at unit base, offset behind the character model
+				drawGroundedVfxBillboard(activeCam, burnImg->getTexture(), glm::vec3(pos.x + behindOffset.x, unitGroundY, pos.z + behindOffset.z), w, h);
 
+				ofDisableDepthTest();
 				safePopStyle();
 			}
 
@@ -26242,22 +26330,6 @@ void ofApp::drawGame() {
 						safePopStyle();
 					}
 				}
-			}
-
-			// 7b. DRAW POISON READY (Add Poison)
-			if (player.nextAttackAddPoison) {
-				ofPushMatrix();
-				ofTranslate(pos.x, currentOverheadY + 0.3f, pos.z);
-				currentOverheadY += 1.0f;
-				glm::vec3 camPos = activeCam.getPosition();
-				float angle = atan2(camPos.x - pos.x, camPos.z - pos.z) * RAD_TO_DEG;
-				ofRotateYDeg(angle);
-				float time = ofGetElapsedTimef();
-				float pulse = 0.8f + 0.2f * sin(time * 3.0f);
-				ofScale(0.015f * pulse, 0.015f * pulse, 0.015f * pulse);
-				ofSetColor(100, 255, 100);
-				SafeDrawText(uiFont, "Poison Coated", -55, 0);
-				ofPopMatrix();
 			}
 
 			// 7c. DRAW REPLICATE QUEUED (Billboard Icon)
@@ -29753,7 +29825,8 @@ void ofApp::drawGame() {
 		if (elo >= 0) {
 			if (logThisDraw) persistCrashReason("drawProfile", "before getMageRank / getLocalLevel");
 			auto rank = getMageRank(elo);
-			int playerLevel = isLocal ? getEffectiveLocalLevel(steamManager) : 1;
+			int playerLevel = isLocal ? getEffectiveLocalLevel(steamManager)
+									  : ((playerID >= 0 && playerID < 4) ? g_lobbyPlayerLevels[playerID] : 1);
 			std::string rankStr = "Lv." + std::to_string(playerLevel) + " " + rank.first + " (" + std::to_string(elo) + ")";
 
 			std::string h2hStr = "";
@@ -29805,8 +29878,23 @@ void ofApp::drawGame() {
 		if (logThisDraw) persistCrashReason("drawProfile", "exit drawProfile");
 	};
 
-	int p0Elo = isMultiplayer ? myElo : -1;
-	int p1Elo = isMultiplayer ? opponentElo : -1; // We can upgrade this to fetch per-player Elo later
+	int p0Elo = isMultiplayer ? ((myElo > 0) ? myElo : std::max(1000, steamManager.getLocalElo())) : -1;
+	int p1Elo = -1;
+	if (isMultiplayer) {
+		bool oppIsBot = false;
+		for (const auto & lp : g_lobbyPlayers) {
+			if ((int)lp.playerID == g_viewedOpponentID) {
+				oppIsBot = lp.isBot;
+				if (!lp.isBot && lp.elo > 0) p1Elo = lp.elo;
+				break;
+			}
+		}
+		if (!oppIsBot && p1Elo <= 0) {
+			p1Elo = (g_viewedOpponentID >= 0 && g_viewedOpponentID < 4 && g_lobbyPlayerElos[g_viewedOpponentID] > 0)
+				? g_lobbyPlayerElos[g_viewedOpponentID]
+				: opponentElo;
+		}
+	}
 
 	std::string myName = getPlayerNameByID(myLocalPlayerID);
 	std::string oppName = getPlayerNameByID(g_viewedOpponentID);
@@ -33932,11 +34020,55 @@ void ofApp::mousePressed(int x, int y, int button) {
 				isReplayMode = false;
 				s_localRematchOffered = false;
 				s_remoteRematchOffered = false;
+
 				bool wasMp = isMultiplayer;
+				bool wasHost = steamManager.isHost();
+				int savedLocalID = myLocalPlayerID;
+				int savedElo = myElo;
+				std::vector<LobbyPlayer> savedLobby = g_lobbyPlayers;
+				bool savedFoW = g_modifierFogOfWar;
+				bool savedCustomHP = g_modifierCustomMaxHP;
+				int savedStartHP = g_customStartingMaxHP;
+				bool savedExpBal = g_modifierExperimentalBalancing;
+				std::string savedCustomMap = s_activeCustomMapEncoding;
+
 				cleanupGame();
+
 				if (wasMp) {
+					isMultiplayer = false;
 					g_inLobby = true;
+					g_isHostingLobby = wasHost;
+					myLocalPlayerID = savedLocalID;
+					myElo = savedElo;
+					hasReceivedHandshake = true;
+					waitingForClientHandshake = true;
+
+					g_modifierFogOfWar = savedFoW;
+					g_modifierCustomMaxHP = savedCustomHP;
+					g_customStartingMaxHP = savedStartHP;
+					g_modifierExperimentalBalancing = savedExpBal;
+					s_activeCustomMapEncoding = savedCustomMap;
+					applyActiveCardSet(g_modifierExperimentalBalancing);
+
+					g_lobbyPlayers = savedLobby;
+					for (auto & lp : g_lobbyPlayers) {
+						if (!lp.isBot && lp.playerID != 0) lp.isReady = false;
+					}
+
+					isChatOpen = true;
+					isChatMinimized = false;
 					currentState = STATE_MULTIPLAYER_MENU;
+					s_bookState = BOOK_IDLE_OPEN;
+
+					ChatMessagePacket retPkt = {};
+					retPkt.type = PKT_CHAT_MESSAGE;
+					retPkt.playerID = myLocalPlayerID;
+					strncpy(retPkt.message, "\aRETURN_LOBBY", sizeof(retPkt.message) - 1);
+					steamManager.sendPacket(&retPkt, sizeof(retPkt));
+
+					if (wasHost) {
+						broadcastLobbyState(steamManager);
+					}
 				} else {
 					currentState = STATE_SINGLEPLAYER_MENU;
 					s_bookState = BOOK_IDLE_OPEN;
@@ -34872,11 +35004,13 @@ void ofApp::mousePressed(int x, int y, int button) {
 								skippedOptimisticCommands.clear();
 								chatHistory.clear();
 								gameLog.clear();
+								if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
 								bool inProgress = (lobbies[i].numPlayers >= 4);
 								g_isSpectator = inProgress;
 								myLocalPlayerID = 255;
 								steamManager.joinLobbyByID(lobbies[i].lobbyID);
 								g_isConnectingToLobby = true;
+								s_resetClientPingTimer = true;
 								return;
 							}
 						}
@@ -35356,8 +35490,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 	// Cancel Connecting overlay when not yet inside the in-book lobby
 	if (currentState == STATE_MULTIPLAYER_MENU && !g_inLobby && button == OF_MOUSE_BUTTON_LEFT) {
 		if (g_isConnectingToLobby) {
-			ofRectangle cancelBtn(ofGetWidth() / 2.0f - 100.0f, ofGetHeight() / 2.0f + 80.0f, 200.0f, 50.0f);
-			if (cancelBtn.inside(x, y)) {
+			if (s_connectingCancelBtn.inside(x, y)) {
 				steamManager.leaveLobby();
 				g_isConnectingToLobby = false;
 			}
@@ -61514,12 +61647,28 @@ void ofApp::processNetworkPackets() {
 							if (!hostName.empty()) g_lobbyPlayers[0].name = hostName;
 						}
 
+						if (assignedID >= 0 && assignedID < 4 && pkt->elo > 0) {
+							g_lobbyPlayerElos[assignedID] = (int)pkt->elo;
+							for (auto & lp : g_lobbyPlayers) {
+								if ((int)lp.playerID == assignedID) {
+									lp.elo = (int)pkt->elo;
+									break;
+								}
+							}
+						}
+
+						if (myElo <= 0 && steamManager.isConnected()) {
+							int fetched = steamManager.getLocalElo();
+							if (fetched > 0) myElo = fetched;
+						}
+
 						// Echo seed and send assigned ID back to client
 						HandshakePacket reply = {};
 						reply.type = PKT_HANDSHAKE;
 						reply.playerID = assignedID;
 						reply.seq = 1002;
 						reply.seed = pkt->seed;
+						reply.elo = (myElo > 0) ? myElo : 1000;
 						steamManager.sendPacket(&reply, sizeof(reply));
 
 						broadcastLobbyState(steamManager);
@@ -61529,6 +61678,10 @@ void ofApp::processNetworkPackets() {
 				else if (!steamManager.isHost() && pkt->seed == localSeedComponent && !hasReceivedHandshake) {
 					myLocalPlayerID = pkt->playerID;
 					if (myLocalPlayerID == 255) g_isSpectator = true;
+					if (pkt->elo > 0) {
+						opponentElo = (int)pkt->elo;
+						g_lobbyPlayerElos[0] = (int)pkt->elo;
+					}
 
 					hasReceivedHandshake = true;
 					gameplaySeededByHost = true;
@@ -61540,7 +61693,7 @@ void ofApp::processNetworkPackets() {
 					isChatOpen = true;
 					isChatMinimized = false;
 
-					// Sync our Steam name & chosen player skin with the host
+					// Sync our Steam name, skin, ELO & level with the host
 					std::string myName = steamManager.getLocalPlayerName();
 					if (myName.empty()) myName = "Player " + std::to_string(myLocalPlayerID + 1);
 					ChatMessagePacket syncPkt = {};
@@ -61558,6 +61711,25 @@ void ofApp::processNetworkPackets() {
 					strncpy(skinSyncPkt.message, skinPayload.c_str(), sizeof(skinSyncPkt.message) - 1);
 					skinSyncPkt.message[sizeof(skinSyncPkt.message) - 1] = '\0';
 					steamManager.sendPacket(&skinSyncPkt, sizeof(skinSyncPkt));
+
+					if (myElo <= 0 && steamManager.isConnected()) {
+						int fetched = steamManager.getLocalElo();
+						if (fetched > 0) myElo = fetched;
+					}
+					if (myLocalPlayerID < 4) {
+						int sendElo = (myElo > 0) ? myElo : 1000;
+						int sendLvl = getEffectiveLocalLevel(steamManager);
+						g_lobbyPlayerElos[myLocalPlayerID] = sendElo;
+						g_lobbyPlayerLevels[myLocalPlayerID] = sendLvl;
+
+						ChatMessagePacket statsSyncPkt = {};
+						statsSyncPkt.type = PKT_CHAT_MESSAGE;
+						statsSyncPkt.playerID = myLocalPlayerID;
+						std::string statsPayload = "\aSYNC_STATS:" + std::to_string(sendElo) + "," + std::to_string(sendLvl);
+						strncpy(statsSyncPkt.message, statsPayload.c_str(), sizeof(statsSyncPkt.message) - 1);
+						statsSyncPkt.message[sizeof(statsSyncPkt.message) - 1] = '\0';
+						steamManager.sendPacket(&statsSyncPkt, sizeof(statsSyncPkt));
+					}
 				}
 				continue;
 			}
@@ -61630,6 +61802,59 @@ void ofApp::processNetworkPackets() {
 					for (int si = 0; si < 4 && std::getline(sss, tok, ','); ++si) {
 						if (!tok.empty()) g_lobbyPlayerSkins[si] = tok;
 					}
+					continue;
+				}
+				if (strncmp(pkt->message, "\aSYNC_STATS:", 12) == 0) {
+					std::string rest(pkt->message + 12);
+					size_t comma = rest.find(',');
+					if (comma != std::string::npos && pkt->playerID < 4) {
+						int pElo = std::atoi(rest.substr(0, comma).c_str());
+						int pLvl = std::atoi(rest.substr(comma + 1).c_str());
+						if (pElo > 0) {
+							g_lobbyPlayerElos[pkt->playerID] = pElo;
+							for (auto & lp : g_lobbyPlayers) {
+								if (lp.playerID == pkt->playerID) lp.elo = pElo;
+							}
+						}
+						if (pLvl > 0) g_lobbyPlayerLevels[pkt->playerID] = pLvl;
+						if (steamManager.isHost()) broadcastLobbyState(steamManager);
+					}
+					continue;
+				}
+				if (strncmp(pkt->message, "\aLOBBY_STATS:", 13) == 0) {
+					std::stringstream sss(std::string(pkt->message + 13));
+					std::string tok;
+					for (int si = 0; si < 4 && std::getline(sss, tok, ','); ++si) {
+						size_t colon = tok.find(':');
+						if (colon != std::string::npos) {
+							int e = std::atoi(tok.substr(0, colon).c_str());
+							int l = std::atoi(tok.substr(colon + 1).c_str());
+							if (e > 0) g_lobbyPlayerElos[si] = e;
+							if (l > 0) g_lobbyPlayerLevels[si] = l;
+						}
+					}
+					for (auto & lp : g_lobbyPlayers) {
+						if (lp.playerID < 4 && g_lobbyPlayerElos[lp.playerID] > 0) {
+							lp.elo = g_lobbyPlayerElos[lp.playerID];
+						}
+					}
+					continue;
+				}
+				if (strncmp(pkt->message, "\aRETURN_LOBBY", 12) == 0) {
+					int senderID = (int)pkt->playerID;
+					if (steamManager.isHost() && senderID >= 0 && senderID < 4) {
+						for (auto & lp : g_lobbyPlayers) {
+							if ((int)lp.playerID == senderID && !lp.isBot) lp.isReady = false;
+						}
+						broadcastLobbyState(steamManager);
+					}
+					ChatMessage msg;
+					msg.playerName = "[SERVER]";
+					msg.message = getPlayerNameByID(senderID) + " returned to the lobby.";
+					msg.timestamp = ofGetElapsedTimef();
+					chatHistory.push_back(msg);
+					if (chatHistory.size() > static_cast<size_t>(maxChatMessages)) chatHistory.erase(chatHistory.begin());
+					lastChatInteractionTime = ofGetElapsedTimef();
 					continue;
 				}
 
