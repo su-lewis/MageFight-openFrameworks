@@ -186,8 +186,13 @@ bool SteamManager::isConnected() const {
 }
 
 bool SteamManager::hasOpponent() const {
-	if (m_bIsHost) return g_activeClientConnections.size() > 0;
-	return m_hConnection != k_HSteamNetConnection_Invalid;
+	if (m_bIsHost) return !g_activeClientConnections.empty();
+	if (m_hConnection == k_HSteamNetConnection_Invalid || !SteamNetworkingSockets()) return false;
+	SteamNetConnectionInfo_t info;
+	if (SteamAPI_ISteamNetworkingSockets_GetConnectionInfo((intptr_t)SteamNetworkingSockets(), m_hConnection, &info)) {
+		return info.m_eState == k_ESteamNetworkingConnectionState_Connected;
+	}
+	return false;
 }
 
 void SteamManager::update() {
@@ -234,15 +239,9 @@ void SteamManager::update() {
 		// 2. Check for Standard Callbacks
 		else {
 			switch (callbackMsg.m_iCallback) {
-			case LobbyCreated_t::k_iCallback:
-				OnLobbyCreated((LobbyCreated_t *)callbackMsg.m_pubParam, false);
-				break;
-			case LobbyEnter_t::k_iCallback:
-				OnLobbyEnter((LobbyEnter_t *)callbackMsg.m_pubParam, false);
-				break;
-			case LobbyMatchList_t::k_iCallback:
-				OnLobbyMatchList((LobbyMatchList_t *)callbackMsg.m_pubParam, false);
-				break;
+			// LobbyCreated_t, LobbyEnter_t, and LobbyMatchList_t are already handled
+			// via SteamAPICallCompleted_t above. Running them again here re-creates listen sockets
+			// or tears down active ConnectP2P() attempts mid-handshake.
 			case UserStatsReceived_t::k_iCallback:
 				onUserStatsReceived((UserStatsReceived_t *)callbackMsg.m_pubParam);
 				break;
@@ -355,6 +354,7 @@ bool SteamManager::createLobby() {
 void SteamManager::leaveLobby() {
 	if (!m_bInitialized) {
 		m_bIsHost = false;
+		g_isHostingLobby = false;
 		m_LobbyID = CSteamID();
 		closeConnection();
 		return;
@@ -373,6 +373,7 @@ void SteamManager::leaveLobby() {
 		m_LobbyID = CSteamID();
 	}
 	m_bIsHost = false;
+	g_isHostingLobby = false;
 }
 
 void SteamManager::closeConnection() {
@@ -380,6 +381,8 @@ void SteamManager::closeConnection() {
 	opponentReconnected = false;
 	m_lobbyCreationFailed = false;
 	m_lobbyCreationSucceeded = false;
+	m_bIsHost = false;
+	g_isHostingLobby = false;
 
 	if (!m_bInitialized) {
 		m_hConnection = k_HSteamNetConnection_Invalid;
@@ -537,6 +540,8 @@ void SteamManager::openFriendOverlay() {
 
 void SteamManager::OnLobbyCreated(LobbyCreated_t * pCallback, bool bIOFailure) {
 	if (!pCallback || bIOFailure || pCallback->m_eResult != k_EResultOK) {
+		ofLogError("Steam") << "OnLobbyCreated failed: bIOFailure=" << bIOFailure
+							<< " result=" << (pCallback ? pCallback->m_eResult : -1);
 		m_bIsHost = false;
 		g_isHostingLobby = false;
 		m_LobbyID = CSteamID();
@@ -546,6 +551,7 @@ void SteamManager::OnLobbyCreated(LobbyCreated_t * pCallback, bool bIOFailure) {
 
 	m_LobbyID = CSteamID(pCallback->m_ulSteamIDLobby);
 	m_bIsHost = true;
+	g_isHostingLobby = true;
 	m_lobbyCreationFailed = false;
 	m_lobbyCreationSucceeded = true;
 
@@ -561,12 +567,20 @@ void SteamManager::OnLobbyCreated(LobbyCreated_t * pCallback, bool bIOFailure) {
 	SteamAPI_ISteamMatchmaking_SetLobbyData((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64(), "active_players", "1");
 
 	if (SteamNetworkingSockets()) {
+		if (m_hListenSocket != k_HSteamListenSocket_Invalid) {
+			SteamAPI_ISteamNetworkingSockets_CloseListenSocket((intptr_t)SteamNetworkingSockets(), m_hListenSocket);
+			m_hListenSocket = k_HSteamListenSocket_Invalid;
+		}
 		m_hListenSocket = SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P((intptr_t)SteamNetworkingSockets(), 0, 0, nullptr);
+		ofLogNotice("Steam") << "OnLobbyCreated: lobbyID=" << m_LobbyID.ConvertToUint64()
+							 << " listenSocket=" << m_hListenSocket;
 	}
 }
 
 void SteamManager::OnLobbyEnter(LobbyEnter_t * pCallback, bool bIOFailure) {
 	if (!pCallback || bIOFailure || pCallback->m_EChatRoomEnterResponse != k_EChatRoomEnterResponseSuccess) {
+		ofLogError("Steam") << "OnLobbyEnter failed: bIOFailure=" << bIOFailure
+							<< " response=" << (pCallback ? pCallback->m_EChatRoomEnterResponse : -1);
 		g_isConnectingToLobby = false;
 		g_isSpectator = false;
 		m_LobbyID = CSteamID();
@@ -583,16 +597,24 @@ void SteamManager::OnLobbyEnter(LobbyEnter_t * pCallback, bool bIOFailure) {
 		}
 	}
 
-	if (m_bIsHost || g_isHostingLobby) {
+	// If we are actually the host of this newly created lobby, stop here.
+	CSteamID lobbyOwner = SteamMatchmaking() ? CSteamID((uint64)SteamAPI_ISteamMatchmaking_GetLobbyOwner((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64())) : CSteamID();
+	if (lobbyOwner == m_LocalID) {
 		m_bIsHost = true;
+		g_isHostingLobby = true;
+		ofLogNotice("Steam") << "OnLobbyEnter: Confirmed as Host for lobbyID=" << m_LobbyID.ConvertToUint64();
 		return;
 	}
 
+	// We are a joining client/spectator: clear any stale host flags!
+	m_bIsHost = false;
+	g_isHostingLobby = false;
+
 	if (!SteamMatchmaking() || !SteamNetworkingSockets()) return;
 	const char * lobbyStatus = SteamAPI_ISteamMatchmaking_GetLobbyData((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64(), "MageFightLobby");
-	CSteamID owner((uint64)SteamAPI_ISteamMatchmaking_GetLobbyOwner((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64()));
 
-	if (!lobbyStatus || std::string(lobbyStatus) != "Active" || !owner.IsValid() || owner.ConvertToUint64() == 0 || owner == m_LocalID) {
+	if (!lobbyStatus || std::string(lobbyStatus) != "Active" || !lobbyOwner.IsValid() || lobbyOwner.ConvertToUint64() == 0) {
+		ofLogWarning("Steam") << "OnLobbyEnter: Invalid lobby or inactive status. Leaving lobby.";
 		SteamAPI_ISteamMatchmaking_LeaveLobby((intptr_t)SteamMatchmaking(), m_LobbyID.ConvertToUint64());
 		currentLobbies.erase(
 			std::remove_if(currentLobbies.begin(), currentLobbies.end(),
@@ -605,11 +627,23 @@ void SteamManager::OnLobbyEnter(LobbyEnter_t * pCallback, bool bIOFailure) {
 		return;
 	}
 
-	m_bIsHost = false;
+	// If we already have a connection to this owner in Connecting, FindingRoute, or Connected, don't drop and reconnect!
 	if (m_hConnection != k_HSteamNetConnection_Invalid) {
+		SteamNetConnectionInfo_t existingInfo;
+		if (SteamAPI_ISteamNetworkingSockets_GetConnectionInfo((intptr_t)SteamNetworkingSockets(), m_hConnection, &existingInfo)) {
+			if (existingInfo.m_identityRemote.GetSteamID64() == lobbyOwner.ConvertToUint64()
+				&& (existingInfo.m_eState == k_ESteamNetworkingConnectionState_Connecting
+					|| existingInfo.m_eState == k_ESteamNetworkingConnectionState_FindingRoute
+					|| existingInfo.m_eState == k_ESteamNetworkingConnectionState_Connected)) {
+				ofLogNotice("Steam") << "OnLobbyEnter: Already connecting/connected to owner="
+									 << lobbyOwner.ConvertToUint64() << " (state=" << existingInfo.m_eState << "). Preserving connection.";
+				return;
+			}
+		}
 		SteamAPI_ISteamNetworkingSockets_CloseConnection((intptr_t)SteamNetworkingSockets(), m_hConnection, 0, "Reconnecting", false);
 		m_hConnection = k_HSteamNetConnection_Invalid;
 	}
+
 	opponentDisconnected = false;
 	opponentReconnected = false;
 
@@ -617,9 +651,11 @@ void SteamManager::OnLobbyEnter(LobbyEnter_t * pCallback, bool bIOFailure) {
 	memset(&identity, 0, sizeof(identity));
 	identity.m_eType = k_ESteamNetworkingIdentityType_SteamID;
 	identity.m_cbSize = sizeof(uint64);
-	identity.SetSteamID64(owner.ConvertToUint64());
+	identity.SetSteamID64(lobbyOwner.ConvertToUint64());
 
 	m_hConnection = SteamAPI_ISteamNetworkingSockets_ConnectP2P((intptr_t)SteamNetworkingSockets(), (const void *)&identity, 0, 0, nullptr);
+	ofLogNotice("Steam") << "OnLobbyEnter: ConnectP2P to owner=" << lobbyOwner.ConvertToUint64()
+						 << " resulted in conn=" << m_hConnection;
 }
 
 void SteamManager::OnNetConnectionStatusChanged(SteamNetConnectionStatusChangedCallback_t * pInfo) {
@@ -627,6 +663,10 @@ void SteamManager::OnNetConnectionStatusChanged(SteamNetConnectionStatusChangedC
 	switch (pInfo->m_info.m_eState) {
 	case k_ESteamNetworkingConnectionState_ClosedByPeer:
 	case k_ESteamNetworkingConnectionState_ProblemDetectedLocally:
+		ofLogWarning("Steam") << "NetConnection Closed/Problem: conn=" << pInfo->m_hConn
+							  << " state=" << pInfo->m_info.m_eState
+							  << " endReason=" << pInfo->m_info.m_eEndReason
+							  << " debug=" << (pInfo->m_info.m_szEndDebug[0] ? pInfo->m_info.m_szEndDebug : "none");
 		if (m_bIsHost) {
 			auto removeConnection = [&](std::vector<HSteamNetConnection> & connections) {
 				auto newEnd = std::remove(connections.begin(), connections.end(), pInfo->m_hConn);
@@ -637,7 +677,6 @@ void SteamManager::OnNetConnectionStatusChanged(SteamNetConnectionStatusChangedC
 
 			bool removedClient = removeConnection(g_activeClientConnections);
 			bool removedSpectator = removeConnection(g_spectatorConnections);
-			// Only flag disconnect if an ACTUAL DUELIST left, never a spectator!
 			if (removedClient) {
 				opponentDisconnected = true;
 				if (g_activeClientConnections.empty()) {
@@ -655,18 +694,29 @@ void SteamManager::OnNetConnectionStatusChanged(SteamNetConnectionStatusChangedC
 		break;
 
 	case k_ESteamNetworkingConnectionState_Connecting: {
+		ofLogNotice("Steam") << "NetConnection Connecting... conn=" << pInfo->m_hConn
+							 << " remote=" << pInfo->m_info.m_identityRemote.GetSteamID64()
+							 << " listenSocket=" << m_hListenSocket;
 		if (m_hListenSocket != k_HSteamListenSocket_Invalid) {
-			if (SteamAPI_ISteamNetworkingSockets_AcceptConnection((intptr_t)SteamNetworkingSockets(), pInfo->m_hConn) == k_EResultOK) {
-				ofLogNotice("Steam") << "Accepted Connection!";
+			int acceptRes = SteamAPI_ISteamNetworkingSockets_AcceptConnection((intptr_t)SteamNetworkingSockets(), pInfo->m_hConn);
+			if (acceptRes == k_EResultOK) {
+				ofLogNotice("Steam") << "Accepted Connection conn=" << pInfo->m_hConn;
 			} else {
+				ofLogError("Steam") << "AcceptConnection failed res=" << acceptRes;
 				SteamAPI_ISteamNetworkingSockets_CloseConnection((intptr_t)SteamNetworkingSockets(), pInfo->m_hConn, 0, nullptr, false);
 			}
+		} else {
+			ofLogWarning("Steam") << "Ignored incoming Connecting event: m_hListenSocket is Invalid!";
 		}
 		break;
 	}
 
 	case k_ESteamNetworkingConnectionState_Connected: {
 		uint64_t remoteID64 = pInfo->m_info.m_identityRemote.GetSteamID64();
+		ofLogNotice("Steam") << "NetConnection Connected! conn=" << pInfo->m_hConn
+							 << " remote=" << remoteID64
+							 << " isHost=" << m_bIsHost;
+
 		if (m_bIsHost) {
 			if (remoteID64 != 0 && SteamNetworkingSockets()) {
 				auto purgeStale = [&](std::vector<HSteamNetConnection> & list) {
@@ -715,18 +765,18 @@ void SteamManager::OnNetConnectionStatusChanged(SteamNetConnectionStatusChangedC
 }
 
 void SteamManager::OnGameLobbyJoinRequested(GameLobbyJoinRequested_t * pCallback) {
-	SteamAPI_ISteamMatchmaking_JoinLobby((intptr_t)SteamMatchmaking(), pCallback->m_steamIDLobby.ConvertToUint64());
-	g_isConnectingToLobby = true;
+	if (!pCallback || !SteamMatchmaking()) return;
+	joinLobbyByID(pCallback->m_steamIDLobby);
 }
 
 void SteamManager::OnGameJoinRequested(GameRichPresenceJoinRequested_t * pCallback) {
+	if (!pCallback || !SteamMatchmaking()) return;
 	std::string cmd = pCallback->m_rgchConnect;
 	size_t split = cmd.find("+connect_lobby ");
 	if (split != std::string::npos) {
 		try {
 			CSteamID id(std::stoull(cmd.substr(split + 15)));
-			SteamAPI_ISteamMatchmaking_JoinLobby((intptr_t)SteamMatchmaking(), id.ConvertToUint64());
-			g_isConnectingToLobby = true;
+			joinLobbyByID(id);
 		} catch (...) { }
 	}
 }
@@ -813,6 +863,12 @@ std::vector<SteamManager::LobbyInfo> SteamManager::getLobbyList() { return curre
 
 void SteamManager::joinLobbyByID(CSteamID lobbyID) {
 	if (!SteamMatchmaking()) return;
+	if (m_LobbyID.IsValid() && m_LobbyID != lobbyID) {
+		leaveLobby();
+	}
+	m_bIsHost = false;
+	g_isHostingLobby = false;
+	g_isConnectingToLobby = true;
 	SteamAPI_ISteamMatchmaking_JoinLobby((intptr_t)SteamMatchmaking(), lobbyID.ConvertToUint64());
 }
 

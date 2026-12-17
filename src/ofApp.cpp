@@ -14710,7 +14710,7 @@ void ofApp::update() {
 		if (g_inLobby || isMultiplayer) {
 			g_isConnectingToLobby = false;
 			connectStartTime = 0.0f;
-		} else if (ofGetElapsedTimef() - connectStartTime > 10.0f) {
+		} else if (ofGetElapsedTimef() - connectStartTime > 15.0f) {
 			g_isConnectingToLobby = false;
 			connectStartTime = 0.0f;
 			g_isSpectator = false;
@@ -14718,7 +14718,7 @@ void ofApp::update() {
 			myLocalPlayerID = 0;
 			steamManager.leaveLobby();
 			addGameLog("Connection timed out. Could not reach host.");
-			ofLogWarning("Steam") << "Lobby connection timed out after 10s.";
+			ofLogWarning("Steam") << "Lobby connection timed out after 15s.";
 		}
 	} else {
 		connectStartTime = 0.0f;
@@ -35269,6 +35269,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 							if (mpLobbyButtons[i].inside(x, y)) {
 								clickedUI = true;
 								steamManager.leaveLobby();
+								g_isHostingLobby = false;
 								isMultiplayer = false;
 								isVsAI = false;
 								isAIvsAI = false;
