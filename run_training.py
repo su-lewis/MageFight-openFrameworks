@@ -1,4 +1,5 @@
 import glob
+import math
 import os
 import random
 import re
@@ -11,10 +12,12 @@ EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
 NUM_WORKERS = 14
 SELFPLAY_SECONDS = 240        # Collect ~45k-60k fresh samples per generation across 14 workers
 ARENA_WORKERS = 14
-ARENA_GAMES_PER_WORKER = 6    # 84 paired games total (42 pairs) for statistical signal
-PROMOTE_MIN_LEAD = 6          # Require +6 net win lead across 84 paired games
+ARENA_GAMES_PER_WORKER = 10   # 140 paired games total (70 pairs) for reliable signal
+PROMOTE_MIN_Z = 1.30          # ~90% one-sided confidence over decisive games (avoids false stalls on strong nets)
+PROMOTE_MIN_DECISIVE = 40     # Minimum decisive games before allowing promotion
+PROMOTE_MIN_LEAD = 6          # Require at least +6 net win lead
 BENCHMARK_EVERY = 5           # Every 5 generations, benchmark Champion vs Pure Heuristic Beam Bot
-HISTORY_KEEP = 10             # Keep 10 generations of experience to avoid catastrophic forgetting
+HISTORY_KEEP = 7              # Keep 7 generations of experience to prevent stale memorization
 
 EXPECTED_MFAZ_HDR = (13, 9, 48, 947, 32, 4, 256, 128, 16, 70)
 INPUT_DIM = 6563
@@ -208,8 +211,8 @@ def run_generation(gen: int):
             worker_is_swapped[p] = is_swapped
             proc_outputs[p] = ""
 
-       # Wait for all arena games to finish with a 180-second total timeout
-        arena_deadline = time.time() + 180.0
+       # Wait for all arena games to finish with a 300-second total timeout
+        arena_deadline = time.time() + 300.0
         for p in arena_procs:
             remaining_time = max(1.0, arena_deadline - time.time())
             try:
@@ -253,7 +256,12 @@ def run_generation(gen: int):
         f"| Candidate Score: {cand_score:.2f}% | Decisive Winrate: {decisive_rate:.2f}%"
     )
 
-    should_promote = (total_played >= 70) and (total_cand_wins >= total_base_wins + PROMOTE_MIN_LEAD)
+    z_score = ((total_cand_wins - total_base_wins) / math.sqrt(decisive_played)) if decisive_played > 0 else 0.0
+    net_lead = total_cand_wins - total_base_wins
+    # Promote if statistically significant lead achieved, OR at least +6 net lead with >=54% decisive winrate
+    should_promote = (total_played >= 110) and (decisive_played >= PROMOTE_MIN_DECISIVE) and (
+        (z_score >= PROMOTE_MIN_Z) or (net_lead >= PROMOTE_MIN_LEAD and decisive_rate >= 54.0)
+    ) and (total_cand_wins - total_base_wins >= PROMOTE_MIN_LEAD)
 
     if should_promote:
         shutil.move(CANDIDATE, CHAMPION)
@@ -263,7 +271,7 @@ def run_generation(gen: int):
                 os.remove(BOOTSTRAP)
             except OSError:
                 pass
-        print(f"[{time.strftime('%H:%M:%S')}] 🎉 PROMOTION: Candidate defeated the Champion ({total_cand_wins} vs {total_base_wins})! New Champion saved.")
+        print(f"[{time.strftime('%H:%M:%S')}] 🎉 PROMOTION: Candidate defeated the Champion ({total_cand_wins} vs {total_base_wins}, z={z_score:.2f})! New Champion saved.")
     else:
         if not is_spatial_champion(CHAMPION):
             shutil.move(CANDIDATE, BOOTSTRAP)
@@ -273,7 +281,7 @@ def run_generation(gen: int):
                 os.remove(CANDIDATE)
             except OSError:
                 pass
-            print(f"[{time.strftime('%H:%M:%S')}] ❌ Candidate failed to achieve +{PROMOTE_MIN_LEAD} net win lead. Retaining current champion.")
+            print(f"[{time.strftime('%H:%M:%S')}] ❌ Candidate did not meet z>={PROMOTE_MIN_Z:.2f} (got z={z_score:.2f}, decisive={decisive_played}). Retaining current champion.")
 
     if gen % BENCHMARK_EVERY == 0 and is_spatial_champion(CHAMPION):
         run_beam_benchmark(gen)

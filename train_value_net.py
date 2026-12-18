@@ -253,28 +253,26 @@ def main():
         print("No valid samples loaded.")
         sys.exit(1)
 
+    # Deterministic file-level holdout: hold out 1-2 entire files for validation so games aren't fragmented
     train_parts, val_parts = [], []
-    block_rng = np.random.default_rng(42)
-    for c in chunks:
-        segment_size = 2000
-        segments = [c[i : i + segment_size] for i in range(0, len(c), segment_size)]
-        if len(segments) >= 4:
-            perm_s = block_rng.permutation(len(segments))
-            nv_segs = max(1, int(len(segments) * 0.12))
-            val_set = set(perm_s[:nv_segs].tolist())
-            for si, seg in enumerate(segments):
-                if si in val_set:
-                    val_parts.append(seg)
-                else:
-                    train_parts.append(seg)
+    val_budget = max(4000, min(16000, n_total // 8))
+    val_collected = 0
+
+    # Pick validation chunks from the tail of fresh and history buffers
+    for i, c in enumerate(reversed(chunks)):
+        if val_collected < val_budget and len(c) >= 500:
+            val_parts.append(c)
+            val_collected += len(c)
         else:
-            nv = max(1, int(len(c) * 0.12))
-            train_parts.append(c[:-nv] if len(c) > nv else c)
-            if len(c) > nv:
-                val_parts.append(c[-nv:])
+            train_parts.append(c)
+
+    if not val_parts:
+        nv = max(500, int(len(chunks[0]) * 0.12))
+        val_parts.append(chunks[0][-nv:])
+        train_parts.append(chunks[0][:-nv])
 
     train_data = np.concatenate(train_parts, axis=0)
-    val_data = np.concatenate(val_parts, axis=0) if val_parts else train_data[-max(1, len(train_data) // 10):]
+    val_data = np.concatenate(val_parts, axis=0)
 
     if len(train_data) > MAX_SAMPLES:
         train_data = train_data[-MAX_SAMPLES:]
@@ -306,7 +304,7 @@ def main():
         f"| Wins: {(y_train_np > 0).mean():.1%}, Losses: {(y_train_np < 0).mean():.1%}, Draws(0.0): {(y_train_np == 0.0).mean():.1%}"
     )
 
-    model = SpatialPolicyValueNet(drop=0.20).to(device)
+    model = SpatialPolicyValueNet(drop=0.25).to(device)
     resumed = False
     if try_load_weights(model, CHAMPION):
         resumed = True
@@ -331,9 +329,9 @@ def main():
         w[is_d] = min(1.0, total / (3.0 * nd_cnt))
 
         pw = torch.ones_like(yf)
-        pw[is_p] = 1.25   # Heavily prioritize policy actions from winning games
-        pw[is_n] = 0.35   # Suppress copying actions from losing trajectories
-        pw[is_d] = 0.20
+        pw[is_p] = 1.15   # Mild emphasis on winning trajectories without discarding losing MCTS targets
+        pw[is_n] = 0.85
+        pw[is_d] = 0.65
         return w.unsqueeze(1), pw.unsqueeze(1)
 
     w_train, pw_train = make_sample_weights(y_train)
@@ -343,10 +341,10 @@ def main():
     pol_params = [p for n, p in model.named_parameters() if n.startswith("pol_")]
     opt = torch.optim.AdamW([
         {"params": base_params, "lr": 4.0e-5 if resumed else 2.5e-4},
-        {"params": pol_params, "lr": 3.5e-4 if resumed else 6.0e-4},
-    ], weight_decay=2e-2)
+        {"params": pol_params, "lr": 1.5e-4 if resumed else 5.0e-4},
+    ], weight_decay=4e-2)
 
-    epochs = 3 if resumed else 6
+    epochs = 2 if resumed else 6
     batch_size = 512 if device.type == "cuda" else 256
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=1.0e-5)
 
@@ -354,7 +352,7 @@ def main():
     best_val = float("inf")
     best_state = None
     no_improve = 0
-    pol_weight = 1.5
+    pol_weight = 1.0
     ent_coef = 0.0
 
     for epoch in range(epochs):

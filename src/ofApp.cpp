@@ -12511,7 +12511,7 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 			}
 			return true;
 		}
-		int steps = std::max(std::abs(dx), std::abs(dy)) * 4;
+		int steps = std::max(std::abs(dx), std::abs(dy)) * 3;
 		int lastX = cx, lastY = cy;
 		for (int s = 1; s < steps; ++s) {
 			float t = (float)s / (float)steps;
@@ -12566,7 +12566,39 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 		actorIsMinion = activeActor->isMinion;
 	}
 
-	bool centerKeyWalled = st.board[6][3].hasWall && st.board[6][5].hasWall && st.board[5][4].hasWall && st.board[7][4].hasWall;
+	float bestKeyProximity = 0.0f;
+	if (myWiz && !st.floatingKeys.empty()) {
+		int bfsDist[BOARD_WIDTH][BOARD_HEIGHT];
+		for (int bx = 0; bx < BOARD_WIDTH; ++bx)
+			for (int by = 0; by < BOARD_HEIGHT; ++by)
+				bfsDist[bx][by] = 9999;
+		std::queue<glm::ivec2> kq;
+		kq.push({ myWiz->x, myWiz->y });
+		bfsDist[myWiz->x][myWiz->y] = 0;
+		const int kdx[4] = { 1, -1, 0, 0 }, kdy[4] = { 0, 0, 1, -1 };
+		while (!kq.empty()) {
+			glm::ivec2 c = kq.front();
+			kq.pop();
+			int nd = bfsDist[c.x][c.y] + 1;
+			for (int d = 0; d < 4; ++d) {
+				int nx = c.x + kdx[d], ny = c.y + kdy[d];
+				if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT || g_voidTiles[nx][ny]) continue;
+				if (!myWiz->inGhostForm && (st.board[nx][ny].hasWall || st.board[nx][ny].hasPlayer)) continue;
+				if (bfsDist[nx][ny] > nd) {
+					bfsDist[nx][ny] = nd;
+					kq.push({ nx, ny });
+				}
+			}
+		}
+		for (const auto & k : st.floatingKeys) {
+			if (k.pos.x < 0 || k.pos.x >= BOARD_WIDTH || k.pos.y < 0 || k.pos.y >= BOARD_HEIGHT) continue;
+			int d = bfsDist[k.pos.x][k.pos.y];
+			if (d >= 9999) continue;
+			float tierBoost = (k.set == 1) ? 1.0f : (k.set == 2 ? 0.85f : 0.70f);
+			float prox = tierBoost * std::max(0.0f, 1.0f - (float)d / 20.0f);
+			bestKeyProximity = std::max(bestKeyProximity, prox);
+		}
+	}
 	int unitsRemainingToAct = 0;
 	int friendlyUnitsRemaining = 0;
 	int enemyUnitsRemaining = 0;
@@ -12592,7 +12624,7 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 	out[idx++] = (float)silverKeys / 6.0f;
 	out[idx++] = (float)bronzeKeys / 8.0f;
 	out[idx++] = std::min(1.0f, (float)unitsRemainingToAct / 10.0f);
-	out[idx++] = centerKeyWalled ? 1.0f : 0.0f;
+	out[idx++] = bestKeyProximity;
 
 	// 2. Original Wizard States (24 + 24 = 48 floats -> global 10..57)
 	auto writeWizStats = [&](const Player * w, bool visible) {
@@ -21474,6 +21506,117 @@ void ofApp::setupGame() {
 		}
 	}
 
+	// --- PROCEDURAL SYMMETRIC ARENA GENERATOR FOR HEADLESS GENERALIZATION ---
+	if (headless && isAIvsAI && !isReplayMode && s_activeCustomMapEncoding.empty()) {
+		std::mt19937 mapGenRng(currentMapSeed ^ 0x5A17C0DEu);
+		const bool isArenaProc = (std::getenv("MAGEFIGHT_ARENA") != nullptr);
+		const bool isSelfPlayProc = (std::getenv("MAGEFIGHT_SELFPLAY") != nullptr);
+		// 70% procedural boards in Self-Play, 50% in Arena (paired swapped workers share currentMapSeed -> identical board)
+		int procChancePct = isArenaProc ? 50 : (isSelfPlayProc ? 70 : 0);
+		if (std::uniform_int_distribution<int>(0, 99)(mapGenRng) < procChancePct) {
+			MapEditorTile pGrid[BOARD_WIDTH][BOARD_HEIGHT];
+			for (int y = 0; y < BOARD_HEIGHT; ++y)
+				for (int x = 0; x < BOARD_WIDTH; ++x)
+					pGrid[x][y] = MapEditorTile();
+
+			// Pick symmetric P0/P1 spawn pair
+			const std::array<glm::ivec2, 4> p0Spawns = { { { 0, BOARD_HEIGHT - 1 }, { 1, BOARD_HEIGHT - 2 }, { 0, 4 }, { 2, BOARD_HEIGHT - 1 } } };
+			glm::ivec2 s0 = p0Spawns[std::uniform_int_distribution<int>(0, (int)p0Spawns.size() - 1)(mapGenRng)];
+			glm::ivec2 s1(BOARD_WIDTH - 1 - s0.x, BOARD_HEIGHT - 1 - s0.y);
+
+			// Optional symmetric outer void cutouts (keep spawns safe)
+			if (std::uniform_int_distribution<int>(0, 2)(mapGenRng) == 0) {
+				int numVoidPairs = std::uniform_int_distribution<int>(1, 4)(mapGenRng);
+				for (int v = 0; v < numVoidPairs; ++v) {
+					int vx = std::uniform_int_distribution<int>(0, BOARD_WIDTH - 1)(mapGenRng);
+					int vy = std::uniform_int_distribution<int>(0, 1)(mapGenRng);
+					int mx = BOARD_WIDTH - 1 - vx, my = BOARD_HEIGHT - 1 - vy;
+					if ((vx == s0.x && vy == s0.y) || (vx == s1.x && vy == s1.y)) continue;
+					if ((mx == s0.x && my == s0.y) || (mx == s1.x && my == s1.y)) continue;
+					pGrid[vx][vy].isVoid = true;
+					pGrid[mx][my].isVoid = true;
+				}
+			}
+
+			// Random symmetric wall & magic wall clusters
+			int numWallPairs = std::uniform_int_distribution<int>(8, 16)(mapGenRng);
+			for (int w = 0; w < numWallPairs; ++w) {
+				int wx = std::uniform_int_distribution<int>(0, BOARD_WIDTH - 1)(mapGenRng);
+				int wy = std::uniform_int_distribution<int>(0, BOARD_HEIGHT - 1)(mapGenRng);
+				int mx = BOARD_WIDTH - 1 - wx, my = BOARD_HEIGHT - 1 - wy;
+				if (pGrid[wx][wy].isVoid || pGrid[mx][my].isVoid) continue;
+				if (std::abs(wx - s0.x) + std::abs(wy - s0.y) <= 1 || std::abs(wx - s1.x) + std::abs(wy - s1.y) <= 1) continue;
+				if (std::abs(mx - s0.x) + std::abs(my - s0.y) <= 1 || std::abs(mx - s1.x) + std::abs(my - s1.y) <= 1) continue;
+				bool isMag = (std::uniform_int_distribution<int>(0, 9)(mapGenRng) == 0);
+				pGrid[wx][wy].hasWall = true;
+				pGrid[wx][wy].isMagicWall = isMag;
+				pGrid[mx][my].hasWall = true;
+				pGrid[mx][my].isMagicWall = isMag;
+			}
+
+			// Verify full spawn connectivity via BFS; carve walls along path if disconnected
+			auto checkConnected = [&]() {
+				bool vis[BOARD_WIDTH][BOARD_HEIGHT] = {};
+				std::queue<glm::ivec2> q;
+				q.push(s0);
+				vis[s0.x][s0.y] = true;
+				const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
+				while (!q.empty()) {
+					glm::ivec2 c = q.front();
+					q.pop();
+					if (c == s1) return true;
+					for (int d = 0; d < 4; ++d) {
+						int nx = c.x + dx[d], ny = c.y + dy[d];
+						if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !vis[nx][ny] && !pGrid[nx][ny].isVoid && !pGrid[nx][ny].hasWall) {
+							vis[nx][ny] = true;
+							q.push({ nx, ny });
+						}
+					}
+				}
+				return false;
+			};
+			if (!checkConnected()) {
+				int cx = s0.x, cy = s0.y;
+				while (cx != s1.x || cy != s1.y) {
+					if (cx != s1.x)
+						cx += (s1.x > cx) ? 1 : -1;
+					else if (cy != s1.y)
+						cy += (s1.y > cy) ? 1 : -1;
+					pGrid[cx][cy].isVoid = false;
+					pGrid[cx][cy].hasWall = false;
+					pGrid[BOARD_WIDTH - 1 - cx][BOARD_HEIGHT - 1 - cy].isVoid = false;
+					pGrid[BOARD_WIDTH - 1 - cx][BOARD_HEIGHT - 1 - cy].hasWall = false;
+				}
+			}
+
+			pGrid[s0.x][s0.y].spawnPlayer = 0;
+			pGrid[s1.x][s1.y].spawnPlayer = 1;
+
+			// Place symmetric Gold (1), Silver (2), and Bronze (3) keys on open tiles
+			auto placeKeyPairs = [&](int keySet, int numPairs, bool allowCenter) {
+				if (allowCenter && !pGrid[6][4].isVoid && !pGrid[6][4].hasWall && pGrid[6][4].spawnPlayer < 0 && pGrid[6][4].keySet == 0) {
+					if (std::uniform_int_distribution<int>(0, 1)(mapGenRng) == 0) pGrid[6][4].keySet = keySet;
+				}
+				for (int attempt = 0; attempt < numPairs * 12 && numPairs > 0; ++attempt) {
+					int kx = std::uniform_int_distribution<int>(0, BOARD_WIDTH - 1)(mapGenRng);
+					int ky = std::uniform_int_distribution<int>(0, BOARD_HEIGHT - 1)(mapGenRng);
+					int mx = BOARD_WIDTH - 1 - kx, my = BOARD_HEIGHT - 1 - ky;
+					if (kx == mx && ky == my) continue;
+					if (pGrid[kx][ky].isVoid || pGrid[kx][ky].hasWall || pGrid[kx][ky].spawnPlayer >= 0 || pGrid[kx][ky].keySet != 0) continue;
+					if (pGrid[mx][my].isVoid || pGrid[mx][my].hasWall || pGrid[mx][my].spawnPlayer >= 0 || pGrid[mx][my].keySet != 0) continue;
+					pGrid[kx][ky].keySet = keySet;
+					pGrid[mx][my].keySet = keySet;
+					numPairs--;
+				}
+			};
+			placeKeyPairs(1, std::uniform_int_distribution<int>(1, 2)(mapGenRng), true); // Gold
+			placeKeyPairs(2, std::uniform_int_distribution<int>(2, 3)(mapGenRng), false); // Silver
+			placeKeyPairs(3, std::uniform_int_distribution<int>(2, 4)(mapGenRng), false); // Bronze
+
+			s_activeCustomMapEncoding = encodeMapGridToCompactString(pGrid);
+		}
+	}
+
 	// --- MAP INITIALIZATION (DEFAULT OR CUSTOM COMPACT) ---
 	bool usingCustomMap = (!s_activeCustomMapEncoding.empty() && s_activeCustomMapEncoding.size() >= BOARD_WIDTH * BOARD_HEIGHT);
 	MapEditorTile customGrid[BOARD_WIDTH][BOARD_HEIGHT];
@@ -21629,11 +21772,12 @@ void ofApp::setupGame() {
 			}
 		}
 	} else {
-		// Singleplayer Fallback
+		// Singleplayer / Headless Fallback (supports custom & procedural spawns)
 		Player p1 = {};
-		p1.x = 0;
-		p1.y = BOARD_HEIGHT - 1;
+		p1.x = (usingCustomMap && !spawnPools[0].empty()) ? spawnPools[0][0].x : 0;
+		p1.y = (usingCustomMap && !spawnPools[0].empty()) ? spawnPools[0][0].y : (BOARD_HEIGHT - 1);
 		p1.playerID = 0;
+		board[p1.x][p1.y].hasWall = false;
 		p1.visualPos = gridToWorld(p1.x, p1.y);
 		p1.summonedOnTurnCycle = -1;
 		p1.health = startingHP;
@@ -21642,9 +21786,10 @@ void ofApp::setupGame() {
 		players.push_back(p1);
 
 		Player p2 = {};
-		p2.x = BOARD_WIDTH - 1;
-		p2.y = 0;
+		p2.x = (usingCustomMap && !spawnPools[1].empty()) ? spawnPools[1][0].x : (BOARD_WIDTH - 1);
+		p2.y = (usingCustomMap && !spawnPools[1].empty()) ? spawnPools[1][0].y : 0;
 		p2.playerID = 1;
+		board[p2.x][p2.y].hasWall = false;
 		p2.visualPos = gridToWorld(p2.x, p2.y);
 		p2.summonedOnTurnCycle = -1;
 		p2.health = startingHP;
@@ -21654,6 +21799,10 @@ void ofApp::setupGame() {
 
 		board[p1.x][p1.y].hasPlayer = true;
 		board[p2.x][p2.y].hasPlayer = true;
+	}
+
+	if (headless && isAIvsAI && !isReplayMode) {
+		s_activeCustomMapEncoding.clear(); // Re-roll a new procedural board on the next game
 	}
 
 	// Ensure a valid starting player index for singleplayer games
@@ -42253,9 +42402,9 @@ void ofApp::simulationTick() {
 			bool wallBroken = (wallCount < s_minWalls);
 			if (wallBroken) s_minWalls = wallCount;
 
-			// Stalemate cap aligned with MCTS horizon (45 turns); 60s real-time timeout prevents premature draws in minion-heavy games
+			// Stalemate cap aligned with MCTS horizon (45 turns); 600s safety net only guards against true infinite loops
 			float realTimeElapsed = (s_headlessGameStartTime > 0.0f) ? (ofGetElapsedTimef() - s_headlessGameStartTime) : 0.0f;
-			if (globalTurnCounter >= 45 || realTimeElapsed > 60.0f) {
+			if (globalTurnCounter >= 45 || realTimeElapsed > 600.0f) {
 				g_isDraw = true;
 				g_isGameOver = true;
 				g_winnerID = 2; // Stalemate = Draw
@@ -63704,19 +63853,22 @@ glm::ivec2 ofApp::getBestKeyTarget(const Player & actor) {
 
 	float myExpectedAP = getExpectedAPPerTurn(actor, actorIdx);
 
+	(void)canBypassCenterWall;
 	for (const auto & k : floatingKeyInstances) {
-		if (k.pos.x == 6 && k.pos.y == 4) {
-			bool centerEnclosed = board[6][3].hasWall && board[6][5].hasWall && board[5][4].hasWall && board[7][4].hasWall;
-			if (centerEnclosed && !canBypassCenterWall) continue;
-		}
+		if (k.pos.x < 0 || k.pos.x >= BOARD_WIDTH || k.pos.y < 0 || k.pos.y >= BOARD_HEIGHT) continue;
+		if (g_voidTiles[k.pos.x][k.pos.y] || board[k.pos.x][k.pos.y].hasWall) continue;
 
 		float keyBaseValue = 100.0f;
 		if (k.set == 2) keyBaseValue = 260.0f;
 		if (k.set == 1) keyBaseValue = 520.0f;
 
-		std::vector<glm::vec2> myPath = findShortestPathForPlayer(actorIdx, { (float)actor.x, (float)actor.y }, { (float)k.pos.x, (float)k.pos.y });
-		int myDist = (myPath.size() > 1) ? (int)myPath.size() - 1 : (actor.inGhostForm ? (std::abs(actor.x - k.pos.x) + std::abs(actor.y - k.pos.y)) : 999);
-		if (myDist >= 999) continue;
+		bool alreadyOnKey = (actor.x == k.pos.x && actor.y == k.pos.y);
+		std::vector<glm::vec2> myPath = alreadyOnKey
+			? std::vector<glm::vec2>()
+			: findShortestPathForPlayer(actorIdx, { (float)actor.x, (float)actor.y }, { (float)k.pos.x, (float)k.pos.y });
+		int myDist = alreadyOnKey ? 0
+								  : ((myPath.size() > 1) ? (int)myPath.size() - 1 : (actor.inGhostForm ? (std::abs(actor.x - k.pos.x) + std::abs(actor.y - k.pos.y)) : 999));
+		if (myDist >= 999) continue; // Unreachable due to walls on any board
 
 		float myTurnsToReach = 0.0f;
 		if (myDist > currentAP) {
@@ -63728,9 +63880,9 @@ glm::ivec2 ofApp::getBestKeyTarget(const Player & actor) {
 		int closestEnemyDist = 999;
 		for (size_t i = 0; i < players.size(); ++i) {
 			int pOwner = players[i].isMinion ? players[i].ownerID : players[i].playerID;
-			if (pOwner == enemyOwner && players[i].health > 0) {
+			if (pOwner != actorOwner && players[i].health > 0) {
 				std::vector<glm::vec2> enemyPath = findShortestPathForPlayer((int)i, { (float)players[i].x, (float)players[i].y }, { (float)k.pos.x, (float)k.pos.y });
-				int eDist = (enemyPath.size() > 1) ? (int)enemyPath.size() - 1 : (std::abs(players[i].x - k.pos.x) + std::abs(players[i].y - k.pos.y));
+				int eDist = (enemyPath.size() > 1) ? (int)enemyPath.size() - 1 : (players[i].inGhostForm ? (std::abs(players[i].x - k.pos.x) + std::abs(players[i].y - k.pos.y)) : 999);
 
 				if (eDist < closestEnemyDist) {
 					closestEnemyDist = eDist;
@@ -63749,12 +63901,8 @@ glm::ivec2 ofApp::getBestKeyTarget(const Player & actor) {
 			probIWinRace = std::clamp(probIWinRace, 0.02f, 0.98f);
 		}
 
-		float homeSideBonus = 0.0f;
-		if (actorOwner == 1 && k.pos.x >= 6) homeSideBonus = 40.0f;
-		if (actorOwner == 0 && k.pos.x <= 6) homeSideBonus = 40.0f;
-
 		float expectedKeyValue = (keyBaseValue * probIWinRace) - (150.0f * (1.0f - probIWinRace));
-		float score = expectedKeyValue + homeSideBonus - (myDist * 16.0f);
+		float score = expectedKeyValue - (myDist * 16.0f);
 
 		if (score > bestKeyScore) {
 			bestKeyScore = score;
@@ -63793,7 +63941,7 @@ void ofApp::buildEnemyThreatMap(int enemyOwnerID, float outThreatMap[13][9]) {
 		for (int y = 0; y < 9; ++y) {
 			for (int x = 0; x < 13; ++x) {
 				if (x == enemy.x && y == enemy.y) continue;
-				if (board[x][y].hasWall) continue;
+				if (g_voidTiles[x][y] || board[x][y].hasWall) continue;
 				int dist = std::abs(x - enemy.x) + std::abs(y - enemy.y);
 				if (dist <= expectedMoveAP) {
 					auto path = findShortestPathForPlayer((int)i, { (float)enemy.x, (float)enemy.y }, { (float)x, (float)y });
@@ -63818,7 +63966,7 @@ void ofApp::buildEnemyThreatMap(int enemyOwnerID, float outThreatMap[13][9]) {
 		for (const auto & origin : reachableTiles) {
 			for (int ty = 0; ty < 9; ++ty) {
 				for (int tx = 0; tx < 13; ++tx) {
-					if (board[tx][ty].hasWall) continue;
+					if (g_voidTiles[tx][ty] || board[tx][ty].hasWall) continue;
 
 					// Melee Threat (Adjacent)
 					if (std::abs(tx - origin.x) + std::abs(ty - origin.y) <= 1) {
@@ -65527,7 +65675,7 @@ static bool simCheckTerminalValue(const SimState & st, int perspectiveOwnerID, f
 		return true;
 	}
 	if (st.globalTurnCounter >= 45) {
-		outValue = -0.15f; // Both sides consider a timeout draw worse than active play
+		outValue = 0.0f; // Treated symmetrically as terminal draw; contempt is applied per-node in backprop
 		return true;
 	}
 	return false;
@@ -67251,8 +67399,17 @@ void ofApp::thinkRuleBasedAI() {
 		const bool isExplorer = isSelfPlay && g_isExplorerWorker;
 		const bool isArenaMatch = (std::getenv("MAGEFIGHT_ARENA") != nullptr);
 
-		// 0. Exact Turn Lethal Check (never miss guaranteed win-this-turn combos)
+		// 0. Exact Turn Lethal Check (only run when an enemy wizard is within plausible lethal range)
+		bool lethalPossible = false;
 		if (!isExplorer) {
+			for (const auto & p : players) {
+				if (!p.isMinion && p.health > 0 && p.playerID != activeID && p.health <= 16) {
+					lethalPossible = true;
+					break;
+				}
+			}
+		}
+		if (lethalPossible) {
 			s_skipNetInBeam = true;
 			AITurnPlan lethalPlan = findBestTurnPlan(aiFocusIndex);
 			s_skipNetInBeam = false;
@@ -67390,16 +67547,33 @@ void ofApp::thinkRuleBasedAI() {
 
 			if (!moveOrder.empty()) {
 				int bestKeyMoveIdx = -1, bestEnemyMoveIdx = -1;
-				int bestKeyDist = 9999, bestEnemyDist = 9999;
-				for (int mIdx : moveOrder) {
-					const auto & ma = rawActions[mIdx];
-					for (const auto & k : st.floatingKeys) {
-						int d = std::abs(ma.tx - k.pos.x) + std::abs(ma.ty - k.pos.y);
-						if (d < bestKeyDist) {
-							bestKeyDist = d;
+				float bestKeyMoveScore = -1e9f;
+				int bestEnemyDist = 9999;
+
+				bool actorGhost = (st.currentPlayerIndex >= 0 && st.currentPlayerIndex < (int)st.players.size()) && st.players[st.currentPlayerIndex].inGhostForm;
+
+				// Dynamic BFS from each key so MCTS always knows true wall-aware path distance to every key on any map
+				for (const auto & k : st.floatingKeys) {
+					if (k.pos.x < 0 || k.pos.x >= BOARD_WIDTH || k.pos.y < 0 || k.pos.y >= BOARD_HEIGHT) continue;
+					if (g_voidTiles[k.pos.x][k.pos.y] || st.board[k.pos.x][k.pos.y].hasWall) continue;
+					int kDist[BOARD_WIDTH][BOARD_HEIGHT];
+					simComputeReachableDist(st, k.pos.x, k.pos.y, actorGhost, kDist);
+					float keyVal = (k.set == 1) ? 520.0f : (k.set == 2 ? 260.0f : 100.0f);
+					for (int mIdx : moveOrder) {
+						const auto & ma = rawActions[mIdx];
+						int d = kDist[ma.tx][ma.ty];
+						if (d >= 9999) continue;
+						// Huge priority if move lands directly on the key (d == 0), otherwise wall-aware BFS distance
+						float kScore = (d == 0 ? keyVal * 2.0f : keyVal) - (float)(d * 28 + ma.apCost * 6);
+						if (kScore > bestKeyMoveScore) {
+							bestKeyMoveScore = kScore;
 							bestKeyMoveIdx = mIdx;
 						}
 					}
+				}
+
+				for (int mIdx : moveOrder) {
+					const auto & ma = rawActions[mIdx];
 					for (const auto & p : st.players) {
 						if (p.health <= 0 || (p.isMinion ? p.ownerID : p.playerID) == outOwner) continue;
 						if (g_modifierFogOfWar && !aiVisible[p.x][p.y]) continue;
@@ -67493,13 +67667,33 @@ void ofApp::thinkRuleBasedAI() {
 		int rootOwner = activeID;
 		float rootNetVal = 0.0f;
 		bool rootTerm = false;
-		buildActionsAndPriors(rootState, &s_aiFailedCards, true, aiLastMovedFromTile.x, aiLastMovedFromTile.y, true,
+		static std::unordered_map<int, glm::ivec2> s_crossTurnForbid;
+		static uint32_t s_crossTurnSeed = 0;
+		if (s_crossTurnSeed != currentMapSeed || globalTurnCounter == 0) {
+			s_crossTurnForbid.clear();
+			s_crossTurnSeed = currentMapSeed;
+		}
+		int forbidX = aiLastMovedFromTile.x;
+		int forbidY = aiLastMovedFromTile.y;
+		if (forbidX < 0 && me.cardsPlayedThisTurn.empty()) {
+			auto itF = s_crossTurnForbid.find(me.playerID);
+			if (itF != s_crossTurnForbid.end()) {
+				forbidX = itF->second.x;
+				forbidY = itF->second.y;
+			}
+		}
+		buildActionsAndPriors(rootState, &s_aiFailedCards, true, forbidX, forbidY, true,
 			rootActions, rootPriors, rootOwner, rootNetVal, rootTerm);
+		if (aiLastMovedFromTile.x >= 0) {
+			s_crossTurnForbid[me.playerID] = aiLastMovedFromTile;
+		} else if (!me.cardsPlayedThisTurn.empty()) {
+			s_crossTurnForbid.erase(me.playerID);
+		}
 
 		if (!rootActions.empty()) {
 			const bool singleForcedAction = (rootActions.size() <= 1);
-			const int numTrees = singleForcedAction ? 0 : (headless ? 2 : 4);
-			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 48 : (headless ? 80 : 160));
+			const int numTrees = singleForcedAction ? 0 : (headless ? 1 : 4);
+			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 96 : (headless ? 160 : 160));
 			const int maxPlies = headless ? 28 : 32; // Look 28-32 actions ahead (multiple full turns)
 			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.35f : 1.25f);
 
@@ -67690,12 +67884,13 @@ void ofApp::thinkRuleBasedAI() {
 					}
 
 					const bool isTerminalDraw = terminated && (std::abs(leafVal) < 0.001f);
-					float vFromRoot = isTerminalDraw ? -0.45f : ((leafOwner == rootOwner) ? leafVal : -leafVal);
+					float vFromRoot = (leafOwner == rootOwner) ? leafVal : -leafVal;
 					for (int k = (int)path.size() - 1; k >= 0; --k) {
 						int nIdx = path[k].first;
 						int eIdx = path[k].second;
 						MctsNode & nd = nodes[nIdx];
-						float vForNode = (nd.ownerID == rootOwner) ? vFromRoot : -vFromRoot;
+						// Stricter symmetric draw contempt: penalizes passive stalling in favor of proactive play
+						float vForNode = isTerminalDraw ? -0.50f : ((nd.ownerID == rootOwner) ? vFromRoot : -vFromRoot);
 						nd.totalVisits++;
 						nd.visits[eIdx]++;
 						nd.valueSums[eIdx] += vForNode;
@@ -67838,6 +68033,18 @@ void ofApp::thinkRuleBasedAI() {
 				return;
 			}
 
+			static std::unordered_map<int, glm::ivec2> s_prevTurnOriginByUnit;
+			static uint32_t s_prevOriginSeed = 0;
+			if (s_prevOriginSeed != currentMapSeed || globalTurnCounter == 0) {
+				s_prevTurnOriginByUnit.clear();
+				s_prevOriginSeed = currentMapSeed;
+			}
+			// Only forbid stepping straight back if the unit ended turn without playing any card
+			if (me.cardsPlayedThisTurn.empty() && aiLastMovedFromTile.x >= 0) {
+				s_prevTurnOriginByUnit[me.playerID] = aiLastMovedFromTile;
+			} else {
+				s_prevTurnOriginByUnit.erase(me.playerID);
+			}
 			aiLastAttemptedCardIdx = -1;
 			aiLastMovedFromTile = { -1, -1 };
 			InputCommandPacket cmd = {};
