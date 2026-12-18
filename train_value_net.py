@@ -245,7 +245,7 @@ def main():
 
     fresh_chunks = read_aligned_tail_chunks(fresh_files, MAX_SAMPLES // 2)
     fresh_count = sum(len(c) for c in fresh_chunks)
-    hist_budget = min(MAX_SAMPLES - fresh_count, max(fresh_count * 2, 30_000))
+    hist_budget = min(MAX_SAMPLES - fresh_count, max(fresh_count * 6, 120_000))
     hist_chunks = read_aligned_tail_chunks(hist_files, hist_budget)
     chunks = fresh_chunks + hist_chunks
 

@@ -42253,9 +42253,9 @@ void ofApp::simulationTick() {
 			bool wallBroken = (wallCount < s_minWalls);
 			if (wallBroken) s_minWalls = wallCount;
 
-			// Stalemate cap aligned with MCTS horizon (45 turns); 35s real-time timeout prevents runaway minion loops
+			// Stalemate cap aligned with MCTS horizon (45 turns); 60s real-time timeout prevents premature draws in minion-heavy games
 			float realTimeElapsed = (s_headlessGameStartTime > 0.0f) ? (ofGetElapsedTimef() - s_headlessGameStartTime) : 0.0f;
-			if (globalTurnCounter >= 45 || realTimeElapsed > 35.0f) {
+			if (globalTurnCounter >= 45 || realTimeElapsed > 60.0f) {
 				g_isDraw = true;
 				g_isGameOver = true;
 				g_winnerID = 2; // Stalemate = Draw

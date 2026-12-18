@@ -126,8 +126,9 @@ def run_generation(gen: int):
 
             if wid == 12 and past_checkpoints:
                 env["MAGEFIGHT_OPPONENT_NET"] = random.choice(past_checkpoints)
-            elif wid == 13:
+            elif wid in (10, 13):
                 env["MAGEFIGHT_OPPONENT_BEAM"] = "1"
+                env["MAGEFIGHT_HEURISTIC_WEIGHT"] = "1.0"
             elif wid in (11, 14):
                 env["MAGEFIGHT_EXPLORE"] = "1"
 
