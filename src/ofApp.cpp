@@ -11143,12 +11143,12 @@ static constexpr int kGridFlatDim = kGridW * kGridH * kGridChannels; // 5616
 static constexpr int kGlobalDim = 947;
 static constexpr int kValueNetInputDim = kGridFlatDim + kGlobalDim; // 6563
 
-static constexpr int kConvCh = 16;
+static constexpr int kConvCh = 32;
 static constexpr int kReduceCh = 4;
-static constexpr int kMlpInDim = (kGridW * kGridH * kReduceCh) + (kConvCh * 2) + kGlobalDim; // 468 + 32 + 947 = 1447
-static constexpr int kFc1Dim = 128;
-static constexpr int kFc2Dim = 64;
-static constexpr int kPolK = 8;
+static constexpr int kMlpInDim = (kGridW * kGridH * kReduceCh) + (kConvCh * 2) + kGlobalDim; // 468 + 64 + 947 = 1479
+static constexpr int kFc1Dim = 256;
+static constexpr int kFc2Dim = 128;
+static constexpr int kPolK = 16;
 static constexpr int kPolCards = 70;
 static constexpr int kNumTiles = kGridW * kGridH; // 117
 static constexpr int kActEndTurn = 0;
@@ -13914,7 +13914,13 @@ void ofApp::setup() {
 	}
 	g_valueNet.loadFromFile(ofToDataPath("Config/ai_value_net.bin", true));
 	if (std::getenv("MAGEFIGHT_ARENA") != nullptr) {
-		g_valueNetCandidate.loadFromFile(ofToDataPath("Config/ai_value_net_candidate.bin", true));
+		if (std::getenv("MAGEFIGHT_ARENA_VS_BEAM") != nullptr) {
+			bool swapped = (std::getenv("MAGEFIGHT_ARENA_SWAP") != nullptr);
+			g_fspOpponentUseBeam = true;
+			g_fspOpponentOwner = swapped ? 1 : 0; // Benchmark Champion (candOwnerID) vs Pure Beam Bot
+		} else {
+			g_valueNetCandidate.loadFromFile(ofToDataPath("Config/ai_value_net_candidate.bin", true));
+		}
 	}
 	if (std::getenv("MAGEFIGHT_SELFPLAY") != nullptr && std::getenv("MAGEFIGHT_ARENA") == nullptr) {
 		g_isExplorerWorker = (std::getenv("MAGEFIGHT_EXPLORE") != nullptr);
@@ -63974,7 +63980,7 @@ static bool simIsLosClear(const SimState & st, int cx, int cy, int tx, int ty, b
 			long long rayDy = endY - startY;
 			bool blocked = false;
 			int lastX = -1, lastY = -1;
-			long long numSamples = std::max(50LL, (std::max(std::abs(rayDx), std::abs(rayDy)) * 60LL) / 1000LL);
+			long long numSamples = std::max(16LL, (std::max(std::abs(rayDx), std::abs(rayDy)) * 20LL) / 1000LL);
 
 			for (long long s = 1; s < numSamples; ++s) {
 				long long curX = startX + (rayDx * s) / numSamples;
@@ -67492,9 +67498,9 @@ void ofApp::thinkRuleBasedAI() {
 
 		if (!rootActions.empty()) {
 			const bool singleForcedAction = (rootActions.size() <= 1);
-			const int numTrees = singleForcedAction ? 0 : 2;
-			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 48 : (headless ? 64 : 48));
-			const int maxPlies = 8; // 8 plies (4 full turns) gives faster trees & 2x more root simulations
+			const int numTrees = singleForcedAction ? 0 : (headless ? 2 : 4);
+			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 48 : (headless ? 80 : 160));
+			const int maxPlies = headless ? 28 : 32; // Look 28-32 actions ahead (multiple full turns)
 			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.35f : 1.25f);
 
 			std::vector<int> totalRootVisits(rootActions.size(), 0);

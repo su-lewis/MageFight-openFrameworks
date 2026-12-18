@@ -14,13 +14,13 @@ GRID_FLAT = GRID_W * GRID_H * GRID_C  # 5616
 GLOBAL_DIM = 947
 INPUT_DIM = GRID_FLAT + GLOBAL_DIM   # 6563
 
-CONV_CH = 16
+CONV_CH = 32
 REDUCE_CH = 4
-MLP_IN = (GRID_W * GRID_H * REDUCE_CH) + (CONV_CH * 2) + GLOBAL_DIM  # 1447
-FC1_DIM = 128
-FC2_DIM = 64
+MLP_IN = (GRID_W * GRID_H * REDUCE_CH) + (CONV_CH * 2) + GLOBAL_DIM  # 1479
+FC1_DIM = 256
+FC2_DIM = 128
 
-POL_K = 8
+POL_K = 16
 POL_CARDS = 70
 NUM_TILES = GRID_W * GRID_H  # 117
 MAX_POL_STORED = 64
@@ -30,7 +30,7 @@ SAMPLE_BYTES = STRIDE_FLOATS * 4
 
 MFSV_MAGIC = 0x4D465356
 MFAZ_MAGIC = 0x4D46415A
-MAX_SAMPLES = 120_000
+MAX_SAMPLES = 200_000
 
 DATA_GLOB = "bin/data/Config/selfplay_az*.bin"
 CHAMPION = "bin/data/Config/ai_value_net.bin"
@@ -245,7 +245,7 @@ def main():
 
     fresh_chunks = read_aligned_tail_chunks(fresh_files, MAX_SAMPLES // 2)
     fresh_count = sum(len(c) for c in fresh_chunks)
-    hist_budget = min(MAX_SAMPLES - fresh_count, max(fresh_count * 2, 20_000))
+    hist_budget = min(MAX_SAMPLES - fresh_count, max(fresh_count * 2, 30_000))
     hist_chunks = read_aligned_tail_chunks(hist_files, hist_budget)
     chunks = fresh_chunks + hist_chunks
 
@@ -341,14 +341,13 @@ def main():
 
     base_params = [p for n, p in model.named_parameters() if not n.startswith("pol_")]
     pol_params = [p for n, p in model.named_parameters() if n.startswith("pol_")]
-    # Lower warm-start LR on shared/value trunk + stronger weight decay prevents Epoch 2+ memorization
     opt = torch.optim.AdamW([
-        {"params": base_params, "lr": 3.5e-5 if resumed else 2.0e-4},
-        {"params": pol_params, "lr": 3.0e-4 if resumed else 5.0e-4},
+        {"params": base_params, "lr": 4.0e-5 if resumed else 2.5e-4},
+        {"params": pol_params, "lr": 3.5e-4 if resumed else 6.0e-4},
     ], weight_decay=2e-2)
 
-    epochs = 2 if resumed else 5
-    batch_size = 256
+    epochs = 3 if resumed else 6
+    batch_size = 512 if device.type == "cuda" else 256
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=1.0e-5)
 
     n_train = len(X_train)

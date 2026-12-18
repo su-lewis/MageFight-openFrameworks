@@ -9,11 +9,14 @@ import time
 
 EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
 NUM_WORKERS = 14
-SELFPLAY_SECONDS = 80         # Fast turnaround: 80s generates ~35k fresh samples with 14 workers
+SELFPLAY_SECONDS = 240        # Collect ~45k-60k fresh samples per generation across 14 workers
 ARENA_WORKERS = 14
 ARENA_GAMES_PER_WORKER = 6    # 84 paired games total (42 pairs) for statistical signal
 PROMOTE_MIN_LEAD = 6          # Require +6 net win lead across 84 paired games
+BENCHMARK_EVERY = 5           # Every 5 generations, benchmark Champion vs Pure Heuristic Beam Bot
 HISTORY_KEEP = 10             # Keep 10 generations of experience to avoid catastrophic forgetting
+
+EXPECTED_MFAZ_HDR = (13, 9, 48, 947, 32, 4, 256, 128, 16, 70)
 INPUT_DIM = 6563
 STRIDE_FLOATS = INPUT_DIM + 1 + 1 + 64 + 64
 SAMPLE_BYTES = STRIDE_FLOATS * 4
@@ -30,8 +33,11 @@ def is_spatial_champion(path: str) -> bool:
         return False
     try:
         with open(path, "rb") as f:
-            hdr = f.read(4)
-        return len(hdr) == 4 and struct.unpack("<I", hdr)[0] in (SPATIAL_MAGIC, AZ_MAGIC)
+            raw = f.read(44)
+        if len(raw) < 44:
+            return False
+        magic, *dims = struct.unpack("<Iiiiiiiiiii", raw)
+        return magic == AZ_MAGIC and tuple(dims) == EXPECTED_MFAZ_HDR
     except OSError:
         return False
 
@@ -97,7 +103,15 @@ def run_generation(gen: int):
         m = re.search(r"champion_gen_(\d+)\.bin$", path)
         return int(m.group(1)) if m else -1
 
-    past_checkpoints = sorted(glob.glob("bin/data/Config/champion_gen_*.bin"), key=_gen_num)[-8:]
+    if os.path.exists(CHAMPION) and not is_spatial_champion(CHAMPION):
+        legacy_backup = f"bin/data/Config/ai_value_net_legacy_{int(time.time())}.bin"
+        shutil.move(CHAMPION, legacy_backup)
+        print(f"[{time.strftime('%H:%M:%S')}] Archived old-architecture champion to {legacy_backup}")
+
+    past_checkpoints = [
+        p for p in sorted(glob.glob("bin/data/Config/champion_gen_*.bin"), key=_gen_num)
+        if is_spatial_champion(p)
+    ][-8:]
 
     print(f"[{time.strftime('%H:%M:%S')}] Spawning {NUM_WORKERS} headless self-play workers for {SELFPLAY_SECONDS}s...")
     procs = []
@@ -259,6 +273,61 @@ def run_generation(gen: int):
             except OSError:
                 pass
             print(f"[{time.strftime('%H:%M:%S')}] ❌ Candidate failed to achieve +{PROMOTE_MIN_LEAD} net win lead. Retaining current champion.")
+
+    if gen % BENCHMARK_EVERY == 0 and is_spatial_champion(CHAMPION):
+        run_beam_benchmark(gen)
+
+
+def run_beam_benchmark(gen: int):
+    games_per_worker = 4  # 56 paired games total
+    base_seed = random.randint(1, 0x7FFFFFFF)
+    print(f"[{time.strftime('%H:%M:%S')}] Running {ARENA_WORKERS * games_per_worker}-game Anchor Benchmark: Champion vs Pure Beam Bot...")
+    procs, outputs = [], {}
+    try:
+        half = max(1, ARENA_WORKERS // 2)
+        for wid in range(1, ARENA_WORKERS + 1):
+            pair_idx = (wid - 1) % half
+            env = os.environ.copy()
+            env["MAGEFIGHT_HEADLESS"] = "1"
+            env["MAGEFIGHT_ARENA"] = "1"
+            env["MAGEFIGHT_ARENA_VS_BEAM"] = "1"
+            env["MAGEFIGHT_HEURISTIC_WEIGHT"] = "1.0"
+            if wid > half:
+                env["MAGEFIGHT_ARENA_SWAP"] = "1"
+            env["MAGEFIGHT_ARENA_GAMES"] = str(games_per_worker)
+            env["MAGEFIGHT_ARENA_SEED"] = str((base_seed + pair_idx * 100003) & 0xFFFFFFFF)
+            env["MAGEFIGHT_WORKER_ID"] = str(gen * 1000 + wid)
+            p = subprocess.Popen([EXE_PATH], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            procs.append(p)
+            outputs[p] = ""
+
+        deadline = time.time() + 180.0
+        for p in procs:
+            try:
+                out, _ = p.communicate(timeout=max(1.0, deadline - time.time()))
+                outputs[p] = out or ""
+            except subprocess.TimeoutExpired:
+                p.kill()
+                outputs[p] = ""
+    finally:
+        cleanup_procs(procs)
+
+    beam_w, champ_w, draws = 0, 0, 0
+    for out in outputs.values():
+        m = re.findall(r"Baseline\(P0\): (\d+) \| Candidate\(P1\): (\d+) \| Draws: (\d+)", out)
+        if m:
+            bw, cw, dr = map(int, m[-1])
+            beam_w += bw
+            champ_w += cw
+            draws += dr
+    tot = champ_w + beam_w + draws
+    score = (100.0 * (champ_w + 0.5 * draws) / tot) if tot > 0 else 0.0
+    dec_rate = (100.0 * champ_w / (champ_w + beam_w)) if (champ_w + beam_w) > 0 else 0.0
+    print(
+        f"[{time.strftime('%H:%M:%S')}] 📊 Anchor Benchmark ({tot} games): "
+        f"Champion={champ_w} | BeamBot={beam_w} | Draws={draws} "
+        f"| Champion Score: {score:.2f}% | Decisive Winrate: {dec_rate:.2f}%"
+    )
 
 
 def get_latest_generation_number():
