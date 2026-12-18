@@ -65527,7 +65527,7 @@ static bool simCheckTerminalValue(const SimState & st, int perspectiveOwnerID, f
 		return true;
 	}
 	if (st.globalTurnCounter >= 45) {
-		outValue = 0.0f;
+		outValue = -0.15f; // Both sides consider a timeout draw worse than active play
 		return true;
 	}
 	return false;
@@ -66079,7 +66079,7 @@ void ofApp::thinkRuleBasedAI() {
 					if (!pairCandidates.empty()) {
 						int chosenPair = 0;
 						if (isSelfPlayDraft && pairCandidates.size() > 1) {
-							float temp = g_isExplorerWorker ? 0.12f : 0.05f;
+							float temp = g_isExplorerWorker ? 0.35f : 0.20f;
 							float maxS = -1e9f;
 							for (const auto & pc : pairCandidates)
 								maxS = std::max(maxS, pc.score);
@@ -66118,7 +66118,7 @@ void ofApp::thinkRuleBasedAI() {
 					if (!singles.empty()) {
 						int chosen = 0;
 						if (isSelfPlayDraft && singles.size() > 1) {
-							float temp = g_isExplorerWorker ? 0.12f : 0.05f;
+							float temp = g_isExplorerWorker ? 0.35f : 0.20f;
 							float maxS = -1e9f;
 							for (const auto & sc : singles)
 								maxS = std::max(maxS, sc.score);
@@ -67525,8 +67525,8 @@ void ofApp::thinkRuleBasedAI() {
 				nodes[0].children.assign(rootActions.size(), -1);
 
 				if (isSelfPlay && nodes[0].actions.size() > 1) {
-					float dirEps = isExplorer ? 0.30f : 0.12f;
-					std::gamma_distribution<float> gamma(0.35f, 1.0f);
+					float dirEps = isExplorer ? 0.35f : 0.25f; // Standard AlphaZero Dirichlet mixing
+					std::gamma_distribution<float> gamma(0.30f, 1.0f);
 					std::vector<float> noise(nodes[0].actions.size(), 0.0f);
 					float nSum = 0.0f;
 					for (size_t i = 0; i < noise.size(); ++i) {
@@ -67727,19 +67727,27 @@ void ofApp::thinkRuleBasedAI() {
 			}
 
 			int chosenIdx = bestIdx;
-			if (isSelfPlay && (isExplorer || globalTurnCounter <= 12) && sumVis > 1.0f) {
-				if (isExplorer && rootActions.size() > 1 && std::uniform_real_distribution<float>(0.0f, 1.0f)(s_aiExploreRng) < 0.05f) {
+			if (isSelfPlay && sumVis > 1.0f) {
+				if (isExplorer && rootActions.size() > 1 && std::uniform_real_distribution<float>(0.0f, 1.0f)(s_aiExploreRng) < 0.06f) {
 					chosenIdx = std::uniform_int_distribution<int>(0, (int)rootActions.size() - 1)(s_aiExploreRng);
-				} else {
-					float invTemp = isExplorer ? 0.85f : (globalTurnCounter <= 6 ? 1.25f : 2.0f);
+				} else if (globalTurnCounter <= 6) {
+					// Opening phase (turns 1-6): True proportional visit sampling (T = 1.0)
 					std::vector<float> weights(rootActions.size(), 0.0f);
 					for (size_t i = 0; i < rootActions.size(); ++i) {
-						if (!isExplorer && globalTurnCounter > 4 && totalRootVisits[i] * 4 < bestVis) continue;
-						weights[i] = std::pow((float)totalRootVisits[i], invTemp);
+						weights[i] = (float)totalRootVisits[i];
+					}
+					std::discrete_distribution<int> dist(weights.begin(), weights.end());
+					chosenIdx = dist(s_aiExploreRng);
+				} else if (globalTurnCounter <= 12) {
+					// Mid-game transition (turns 7-12): Mild temperature (T ≈ 0.67) to favor winning lines
+					std::vector<float> weights(rootActions.size(), 0.0f);
+					for (size_t i = 0; i < rootActions.size(); ++i) {
+						weights[i] = std::pow((float)totalRootVisits[i], 1.5f);
 					}
 					std::discrete_distribution<int> dist(weights.begin(), weights.end());
 					chosenIdx = dist(s_aiExploreRng);
 				}
+				// Turns 13+: Pure greedy (T -> 0), executes bestIdx directly to secure the win/finish
 			}
 
 			recordAlphaZeroSample(rootState, activeID, aiVisible, policyDist);
