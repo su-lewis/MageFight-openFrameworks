@@ -11,8 +11,8 @@ EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
 NUM_WORKERS = 14
 SELFPLAY_SECONDS = 80         # Fast turnaround: 80s generates ~35k fresh samples with 14 workers
 ARENA_WORKERS = 14
-ARENA_GAMES_PER_WORKER = 3    # 42 paired games total: runs in ~40s instead of 6+ minutes
-PROMOTE_MIN_LEAD = 2          # Require +2 net win lead across 42 paired games
+ARENA_GAMES_PER_WORKER = 6    # 84 paired games total (42 pairs) for statistical signal
+PROMOTE_MIN_LEAD = 6          # Require +6 net win lead across 84 paired games
 HISTORY_KEEP = 10             # Keep 10 generations of experience to avoid catastrophic forgetting
 INPUT_DIM = 6563
 STRIDE_FLOATS = INPUT_DIM + 1 + 1 + 64 + 64
@@ -55,8 +55,12 @@ def cleanup_procs(procs):
             p.kill()
 
 
+def get_promotion_count() -> int:
+    return len(glob.glob("bin/data/Config/champion_gen_*.bin"))
+
 def run_generation(gen: int):
-    h_weight = get_annealed_heuristic_weight(gen)
+    promo_idx = max(gen, get_promotion_count() + 1) if get_promotion_count() == 0 else get_promotion_count()
+    h_weight = get_annealed_heuristic_weight(promo_idx)
     print(f"\n================ [GENERATION {gen}] ================")
     print(f"Heuristic Weight: {h_weight:.2f} (Neural Net Authority: {(1.0 - h_weight)*100:.1f}%)")
 
@@ -189,8 +193,8 @@ def run_generation(gen: int):
             worker_is_swapped[p] = is_swapped
             proc_outputs[p] = ""
 
-        # Wait for all arena games to finish with a hard 65-second total timeout
-        arena_deadline = time.time() + 65.0
+       # Wait for all arena games to finish with a 180-second total timeout
+        arena_deadline = time.time() + 180.0
         for p in arena_procs:
             remaining_time = max(1.0, arena_deadline - time.time())
             try:
@@ -234,7 +238,7 @@ def run_generation(gen: int):
         f"| Candidate Score: {cand_score:.2f}% | Decisive Winrate: {decisive_rate:.2f}%"
     )
 
-    should_promote = (total_played >= 40) and (total_cand_wins >= total_base_wins + PROMOTE_MIN_LEAD)
+    should_promote = (total_played >= 70) and (total_cand_wins >= total_base_wins + PROMOTE_MIN_LEAD)
 
     if should_promote:
         shutil.move(CANDIDATE, CHAMPION)

@@ -42247,9 +42247,9 @@ void ofApp::simulationTick() {
 			bool wallBroken = (wallCount < s_minWalls);
 			if (wallBroken) s_minWalls = wallCount;
 
-			// Stalemate cap reduced from 60 to 35 turns; 25s real-time timeout prevents runaway minion loops
+			// Stalemate cap aligned with MCTS horizon (45 turns); 35s real-time timeout prevents runaway minion loops
 			float realTimeElapsed = (s_headlessGameStartTime > 0.0f) ? (ofGetElapsedTimef() - s_headlessGameStartTime) : 0.0f;
-			if (globalTurnCounter >= 35 || realTimeElapsed > 25.0f) {
+			if (globalTurnCounter >= 45 || realTimeElapsed > 35.0f) {
 				g_isDraw = true;
 				g_isGameOver = true;
 				g_winnerID = 2; // Stalemate = Draw
@@ -65520,7 +65520,7 @@ static bool simCheckTerminalValue(const SimState & st, int perspectiveOwnerID, f
 		outValue = -1.0f;
 		return true;
 	}
-	if (st.globalTurnCounter >= 60) {
+	if (st.globalTurnCounter >= 45) {
 		outValue = 0.0f;
 		return true;
 	}
@@ -67441,8 +67441,9 @@ void ofApp::thinkRuleBasedAI() {
 			}
 			if (isRoot && isSelfPlay && outPriors.size() > 1) {
 				const float uni = 1.0f / (float)outPriors.size();
+				const float uniMix = isExplorer ? 0.15f : 0.06f;
 				for (float & p : outPriors)
-					p = 0.85f * p + 0.15f * uni;
+					p = (1.0f - uniMix) * p + uniMix * uni;
 			}
 		};
 
@@ -67491,10 +67492,10 @@ void ofApp::thinkRuleBasedAI() {
 
 		if (!rootActions.empty()) {
 			const bool singleForcedAction = (rootActions.size() <= 1);
-			const int numTrees = singleForcedAction ? 0 : (isArenaMatch ? 1 : (headless ? 2 : 2));
-			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 36 : (headless ? 32 : 44));
-			const int maxPlies = 14; // 14 plies (7 full turns) provides strong tactical depth without tree explosion
-			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.50f : 1.25f);
+			const int numTrees = singleForcedAction ? 0 : 2;
+			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 48 : (headless ? 64 : 48));
+			const int maxPlies = 8; // 8 plies (4 full turns) gives faster trees & 2x more root simulations
+			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.35f : 1.25f);
 
 			std::vector<int> totalRootVisits(rootActions.size(), 0);
 			std::vector<float> totalRootValueSums(rootActions.size(), 0.0f);
@@ -67518,7 +67519,7 @@ void ofApp::thinkRuleBasedAI() {
 				nodes[0].children.assign(rootActions.size(), -1);
 
 				if (isSelfPlay && nodes[0].actions.size() > 1) {
-					float dirEps = isExplorer ? 0.35f : 0.20f;
+					float dirEps = isExplorer ? 0.30f : 0.12f;
 					std::gamma_distribution<float> gamma(0.35f, 1.0f);
 					std::vector<float> noise(nodes[0].actions.size(), 0.0f);
 					float nSum = 0.0f;

@@ -193,13 +193,15 @@ def compute_policy_ce(pol_logits, num_pol, pol_ids, pol_probs, sample_weights=No
 
     ce = -(pol_probs * safe_log_probs * valid_mask.float()).sum(dim=1)
     entropy = -(probs * safe_log_probs).sum(dim=1)
+    safe_targets = (pol_probs * valid_mask.float()).clamp_min(1e-8)
+    target_ent = -(pol_probs * torch.log(safe_targets) * valid_mask.float()).sum(dim=1)
 
     if sample_weights is not None:
         w = sample_weights.squeeze(1) * valid_any.float()
         norm = w.sum().clamp_min(1e-6)
-        return (ce * w).sum() / norm, (entropy * w).sum() / norm
+        return (ce * w).sum() / norm, (entropy * w).sum() / norm, (target_ent * w).sum() / norm
     norm = valid_any.float().sum().clamp_min(1e-6)
-    return (ce * valid_any.float()).sum() / norm, (entropy * valid_any.float()).sum() / norm
+    return (ce * valid_any.float()).sum() / norm, (entropy * valid_any.float()).sum() / norm, (target_ent * valid_any.float()).sum() / norm
 
 
 def read_aligned_tail_chunks(file_list, total_budget):
@@ -304,7 +306,7 @@ def main():
         f"| Wins: {(y_train_np > 0).mean():.1%}, Losses: {(y_train_np < 0).mean():.1%}, Draws(0.0): {(y_train_np == 0.0).mean():.1%}"
     )
 
-    model = SpatialPolicyValueNet(drop=0.10).to(device)
+    model = SpatialPolicyValueNet(drop=0.20).to(device)
     resumed = False
     if try_load_weights(model, CHAMPION):
         resumed = True
@@ -339,28 +341,27 @@ def main():
 
     base_params = [p for n, p in model.named_parameters() if not n.startswith("pol_")]
     pol_params = [p for n, p in model.named_parameters() if n.startswith("pol_")]
-    # Higher weight decay (0.01) and calibrated learning rates prevent Value memorization
+    # Lower warm-start LR on shared/value trunk + stronger weight decay prevents Epoch 2+ memorization
     opt = torch.optim.AdamW([
-        {"params": base_params, "lr": 8.0e-5 if resumed else 2.5e-4},
-        {"params": pol_params, "lr": 2.5e-4 if resumed else 5.0e-4},
-    ], weight_decay=1e-2)
+        {"params": base_params, "lr": 3.5e-5 if resumed else 2.0e-4},
+        {"params": pol_params, "lr": 3.0e-4 if resumed else 5.0e-4},
+    ], weight_decay=2e-2)
 
-    # 3-4 epochs prevents train MSE collapse and validation loss degradation
-    epochs = 4 if resumed else 5
+    epochs = 2 if resumed else 5
     batch_size = 256
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=2.0e-5)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=1.0e-5)
 
     n_train = len(X_train)
     best_val = float("inf")
     best_state = None
     no_improve = 0
-    pol_weight = 1.0
-    ent_coef = 0.005
+    pol_weight = 1.5
+    ent_coef = 0.0
 
     for epoch in range(epochs):
         model.train()
         perm = torch.randperm(n_train, device=device)
-        train_v_loss, train_p_loss, train_ent = 0.0, 0.0, 0.0
+        train_v_loss, train_p_loss, train_ent, train_tent = 0.0, 0.0, 0.0, 0.0
         for start in range(0, n_train, batch_size):
             idx = perm[start : start + batch_size]
             bx, by, bw, bpw = X_train[idx], y_train[idx], w_train[idx], pw_train[idx]
@@ -369,7 +370,7 @@ def main():
             opt.zero_grad()
             v_pred, p_logits = model(bx)
             v_loss = (bw * (v_pred - by) ** 2).sum() / bw.sum().clamp_min(1e-6)
-            p_loss, p_ent = compute_policy_ce(p_logits, bn, bi, bp, bpw)
+            p_loss, p_ent, p_tent = compute_policy_ce(p_logits, bn, bi, bp, bpw)
             # Regularize ungathered action logits so unselected logits do not drift to infinity
             logit_l2 = 1e-4 * (p_logits ** 2).mean()
             loss = v_loss + pol_weight * (p_loss - ent_coef * p_ent) + logit_l2
@@ -380,17 +381,19 @@ def main():
             train_v_loss += v_loss.item() * len(bx)
             train_p_loss += p_loss.item() * len(bx)
             train_ent += p_ent.item() * len(bx)
+            train_tent += p_tent.item() * len(bx)
         sched.step()
 
         model.eval()
         with torch.no_grad():
             vp_list = []
             val_p_loss_sum = 0.0
+            val_tent_sum = 0.0
             for start in range(0, len(X_val), batch_size):
                 end = min(len(X_val), start + batch_size)
                 vp, pl = model(X_val[start:end])
                 vp_list.append(vp)
-                p_ce, _ = compute_policy_ce(
+                p_ce, _, p_tent_val = compute_policy_ce(
                     pl,
                     npol_val[start:end],
                     pids_val[start:end],
@@ -398,16 +401,18 @@ def main():
                     pw_val[start:end],
                 )
                 val_p_loss_sum += p_ce.item() * (end - start)
+                val_tent_sum += p_tent_val.item() * (end - start)
             val_pred = torch.cat(vp_list, dim=0)
             val_v_loss = ((w_val * (val_pred - y_val) ** 2).sum() / w_val.sum().clamp_min(1e-6)).item()
             val_p_loss = val_p_loss_sum / max(1, len(X_val))
+            val_kl = (val_p_loss_sum - val_tent_sum) / max(1, len(X_val))
             val_total = val_v_loss + pol_weight * val_p_loss
             decisive = (y_val != 0.0)
             sign_acc = ((val_pred[decisive] > 0) == (y_val[decisive] > 0)).float().mean().item() if decisive.any() else 0.0
 
         print(
-            f"Epoch {epoch+1:02d}/{epochs} | Train V:{train_v_loss / n_train:.4f} P:{train_p_loss / n_train:.4f} Ent:{train_ent / n_train:.3f} "
-            f"| Val V:{val_v_loss:.4f} P:{val_p_loss:.4f} Total:{val_total:.4f} | Sign Acc: {sign_acc:.1%}"
+            f"Epoch {epoch+1:02d}/{epochs} | Train V:{train_v_loss / n_train:.4f} P:{train_p_loss / n_train:.4f} Ent:{train_ent / n_train:.3f} TEnt:{train_tent / n_train:.3f} "
+            f"| Val V:{val_v_loss:.4f} P:{val_p_loss:.4f} KL:{val_kl:.4f} Total:{val_total:.4f} | Sign Acc: {sign_acc:.1%}"
         )
         if val_total < best_val:
             best_val = val_total
