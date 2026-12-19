@@ -253,23 +253,24 @@ def main():
         print("No valid samples loaded.")
         sys.exit(1)
 
-    # Deterministic file-level holdout: hold out 1-2 entire files for validation so games aren't fragmented
+    # Precompute total sample count before splitting
+    total_raw_samples = sum(len(c) for c in chunks)
+    if total_raw_samples < 100:
+        print(f"Too few samples ({total_raw_samples}) to train.")
+        sys.exit(1)
+
+    # Deterministic file-level holdout: hold out whole chunks for validation so games aren't fragmented
+    # Uniform file-tail holdout across all buffers so validation reflects true current distribution
     train_parts, val_parts = [], []
-    val_budget = max(4000, min(16000, n_total // 8))
-    val_collected = 0
-
-    # Pick validation chunks from the tail of fresh and history buffers
-    for i, c in enumerate(reversed(chunks)):
-        if val_collected < val_budget and len(c) >= 500:
-            val_parts.append(c)
-            val_collected += len(c)
-        else:
+    val_ratio = 0.12
+    for c in chunks:
+        n_c = len(c)
+        if n_c < 20:
             train_parts.append(c)
-
-    if not val_parts:
-        nv = max(500, int(len(chunks[0]) * 0.12))
-        val_parts.append(chunks[0][-nv:])
-        train_parts.append(chunks[0][:-nv])
+            continue
+        n_val = max(2, int(n_c * val_ratio))
+        train_parts.append(c[:-n_val])
+        val_parts.append(c[-n_val:])
 
     train_data = np.concatenate(train_parts, axis=0)
     val_data = np.concatenate(val_parts, axis=0)
@@ -278,9 +279,6 @@ def main():
         train_data = train_data[-MAX_SAMPLES:]
 
     n_total = len(train_data) + len(val_data)
-    if n_total < 100:
-        print(f"Too few samples ({n_total}) to train.")
-        sys.exit(1)
 
     np.random.default_rng().shuffle(train_data)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -340,13 +338,13 @@ def main():
     base_params = [p for n, p in model.named_parameters() if not n.startswith("pol_")]
     pol_params = [p for n, p in model.named_parameters() if n.startswith("pol_")]
     opt = torch.optim.AdamW([
-        {"params": base_params, "lr": 4.0e-5 if resumed else 2.5e-4},
-        {"params": pol_params, "lr": 1.5e-4 if resumed else 5.0e-4},
-    ], weight_decay=4e-2)
+        {"params": base_params, "lr": 3.0e-5 if resumed else 2.0e-4},
+        {"params": pol_params, "lr": 1.2e-4 if resumed else 4.0e-4},
+    ], weight_decay=3e-2)
 
-    epochs = 2 if resumed else 6
+    epochs = 2 if resumed else 5
     batch_size = 512 if device.type == "cuda" else 256
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=1.0e-5)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=5.0e-6)
 
     n_train = len(X_train)
     best_val = float("inf")

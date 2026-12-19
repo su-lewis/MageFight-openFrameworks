@@ -7,17 +7,18 @@ import shutil
 import struct
 import subprocess
 import time
+import math
 
 EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
 NUM_WORKERS = 14
 SELFPLAY_SECONDS = 240        # Collect ~45k-60k fresh samples per generation across 14 workers
 ARENA_WORKERS = 14
-ARENA_GAMES_PER_WORKER = 10   # 140 paired games total (70 pairs) for reliable signal
-PROMOTE_MIN_Z = 1.30          # ~90% one-sided confidence over decisive games (avoids false stalls on strong nets)
-PROMOTE_MIN_DECISIVE = 40     # Minimum decisive games before allowing promotion
-PROMOTE_MIN_LEAD = 6          # Require at least +6 net win lead
-BENCHMARK_EVERY = 5           # Every 5 generations, benchmark Champion vs Pure Heuristic Beam Bot
-HISTORY_KEEP = 7              # Keep 7 generations of experience to prevent stale memorization
+ARENA_GAMES_PER_WORKER = 10   # 140 paired games total (70 pairs)
+PROMOTE_MIN_Z = 1.40          # Require ~92% one-sided statistical confidence
+PROMOTE_MIN_DECISIVE = 44     # Minimum decisive games before promotion
+PROMOTE_MIN_LEAD = 8          # Require at least +8 net win lead
+BENCHMARK_EVERY = 5
+HISTORY_KEEP = 6              # Keep 6 generations for responsive policy evolution
 
 EXPECTED_MFAZ_HDR = (13, 9, 48, 947, 32, 4, 256, 128, 16, 70)
 INPUT_DIM = 6563
@@ -256,12 +257,13 @@ def run_generation(gen: int):
         f"| Candidate Score: {cand_score:.2f}% | Decisive Winrate: {decisive_rate:.2f}%"
     )
 
+    # Promote if statistically significant lead achieved, OR at least +6 net lead with >=54% decisive winrate
     z_score = ((total_cand_wins - total_base_wins) / math.sqrt(decisive_played)) if decisive_played > 0 else 0.0
     net_lead = total_cand_wins - total_base_wins
-    # Promote if statistically significant lead achieved, OR at least +6 net lead with >=54% decisive winrate
+    # Require decisive sample and statistical significance or a solid +8 lead with >=55% winrate
     should_promote = (total_played >= 110) and (decisive_played >= PROMOTE_MIN_DECISIVE) and (
-        (z_score >= PROMOTE_MIN_Z) or (net_lead >= PROMOTE_MIN_LEAD and decisive_rate >= 54.0)
-    ) and (total_cand_wins - total_base_wins >= PROMOTE_MIN_LEAD)
+        (z_score >= PROMOTE_MIN_Z) or (net_lead >= PROMOTE_MIN_LEAD and decisive_rate >= 55.0)
+    )
 
     if should_promote:
         shutil.move(CANDIDATE, CHAMPION)

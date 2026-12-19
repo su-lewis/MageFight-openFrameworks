@@ -42405,6 +42405,24 @@ void ofApp::simulationTick() {
 			// Stalemate cap aligned with MCTS horizon (45 turns); 600s safety net only guards against true infinite loops
 			float realTimeElapsed = (s_headlessGameStartTime > 0.0f) ? (ofGetElapsedTimef() - s_headlessGameStartTime) : 0.0f;
 			if (globalTurnCounter >= 45 || realTimeElapsed > 600.0f) {
+				const bool isArenaMatch = (std::getenv("MAGEFIGHT_ARENA") != nullptr);
+				if (isArenaMatch) {
+					float p0Score = 0.0f, p1Score = 0.0f;
+					for (const auto & p : players) {
+						if (p.health <= 0) continue;
+						float def = (float)(p.block + p.ward + p.fortification + p.barrier + p.holyBlock);
+						float totalCards = (float)(p.deck.size() + p.hand.size() + p.discardPile.size() + p.playedCardsPile.size());
+						float uScore = (float)p.health * 10.0f + def * 3.0f + (p.isMinion ? 15.0f : 50.0f) + totalCards * 2.0f;
+						if (p.ownerID == 0 || (!p.isMinion && p.playerID == 0)) p0Score += uScore;
+						if (p.ownerID == 1 || (!p.isMinion && p.playerID == 1)) p1Score += uScore;
+					}
+					if (std::abs(p0Score - p1Score) >= 12.0f) {
+						g_isDraw = false;
+						g_isGameOver = true;
+						g_winnerID = (p0Score > p1Score) ? 0 : 1;
+						return;
+					}
+				}
 				g_isDraw = true;
 				g_isGameOver = true;
 				g_winnerID = 2; // Stalemate = Draw
@@ -67552,7 +67570,7 @@ void ofApp::thinkRuleBasedAI() {
 
 				bool actorGhost = (st.currentPlayerIndex >= 0 && st.currentPlayerIndex < (int)st.players.size()) && st.players[st.currentPlayerIndex].inGhostForm;
 
-				// Dynamic BFS from each key so MCTS always knows true wall-aware path distance to every key on any map
+				// Dynamic BFS distance to all floating keys on any board geometry
 				for (const auto & k : st.floatingKeys) {
 					if (k.pos.x < 0 || k.pos.x >= BOARD_WIDTH || k.pos.y < 0 || k.pos.y >= BOARD_HEIGHT) continue;
 					if (g_voidTiles[k.pos.x][k.pos.y] || st.board[k.pos.x][k.pos.y].hasWall) continue;
@@ -67563,7 +67581,6 @@ void ofApp::thinkRuleBasedAI() {
 						const auto & ma = rawActions[mIdx];
 						int d = kDist[ma.tx][ma.ty];
 						if (d >= 9999) continue;
-						// Huge priority if move lands directly on the key (d == 0), otherwise wall-aware BFS distance
 						float kScore = (d == 0 ? keyVal * 2.0f : keyVal) - (float)(d * 28 + ma.apCost * 6);
 						if (kScore > bestKeyMoveScore) {
 							bestKeyMoveScore = kScore;
