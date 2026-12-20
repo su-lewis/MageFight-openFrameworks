@@ -1,3 +1,4 @@
+import copy
 import glob
 import os
 import struct
@@ -13,7 +14,7 @@ GRID_H = 9
 GRID_C = 48
 GRID_FLAT = GRID_W * GRID_H * GRID_C  # 5616
 GLOBAL_DIM = 947
-INPUT_DIM = GRID_FLAT + GLOBAL_DIM   # 6563
+INPUT_DIM = GRID_FLAT + GLOBAL_DIM    # 6563
 
 CONV_CH = 32
 REDUCE_CH = 4
@@ -25,90 +26,88 @@ POL_K = 16
 POL_CARDS = 70
 NUM_TILES = GRID_W * GRID_H  # 117
 MAX_POL_STORED = 64
+AUX_DIM = 4
 
-STRIDE_FLOATS = INPUT_DIM + 1 + 1 + MAX_POL_STORED + MAX_POL_STORED  # 6693
+# features(6563) + label(1) + aux(4) + num_pol(1) + pol_ids(64) + pol_probs(64) = 6697
+STRIDE_FLOATS = INPUT_DIM + 1 + AUX_DIM + 1 + MAX_POL_STORED + MAX_POL_STORED
 SAMPLE_BYTES = STRIDE_FLOATS * 4
 
 MFSV_MAGIC = 0x4D465356
 MFAZ_MAGIC = 0x4D46415A
-MAX_SAMPLES = 200_000
+MFWD_MAGIC = 0x4D465744
+MAX_SAMPLES = 250_000
 
-DATA_GLOB = "bin/data/Config/selfplay_az*.bin"
+DATA_GLOB = "bin/data/Config/selfplay_mfwd*.bin"
 CHAMPION = "bin/data/Config/ai_value_net.bin"
 BOOTSTRAP = "bin/data/Config/spatial_bootstrap.bin"
 WEIGHTS_OUT = "bin/data/Config/ai_value_net_candidate.bin"
 
 
-class SpatialPolicyValueNet(nn.Module):
-    def __init__(self, drop=0.15):
+class SpatialWDLAuxNet(nn.Module):
+    def __init__(self, drop=0.10):
         super().__init__()
-        self.proj = nn.Conv2d(GRID_C, CONV_CH, kernel_size=1, padding=0, bias=True)
+        self.proj = nn.Conv2d(GRID_C, CONV_CH, kernel_size=1, bias=True)
         self.ln_proj = nn.LayerNorm(CONV_CH)
         self.conv1 = nn.Conv2d(CONV_CH, CONV_CH, kernel_size=3, padding=1, bias=True)
         self.ln1 = nn.LayerNorm(CONV_CH)
         self.conv2 = nn.Conv2d(CONV_CH, CONV_CH, kernel_size=3, padding=1, bias=True)
         self.ln2 = nn.LayerNorm(CONV_CH)
-        self.conv_red = nn.Conv2d(CONV_CH, REDUCE_CH, kernel_size=1, padding=0, bias=True)
+        self.conv3 = nn.Conv2d(CONV_CH, CONV_CH, kernel_size=3, padding=1, bias=True)
+        self.ln3 = nn.LayerNorm(CONV_CH)
+        self.conv_red = nn.Conv2d(CONV_CH, REDUCE_CH, kernel_size=1, bias=True)
 
         self.fc1 = nn.Linear(MLP_IN, FC1_DIM)
         self.ln_fc1 = nn.LayerNorm(FC1_DIM)
         self.fc2 = nn.Linear(FC1_DIM, FC2_DIM)
         self.ln_fc2 = nn.LayerNorm(FC2_DIM)
-        self.out = nn.Linear(FC2_DIM, 1)
+
+        # WDL 3-class head: [Win, Draw, Loss]
+        self.wdl_out = nn.Linear(FC2_DIM, 3)
+        # Future-outcome auxiliary heads:
+        # [final_hp_diff/30, final_card_diff/30, final_minion_hp_diff/30, turns_remaining/34]
+        self.aux_out = nn.Linear(FC2_DIM, AUX_DIM)
 
         # Factored Spatial Policy Head
-        self.pol_tile = nn.Conv2d(CONV_CH, POL_K, kernel_size=1, padding=0, bias=True)
+        self.pol_tile = nn.Conv2d(CONV_CH, POL_K, kernel_size=1, bias=True)
         self.pol_card = nn.Linear(FC2_DIM, (POL_CARDS + 1) * POL_K)
         self.pol_spec = nn.Linear(FC2_DIM, 3)
         self.pol_draft = nn.Linear(FC2_DIM, POL_CARDS)
-
         self.drop = nn.Dropout(drop)
 
     def forward(self, x):
         b = x.size(0)
-        x_grid = x[:, :GRID_FLAT].view(b, GRID_H, GRID_W, GRID_C).permute(0, 3, 1, 2)
-        x_glob = x[:, GRID_FLAT:]
+        xg = x[:, :GRID_FLAT].view(b, GRID_H, GRID_W, GRID_C).permute(0, 3, 1, 2)
+        h = torch.relu(self.ln_proj(self.proj(xg).permute(0, 2, 3, 1)))
+        for conv, ln in ((self.conv1, self.ln1), (self.conv2, self.ln2), (self.conv3, self.ln3)):
+            hn = conv(h.permute(0, 3, 1, 2)).permute(0, 2, 3, 1)
+            h = torch.relu(ln(hn) + h)
+        h_nchw = h.permute(0, 3, 1, 2)
 
-        h0 = self.proj(x_grid).permute(0, 2, 3, 1)
-        h0 = torch.relu(self.ln_proj(h0))
-        h0_nchw = h0.permute(0, 3, 1, 2)
-
-        h1 = self.conv1(h0_nchw).permute(0, 2, 3, 1)
-        h1 = torch.relu(self.ln1(h1) + h0)
-        h1_nchw = h1.permute(0, 3, 1, 2)
-
-        h2 = self.conv2(h1_nchw).permute(0, 2, 3, 1)
-        h2 = torch.relu(self.ln2(h2) + h1)
-        h2_nchw = h2.permute(0, 3, 1, 2)
-
-        red = torch.relu(self.conv_red(h2_nchw)).permute(0, 2, 3, 1).contiguous().view(b, -1)
-        mean_pool = h2.mean(dim=(1, 2))
-        max_pool = h2.amax(dim=(1, 2))
-
-        feat = torch.cat([red, mean_pool, max_pool, x_glob], dim=1)
+        red = torch.relu(self.conv_red(h_nchw)).permute(0, 2, 3, 1).contiguous().view(b, -1)
+        feat = torch.cat([red, h.mean(dim=(1, 2)), h.amax(dim=(1, 2)), x[:, GRID_FLAT:]], dim=1)
         f1 = self.drop(torch.relu(self.ln_fc1(self.fc1(feat))))
-        f2 = F.dropout(torch.relu(self.ln_fc2(self.fc2(f1))), p=0.10, training=self.training)
-        val = torch.tanh(self.out(f2))
+        f2 = self.drop(torch.relu(self.ln_fc2(self.fc2(f1))))
 
-        tile_vec = self.pol_tile(h2_nchw)  # (B, K, 9, 13)
-        card_vec = self.pol_card(f2).view(b, POL_CARDS + 1, POL_K)
-        move_logits = torch.einsum("bk,bkhw->bhw", card_vec[:, POL_CARDS, :], tile_vec).reshape(b, NUM_TILES)
-        play_logits = torch.einsum("bck,bkhw->bchw", card_vec[:, :POL_CARDS, :], tile_vec).reshape(b, POL_CARDS * NUM_TILES)
-        spec_logits = self.pol_spec(f2)
-        draft_logits = self.pol_draft(f2)
+        wdl_logits = self.wdl_out(f2)
+        aux_pred = torch.tanh(self.aux_out(f2))
 
-        pol_logits = torch.cat([spec_logits, move_logits, play_logits, draft_logits], dim=1)
-        return val, pol_logits
+        tv = self.pol_tile(h_nchw)
+        cv = self.pol_card(f2).view(b, POL_CARDS + 1, POL_K)
+        move_l = torch.einsum("bk,bkhw->bhw", cv[:, POL_CARDS, :], tv).reshape(b, NUM_TILES)
+        play_l = torch.einsum("bck,bkhw->bchw", cv[:, :POL_CARDS, :], tv).reshape(b, POL_CARDS * NUM_TILES)
+        pol_logits = torch.cat([self.pol_spec(f2), move_l, play_l, self.pol_draft(f2)], dim=1)
+        return wdl_logits, aux_pred, pol_logits
 
 
-BASE_LAYERS = [
+MFWD_TRUNK_LAYERS = [
     ("proj.weight", True), ("proj.bias", False), ("ln_proj.weight", False), ("ln_proj.bias", False),
     ("conv1.weight", True), ("conv1.bias", False), ("ln1.weight", False), ("ln1.bias", False),
     ("conv2.weight", True), ("conv2.bias", False), ("ln2.weight", False), ("ln2.bias", False),
+    ("conv3.weight", True), ("conv3.bias", False), ("ln3.weight", False), ("ln3.bias", False),
     ("conv_red.weight", True), ("conv_red.bias", False),
     ("fc1.weight", False), ("fc1.bias", False), ("ln_fc1.weight", False), ("ln_fc1.bias", False),
     ("fc2.weight", False), ("fc2.bias", False), ("ln_fc2.weight", False), ("ln_fc2.bias", False),
-    ("out.weight", False), ("out.bias", False),
+    ("wdl_out.weight", False), ("wdl_out.bias", False),
 ]
 
 POLICY_LAYERS = [
@@ -118,14 +117,31 @@ POLICY_LAYERS = [
     ("pol_draft.weight", False), ("pol_draft.bias", False),
 ]
 
+AUX_LAYERS = [
+    ("aux_out.weight", False), ("aux_out.bias", False),
+]
+
+LEGACY_MFAZ_BASE = [
+    ("proj.weight", True), ("proj.bias", False), ("ln_proj.weight", False), ("ln_proj.bias", False),
+    ("conv1.weight", True), ("conv1.bias", False), ("ln1.weight", False), ("ln1.bias", False),
+    ("conv2.weight", True), ("conv2.bias", False), ("ln2.weight", False), ("ln2.bias", False),
+    ("conv_red.weight", True), ("conv_red.bias", False),
+    ("fc1.weight", False), ("fc1.bias", False), ("ln_fc1.weight", False), ("ln_fc1.bias", False),
+    ("fc2.weight", False), ("fc2.bias", False), ("ln_fc2.weight", False), ("ln_fc2.bias", False),
+]
+
 
 def export_weights(model, out_path):
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "wb") as f:
-        f.write(struct.pack("<Iiiiiiiiiii", MFAZ_MAGIC, GRID_W, GRID_H, GRID_C, GLOBAL_DIM, CONV_CH, REDUCE_CH, FC1_DIM, FC2_DIM, POL_K, POL_CARDS))
+        f.write(struct.pack(
+            "<Iiiiiiiiiiii",
+            MFWD_MAGIC, GRID_W, GRID_H, GRID_C, GLOBAL_DIM,
+            CONV_CH, REDUCE_CH, FC1_DIM, FC2_DIM, POL_K, POL_CARDS, AUX_DIM,
+        ))
         sd = model.state_dict()
-        for name, is_conv in BASE_LAYERS + POLICY_LAYERS:
-            t = sd[name].detach().cpu()
+        for name, is_conv in MFWD_TRUNK_LAYERS + POLICY_LAYERS + AUX_LAYERS:
+            t = sd[name].detach().float().cpu()
             if is_conv:
                 t = t.permute(0, 2, 3, 1).contiguous()
             f.write(np.ascontiguousarray(t.numpy(), dtype=np.float32).tobytes())
@@ -133,52 +149,81 @@ def export_weights(model, out_path):
 
 def try_load_weights(model, path):
     if not os.path.exists(path):
-        return False
+        return False, None
     try:
         with open(path, "rb") as cf:
             magic_bytes = cf.read(4)
             if len(magic_bytes) < 4:
-                return False
+                return False, None
             magic = struct.unpack("<I", magic_bytes)[0]
-            if magic == MFAZ_MAGIC:
-                hdr = cf.read(40)
-                if len(hdr) < 40:
-                    return False
-                dims = struct.unpack("<iiiiiiiiii", hdr)
-                if dims != (GRID_W, GRID_H, GRID_C, GLOBAL_DIM, CONV_CH, REDUCE_CH, FC1_DIM, FC2_DIM, POL_K, POL_CARDS):
-                    return False
-                layers_to_read = BASE_LAYERS + POLICY_LAYERS
-            elif magic == MFSV_MAGIC:
-                hdr = cf.read(32)
-                if len(hdr) < 32:
-                    return False
-                dims = struct.unpack("<iiiiiiii", hdr)
-                if dims != (GRID_W, GRID_H, GRID_C, GLOBAL_DIM, CONV_CH, REDUCE_CH, FC1_DIM, FC2_DIM):
-                    return False
-                layers_to_read = BASE_LAYERS
-            else:
-                return False
-
             sd = model.state_dict()
-            for name, is_conv in layers_to_read:
-                t = sd[name]
-                arr = np.frombuffer(cf.read(t.numel() * 4), dtype=np.float32).copy()
-                if len(arr) != t.numel():
+
+            def read_tensor_into(name, shape, is_conv):
+                numel = int(np.prod(shape))
+                arr = np.frombuffer(cf.read(numel * 4), dtype=np.float32).copy()
+                if len(arr) != numel:
                     return False
                 if is_conv:
-                    c_out, c_in, kh, kw = t.shape
+                    c_out, c_in, kh, kw = shape
                     sd[name] = torch.from_numpy(arr.reshape((c_out, kh, kw, c_in))).permute(0, 3, 1, 2).contiguous()
                 else:
-                    sd[name] = torch.from_numpy(arr.reshape(t.shape))
-            model.load_state_dict(sd)
-            return True
+                    sd[name] = torch.from_numpy(arr.reshape(shape))
+                return True
+
+            if magic == MFWD_MAGIC:
+                hdr = cf.read(44)
+                if len(hdr) < 44:
+                    return False, None
+                dims = struct.unpack("<iiiiiiiiiii", hdr)
+                if dims != (GRID_W, GRID_H, GRID_C, GLOBAL_DIM, CONV_CH, REDUCE_CH, FC1_DIM, FC2_DIM, POL_K, POL_CARDS, AUX_DIM):
+                    return False, None
+                for name, is_conv in MFWD_TRUNK_LAYERS + POLICY_LAYERS + AUX_LAYERS:
+                    if not read_tensor_into(name, tuple(sd[name].shape), is_conv):
+                        return False, None
+                model.load_state_dict(sd)
+                return True, "MFWD"
+
+            elif magic == MFAZ_MAGIC:
+                hdr = cf.read(40)
+                if len(hdr) < 40:
+                    return False, None
+                dims = struct.unpack("<iiiiiiiiii", hdr)
+                if dims != (GRID_W, GRID_H, GRID_C, GLOBAL_DIM, CONV_CH, REDUCE_CH, FC1_DIM, FC2_DIM, POL_K, POL_CARDS):
+                    return False, None
+                for name, is_conv in LEGACY_MFAZ_BASE:
+                    if not read_tensor_into(name, tuple(sd[name].shape), is_conv):
+                        return False, None
+                out_w = np.frombuffer(cf.read(FC2_DIM * 4), dtype=np.float32).copy()
+                out_b = np.frombuffer(cf.read(4), dtype=np.float32).copy()
+                if len(out_w) != FC2_DIM or len(out_b) != 1:
+                    return False, None
+                wdl_w = np.zeros((3, FC2_DIM), dtype=np.float32)
+                wdl_b = np.zeros((3,), dtype=np.float32)
+                wdl_w[0] = out_w
+                wdl_w[2] = -out_w
+                wdl_b[0] = out_b[0]
+                wdl_b[2] = -out_b[0]
+                sd["wdl_out.weight"] = torch.from_numpy(wdl_w)
+                sd["wdl_out.bias"] = torch.from_numpy(wdl_b)
+
+                sd["conv3.weight"].zero_()
+                sd["conv3.bias"].zero_()
+                sd["ln3.weight"].fill_(1.0)
+                sd["ln3.bias"].zero_()
+
+                for name, is_conv in POLICY_LAYERS:
+                    if not read_tensor_into(name, tuple(sd[name].shape), is_conv):
+                        return False, None
+                model.load_state_dict(sd)
+                return True, "MFAZ->MFWD"
+
+            return False, None
     except Exception as e:
         print("Could not warm-start from", path, ":", e)
-        return False
+        return False, None
 
 
 def compute_policy_ce(pol_logits, num_pol, pol_ids, pol_probs, sample_weights=None):
-    # Filter out empty action entries to avoid -inf/NaN in softmax
     valid_any = num_pol > 0
     if not valid_any.any():
         z = torch.tensor(0.0, device=pol_logits.device)
@@ -229,8 +274,61 @@ def read_aligned_tail_chunks(file_list, total_budget):
     return out
 
 
+def apply_d2_symmetry_batch(bx, bi, modes):
+    b = bx.size(0)
+    grid = bx[:, :GRID_FLAT].view(b, GRID_H, GRID_W, GRID_C)
+    m1 = (modes == 1)
+    m2 = (modes == 2)
+    m3 = (modes == 3)
+
+    grid_aug = grid.clone()
+    if m1.any():
+        grid_aug[m1] = torch.flip(grid[m1], dims=[2])
+    if m2.any():
+        grid_aug[m2] = torch.flip(grid[m2], dims=[1])
+    if m3.any():
+        grid_aug[m3] = torch.flip(grid[m3], dims=[1, 2])
+    bx_aug = torch.cat([grid_aug.reshape(b, GRID_FLAT), bx[:, GRID_FLAT:]], dim=1)
+
+    flip_x = (modes & 1).unsqueeze(1).bool()
+    flip_y = (modes & 2).unsqueeze(1).bool()
+    bi_aug = bi.clone()
+
+    is_move = (bi >= 3) & (bi < 3 + NUM_TILES)
+    if is_move.any():
+        t = (bi - 3).clamp_min(0)
+        tx = t % GRID_W
+        ty = t // GRID_W
+        tx = torch.where(flip_x, (GRID_W - 1) - tx, tx)
+        ty = torch.where(flip_y, (GRID_H - 1) - ty, ty)
+        bi_aug = torch.where(is_move, 3 + ty * GRID_W + tx, bi_aug)
+
+    is_play = (bi >= 3 + NUM_TILES) & (bi < 3 + NUM_TILES + POL_CARDS * NUM_TILES)
+    if is_play.any():
+        rel = (bi - (3 + NUM_TILES)).clamp_min(0)
+        cid = rel // NUM_TILES
+        t = rel % NUM_TILES
+        tx = t % GRID_W
+        ty = t // GRID_W
+        tx = torch.where(flip_x, (GRID_W - 1) - tx, tx)
+        ty = torch.where(flip_y, (GRID_H - 1) - ty, ty)
+        bi_aug = torch.where(is_play, (3 + NUM_TILES) + cid * NUM_TILES + ty * GRID_W + tx, bi_aug)
+
+    return bx_aug, bi_aug
+
+
+def update_ema(ema_model, model, decay):
+    with torch.no_grad():
+        for ep, p in zip(ema_model.parameters(), model.parameters()):
+            ep.data.mul_(decay).add_(p.data, alpha=1.0 - decay)
+
+
 def main():
     torch.set_num_threads(8)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16_amp = (device.type == "cuda") and (
+        not hasattr(torch.cuda, "is_bf16_supported") or torch.cuda.is_bf16_supported()
+    )
 
     files = sorted(glob.glob(DATA_GLOB))
     if not files:
@@ -242,39 +340,32 @@ def main():
         print("No valid sample files found.")
         sys.exit(1)
 
-    fresh_files = [p for p in valid_files if "selfplay_az_hist_" not in os.path.basename(p)]
-    hist_files = [p for p in valid_files if "selfplay_az_hist_" in os.path.basename(p)]
+    fresh_files = [p for p in valid_files if "selfplay_mfwd_hist_" not in os.path.basename(p)]
+    hist_files = [p for p in valid_files if "selfplay_mfwd_hist_" in os.path.basename(p)]
 
     fresh_chunks = read_aligned_tail_chunks(fresh_files, MAX_SAMPLES // 2)
     fresh_count = sum(len(c) for c in fresh_chunks)
-    hist_budget = min(MAX_SAMPLES - fresh_count, max(fresh_count * 6, 120_000))
+    hist_budget = min(MAX_SAMPLES - fresh_count, max(fresh_count * 6, 150_000))
     hist_chunks = read_aligned_tail_chunks(hist_files, hist_budget)
-    chunks = fresh_chunks + hist_chunks
+    chunks = hist_chunks + fresh_chunks
 
     if not chunks:
         print("No valid samples loaded.")
         sys.exit(1)
 
-    # Precompute total sample count before splitting
     total_raw_samples = sum(len(c) for c in chunks)
     if total_raw_samples < 100:
         print(f"Too few samples ({total_raw_samples}) to train.")
         sys.exit(1)
 
-    # Deterministic file-level holdout: hold out whole chunks for validation so games aren't fragmented
-    # Uniform file-tail holdout across all buffers so validation reflects true current distribution
-    # Split in shuffled 64-sample blocks so Val reflects all workers (Self-Play, BeamBot, Explore)
-    # instead of dumping trailing workers exclusively into Val.
     all_raw = np.concatenate(chunks, axis=0)
-    # Split at true game boundaries (whenever globalTurnCounter drops) so no game leaks into both Train & Val
     turn_col = all_raw[:, GRID_FLAT]
     split_pts = np.where(turn_col[1:] < turn_col[:-1])[0] + 1
     games = np.split(all_raw, split_pts)
     if len(games) >= 10:
-        # Permanent hash by game's opening state bytes so games never migrate from Train -> Val across gens
         train_parts, val_parts = [], []
         for g in games:
-            if (zlib.crc32(g[0].tobytes()) & 7) == 0:  # ~12.5% permanent unseen holdout
+            if (zlib.crc32(g[0].tobytes()) & 7) == 0:  # ~12.5% permanent holdout
                 val_parts.append(g)
             else:
                 train_parts.append(g)
@@ -287,75 +378,88 @@ def main():
 
     train_data = np.concatenate(train_parts, axis=0)
     val_data = np.concatenate(val_parts, axis=0)
-
     if len(train_data) > MAX_SAMPLES:
         train_data = train_data[-MAX_SAMPLES:]
 
     n_total = len(train_data) + len(val_data)
-
     np.random.default_rng().shuffle(train_data)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     def unpack_split(arr):
+        off_y = INPUT_DIM
+        off_aux = off_y + 1
+        off_npol = off_aux + AUX_DIM
+        off_pids = off_npol + 1
+        off_pprobs = off_pids + MAX_POL_STORED
+
         X = torch.from_numpy(np.ascontiguousarray(arr[:, :INPUT_DIM])).to(device)
-        y = torch.from_numpy(np.ascontiguousarray(arr[:, INPUT_DIM : INPUT_DIM + 1])).to(device)
-        legacy_draws = torch.isclose(y, torch.tensor(-0.95, device=device), atol=1e-4)
-        y[legacy_draws] = 0.0
-        n_pol = torch.from_numpy(np.ascontiguousarray(arr[:, INPUT_DIM + 1], dtype=np.int64)).to(device)
-        p_ids = torch.from_numpy(np.ascontiguousarray(arr[:, INPUT_DIM + 2 : INPUT_DIM + 2 + MAX_POL_STORED], dtype=np.int64)).clamp(0, 8379).to(device)
-        p_probs = torch.from_numpy(np.ascontiguousarray(arr[:, INPUT_DIM + 2 + MAX_POL_STORED : STRIDE_FLOATS])).to(device)
-        return X, y, n_pol, p_ids, p_probs
+        y = torch.from_numpy(np.ascontiguousarray(arr[:, off_y : off_aux])).to(device)
+        y_aux = torch.from_numpy(np.ascontiguousarray(arr[:, off_aux : off_npol])).clamp(-1.0, 1.0).to(device)
+        n_pol = torch.from_numpy(np.ascontiguousarray(arr[:, off_npol], dtype=np.int64)).to(device)
+        p_ids = torch.from_numpy(np.ascontiguousarray(arr[:, off_pids : off_pprobs], dtype=np.int64)).clamp(0, 8379).to(device)
+        p_probs = torch.from_numpy(np.ascontiguousarray(arr[:, off_pprobs : STRIDE_FLOATS])).to(device)
+        y_cls = torch.where(y.squeeze(1) >= 0.5, 0, torch.where(y.squeeze(1) <= -0.5, 2, 1)).long()
+        return X, y, y_cls, y_aux, n_pol, p_ids, p_probs
 
-    X_train, y_train, npol_train, pids_train, pprobs_train = unpack_split(train_data)
-    X_val, y_val, npol_val, pids_val, pprobs_val = unpack_split(val_data)
+    X_train, y_train, ycls_train, yaux_train, npol_train, pids_train, pprobs_train = unpack_split(train_data)
+    X_val, y_val, ycls_val, yaux_val, npol_val, pids_val, pprobs_val = unpack_split(val_data)
 
-    y_train_np = y_train.squeeze(1).cpu().numpy()
+    yc_np = ycls_train.cpu().numpy()
+    dev_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"
     print(
-        f"Loaded {n_total} AlphaZero samples ({len(valid_files)} file(s), {fresh_count} fresh) on {device} | Train: {len(X_train)} | Val: {len(X_val)} "
-        f"| Wins: {(y_train_np >= 0.5).mean():.1%}, Losses: {(y_train_np <= -0.5).mean():.1%}, Draws(-0.35): {((y_train_np > -0.5) & (y_train_np <= 0.0)).mean():.1%}"
+        f"Loaded {n_total} MFWD samples ({len(valid_files)} file(s), {fresh_count} fresh) on {dev_name} | "
+        f"Train: {len(X_train)} | Val: {len(X_val)} | "
+        f"Wins: {(yc_np == 0).mean():.1%}, Draws: {(yc_np == 1).mean():.1%}, Losses: {(yc_np == 2).mean():.1%}"
     )
 
-    model = SpatialPolicyValueNet(drop=0.25).to(device)
-    resumed = False
-    if try_load_weights(model, BOOTSTRAP):
-        resumed = True
-        print("Warm-started from rolling candidate:", BOOTSTRAP)
-    elif try_load_weights(model, CHAMPION):
-        resumed = True
-        print("Warm-started from champion:", CHAMPION)
+    model = SpatialWDLAuxNet(drop=0.10).to(device)
+    resumed, warm_mode = try_load_weights(model, BOOTSTRAP)
+    if not resumed:
+        resumed, warm_mode = try_load_weights(model, CHAMPION)
 
-    def make_sample_weights(y_tensor):
-        yf = y_tensor.squeeze(1)
-        is_p = yf >= 0.5
-        is_n = yf <= -0.5
-        is_d = (yf > -0.5) & (yf <= 0.0)
-        np_cnt = max(1, int(is_p.sum().item()))
-        nn_cnt = max(1, int(is_n.sum().item()))
-        nd_cnt = max(1, int(is_d.sum().item()))
-        total = float(len(yf))
+    if resumed:
+        print(f"Warm-started model ({warm_mode})")
+    else:
+        print("Training fresh MFWD weights from scratch")
 
-        w = torch.ones_like(yf)
-        w[is_p] = min(3.0, (total * 0.45) / np_cnt)   # 45% Win gradient mass
-        w[is_n] = min(3.0, (total * 0.45) / nn_cnt)   # 45% Loss gradient mass (1:1 balance)
-        w[is_d] = min(1.0, (total * 0.10) / nd_cnt)   # 10% Draw gradient mass (-0.35 anti-stall penalty)
+    ema_model = copy.deepcopy(model).eval()
 
-        pw = torch.ones_like(yf)
-        pw[is_p] = 1.15   # Favor winning moves
-        pw[is_n] = 0.85
-        pw[is_d] = 0.25   # Discourage policy from imitating stalling draw paths
+    def make_sample_weights(cls_tensor):
+        c = cls_tensor
+        w = torch.ones_like(c, dtype=torch.float32)
+
+        # Mildly downweight draws on policy only; keep WDL calibrated to true outcomes
+        pw = torch.ones_like(w)
+        pw[c == 0] = 1.10
+        pw[c == 2] = 0.90
+        pw[c == 1] = 0.35
         return w.unsqueeze(1), pw.unsqueeze(1)
 
-    w_train, pw_train = make_sample_weights(y_train)
-    w_val, pw_val = make_sample_weights(y_val)
+    w_train, pw_train = make_sample_weights(ycls_train)
+    w_val, pw_val = make_sample_weights(ycls_val)
 
-    base_params = [p for n, p in model.named_parameters() if not n.startswith("pol_")]
-    pol_params = [p for n, p in model.named_parameters() if n.startswith("pol_")]
+    # AdamW parameter grouping: disable weight decay on biases and 1D LayerNorm weights
+    decay_params = []
+    nodecay_params = []
+    pol_params = []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if name.startswith("pol_"):
+            pol_params.append(param)
+        elif param.dim() >= 2:
+            decay_params.append(param)
+        else:
+            nodecay_params.append(param)
+
+    lr_trunk = 4.0e-5 if resumed else 3.0e-4
+    lr_pol = 2.0e-4 if resumed else 5.0e-4
     opt = torch.optim.AdamW([
-        {"params": base_params, "lr": 1.5e-5 if resumed else 2.5e-4},
-        {"params": pol_params, "lr": 2.0e-4 if resumed else 5.0e-4},
-    ], weight_decay=2e-2)
+        {"params": decay_params, "lr": lr_trunk, "weight_decay": 1e-2},
+        {"params": nodecay_params, "lr": lr_trunk, "weight_decay": 0.0},
+        {"params": pol_params, "lr": lr_pol, "weight_decay": 1e-2},
+    ])
 
-    epochs = 1 if resumed else 5
+    epochs = 4 if resumed else 7
     batch_size = 512 if device.type == "cuda" else 256
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(2, epochs), eta_min=1.0e-5)
 
@@ -363,85 +467,132 @@ def main():
     best_val = float("inf")
     best_state = None
     no_improve = 0
-    val_weight = 0.35
-    pol_weight = 1.0
-    ent_coef = 0.0
+    ent_coef = 0.002
+    global_step = 0
 
     for epoch in range(epochs):
         model.train()
         perm = torch.randperm(n_train, device=device)
-        train_v_loss, train_p_loss, train_ent, train_tent = 0.0, 0.0, 0.0, 0.0
+        train_wdl_loss = 0.0
+        train_aux_loss = 0.0
+        train_p_loss = 0.0
+        train_ent = 0.0
+        train_tent = 0.0
+
         for start in range(0, n_train, batch_size):
             idx = perm[start : start + batch_size]
-            bx, by, bw, bpw = X_train[idx], y_train[idx], w_train[idx], pw_train[idx]
+            bx, by_cls, by_aux = X_train[idx], ycls_train[idx], yaux_train[idx]
+            bw, bpw = w_train[idx], pw_train[idx]
             bn, bi, bp = npol_train[idx], pids_train[idx], pprobs_train[idx]
 
-            opt.zero_grad()
-            v_pred, p_logits = model(bx)
-            v_loss = (bw * (v_pred - by) ** 2).sum() / bw.sum().clamp_min(1e-6)
-            p_loss, p_ent, p_tent = compute_policy_ce(p_logits, bn, bi, bp, bpw)
-            # Mildly regularize ungathered action logits without suppressing confident legal priors
-            logit_l2 = 1e-5 * (p_logits ** 2).mean()
-            loss = val_weight * v_loss + pol_weight * (p_loss - ent_coef * p_ent) + logit_l2
+            # Vectorized D2 symmetry batch augmentation on GPU
+            modes = torch.randint(0, 4, (len(bx),), device=device)
+            bx, bi = apply_d2_symmetry_batch(bx, bi, modes)
+
+            opt.zero_grad(set_to_none=True)
+            with torch.amp.autocast("cuda", enabled=use_bf16_amp, dtype=torch.bfloat16):
+                wdl_logits, aux_pred, p_logits = model(bx)
+
+                # Unbiased cross-entropy keeps WDL probabilities calibrated for MCTS
+                wdl_loss = (F.cross_entropy(wdl_logits.float(), by_cls, reduction="none") * bw.squeeze(1)).sum() / bw.sum().clamp_min(1e-6)
+                aux_loss = F.smooth_l1_loss(aux_pred.float(), by_aux)
+
+                p_loss, p_ent, p_tent = compute_policy_ce(p_logits.float(), bn, bi, bp, bpw)
+                logit_l2 = 1e-5 * (p_logits.float() ** 2).mean()
+
+                loss = 0.60 * wdl_loss + 0.20 * aux_loss + 1.00 * (p_loss - ent_coef * p_ent) + logit_l2
+
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
+            global_step += 1
+            ema_decay = min(0.995, (1.0 + global_step) / (10.0 + global_step))
+            update_ema(ema_model, model, ema_decay)
 
-            train_v_loss += v_loss.item() * len(bx)
+            train_wdl_loss += wdl_loss.item() * len(bx)
+            train_aux_loss += aux_loss.item() * len(bx)
             train_p_loss += p_loss.item() * len(bx)
             train_ent += p_ent.item() * len(bx)
             train_tent += p_tent.item() * len(bx)
+
         sched.step()
 
-        model.eval()
-        with torch.no_grad():
-            vp_list = []
+        # Validation on EMA model
+        ema_model.eval()
+        with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_bf16_amp, dtype=torch.bfloat16):
             val_p_loss_sum = 0.0
             val_tent_sum = 0.0
             val_pw_sum = 0.0
+            val_wdl_loss_sum = 0.0
+            val_aux_loss_sum = 0.0
+            val_correct_wdl = 0
+            val_correct_sign = 0
+            val_decisive_cnt = 0
+
             for start in range(0, len(X_val), batch_size):
                 end = min(len(X_val), start + batch_size)
-                vp, pl = model(X_val[start:end])
-                vp_list.append(vp)
-                bpw_val = pw_val[start:end]
-                p_ce, _, p_tent_val = compute_policy_ce(
-                    pl,
-                    npol_val[start:end],
-                    pids_val[start:end],
-                    pprobs_val[start:end],
-                    bpw_val,
-                )
-                bw_total = (bpw_val.squeeze(1) * (npol_val[start:end] > 0).float()).sum().item()
+                v_bx = X_val[start:end]
+                v_by = y_val[start:end]
+                v_by_cls = ycls_val[start:end]
+                v_by_aux = yaux_val[start:end]
+                v_bw = w_val[start:end]
+                v_bpw = pw_val[start:end]
+                v_bn = npol_val[start:end]
+                v_bi = pids_val[start:end]
+                v_bp = pprobs_val[start:end]
+
+                wdl_l, aux_p, p_l = ema_model(v_bx)
+                w_l = F.cross_entropy(wdl_l.float(), v_by_cls, reduction="none") * v_bw.squeeze(1)
+                val_wdl_loss_sum += w_l.sum().item()
+                val_aux_loss_sum += F.smooth_l1_loss(aux_p.float(), v_by_aux, reduction="sum").item()
+
+                pred_cls = wdl_l.argmax(dim=1)
+                val_correct_wdl += (pred_cls == v_by_cls).sum().item()
+
+                wdl_p = torch.softmax(wdl_l.float(), dim=1)
+                scalar_val = wdl_p[:, 0] - wdl_p[:, 2]
+                decisive = (v_by.squeeze(1).abs() >= 0.5)
+                if decisive.any():
+                    val_correct_sign += ((scalar_val[decisive] > 0) == (v_by.squeeze(1)[decisive] > 0)).sum().item()
+                    val_decisive_cnt += int(decisive.sum().item())
+
+                p_ce, _, p_tent_val = compute_policy_ce(p_l.float(), v_bn, v_bi, v_bp, v_bpw)
+                bw_total = (v_bpw.squeeze(1) * (v_bn > 0).float()).sum().item()
                 val_p_loss_sum += p_ce.item() * bw_total
                 val_tent_sum += p_tent_val.item() * bw_total
                 val_pw_sum += bw_total
-            val_pred = torch.cat(vp_list, dim=0)
-            val_v_loss = ((w_val * (val_pred - y_val) ** 2).sum() / w_val.sum().clamp_min(1e-6)).item()
-            val_p_loss = val_p_loss_sum / max(1e-6, val_pw_sum)
+
+            n_val = len(X_val)
+            val_wdl = val_wdl_loss_sum / w_val.sum().clamp_min(1e-6).item()
+            val_aux = val_aux_loss_sum / max(1, n_val * AUX_DIM)
+            val_p = val_p_loss_sum / max(1e-6, val_pw_sum)
             val_kl = (val_p_loss_sum - val_tent_sum) / max(1e-6, val_pw_sum)
-            val_total = val_weight * val_v_loss + pol_weight * val_p_loss
-            decisive = (y_val.abs() >= 0.5)
-            sign_acc = ((val_pred[decisive] > 0) == (y_val[decisive] > 0)).float().mean().item() if decisive.any() else 0.0
+            val_acc = (val_correct_wdl / n_val) * 100.0
+            val_sign = (val_correct_sign / max(1, val_decisive_cnt)) * 100.0
+            val_total = 0.60 * val_wdl + 0.20 * val_aux + 1.00 * val_p
 
         print(
-            f"Epoch {epoch+1:02d}/{epochs} | Train V:{train_v_loss / n_train:.4f} P:{train_p_loss / n_train:.4f} Ent:{train_ent / n_train:.3f} TEnt:{train_tent / n_train:.3f} "
-            f"| Val V:{val_v_loss:.4f} P:{val_p_loss:.4f} KL:{val_kl:.4f} Total:{val_total:.4f} | Sign Acc: {sign_acc:.1%}"
+            f"Epoch {epoch+1:02d}/{epochs} | "
+            f"Train WDL:{train_wdl_loss / n_train:.4f} Aux:{train_aux_loss / n_train:.4f} P:{train_p_loss / n_train:.4f} Ent:{train_ent / n_train:.3f} | "
+            f"Val WDL:{val_wdl:.4f} Aux:{val_aux:.4f} P:{val_p:.4f} KL:{val_kl:.4f} | "
+            f"WDL Acc:{val_acc:.1f}% Sign:{val_sign:.1f}% Total:{val_total:.4f}"
         )
+
         if val_total < best_val:
             best_val = val_total
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best_state = {k: v.detach().cpu().clone() for k, v in ema_model.state_dict().items()}
             no_improve = 0
         else:
             no_improve += 1
-            if no_improve >= 5:
-                print("Early stopping.")
+            if no_improve >= 4:
+                print("Early stopping triggered.")
                 break
 
     if best_state is not None:
-        model.load_state_dict(best_state)
+        ema_model.load_state_dict(best_state)
         print(f"Restored best checkpoint (Val Total: {best_val:.4f})")
 
-    export_weights(model, WEIGHTS_OUT)
+    export_weights(ema_model, WEIGHTS_OUT)
     print("Exported AlphaZero candidate weights to", WEIGHTS_OUT)
 
 

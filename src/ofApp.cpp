@@ -4,6 +4,64 @@
 #include "ProceduralSfx.h"
 #include "SteamManager.h"
 #include "ofAppGLFWWindow.h"
+#include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+struct GpuServerClient {
+	int sock = -1;
+	bool connected = false;
+
+	bool connectServer() {
+		if (connected) return true;
+		sock = socket(AF_INET, SOCK_STREAM, 0);
+		if (sock < 0) return false;
+		int flag = 1;
+		setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (char *)&flag, sizeof(int));
+
+		sockaddr_in addr {};
+		addr.sin_family = AF_INET;
+		addr.sin_port = htons(5556);
+		inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+
+		if (connect(sock, (sockaddr *)&addr, sizeof(addr)) < 0) {
+			close(sock);
+			sock = -1;
+			connected = false;
+			return false;
+		}
+		connected = true;
+		return true;
+	}
+
+	float evaluateBatchSingle(const float * featureVector, int inputDim) {
+		if (!connectServer()) return 0.0f;
+		uint32_t count = 1;
+		const ssize_t byteCount = (ssize_t)inputDim * (ssize_t)sizeof(float);
+		if (send(sock, &count, 4, MSG_NOSIGNAL) != 4
+			|| send(sock, featureVector, (size_t)byteCount, MSG_NOSIGNAL) != byteCount) {
+			close(sock);
+			sock = -1;
+			connected = false;
+			return 0.0f;
+		}
+		float result = 0.0f;
+		if (recv(sock, &result, sizeof(float), MSG_WAITALL) != (ssize_t)sizeof(float)) {
+			close(sock);
+			sock = -1;
+			connected = false;
+			return 0.0f;
+		}
+		return result;
+	}
+
+	~GpuServerClient() {
+		if (sock >= 0) close(sock);
+	}
+};
+
+static thread_local GpuServerClient s_gpuClient;
 
 static ProceduralSfx::SoundBank s_sfx;
 static float g_sfxEffectiveVolume = 0.8f;
@@ -11159,14 +11217,757 @@ static constexpr int kActPlayBase = 3 + kNumTiles; // 120
 static constexpr int kActDraftBase = kActPlayBase + kPolCards * kNumTiles; // 8310
 static constexpr int kNumPolicyActions = kActDraftBase + kPolCards; // 8380
 static constexpr int kPolicyMaxStored = 64;
+static constexpr int kMaxGameTurns = 34; // Single source of truth for simulationTick & MCTS
 
 static constexpr uint32_t kValueNetMagic = 0x4D465356U; // "MFSV"
 static constexpr uint32_t kAlphaZeroMagic = 0x4D46415AU; // "MFAZ"
+static constexpr uint32_t kWdlAuxMagic = 0x4D465744U; // "MFWD"
+static constexpr int kAuxDim = 4;
 
+static inline float getDrawContempt() {
+	static const float s_drawContempt = []() {
+		const char * env = std::getenv("MAGEFIGHT_DRAW_CONTEMPT");
+		return env ? std::clamp((float)std::atof(env), -0.9f, 0.0f) : -0.25f;
+	}();
+	return s_drawContempt;
+}
+
+#if defined(__AVX2__)
+	#include <immintrin.h>
+#endif
+
+static inline float fastDotF32(const float * a, const float * b, int n) {
+#if defined(__AVX512F__)
+	__m512 acc = _mm512_setzero_ps();
+	int i = 0;
+	for (; i + 16 <= n; i += 16) {
+		acc = _mm512_fmadd_ps(_mm512_loadu_ps(a + i), _mm512_loadu_ps(b + i), acc);
+	}
+	float res = _mm512_reduce_add_ps(acc);
+	for (; i < n; ++i)
+		res += a[i] * b[i];
+	return res;
+#elif defined(__AVX2__) && defined(__FMA__)
+	__m256 acc = _mm256_setzero_ps();
+	int i = 0;
+	for (; i + 8 <= n; i += 8) {
+		acc = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), acc);
+	}
+	__m128 hi = _mm256_extractf128_ps(acc, 1);
+	__m128 lo = _mm256_castps256_ps128(acc);
+	__m128 sum = _mm_add_ps(lo, hi);
+	sum = _mm_hadd_ps(sum, sum);
+	sum = _mm_hadd_ps(sum, sum);
+	float res = _mm_cvtss_f32(sum);
+	for (; i < n; ++i)
+		res += a[i] * b[i];
+	return res;
+#elif defined(__AVX2__)
+	__m256 acc = _mm256_setzero_ps();
+	int i = 0;
+	for (; i + 8 <= n; i += 8) {
+		acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i)));
+	}
+	__m128 hi = _mm256_extractf128_ps(acc, 1);
+	__m128 lo = _mm256_castps256_ps128(acc);
+	__m128 sum = _mm_add_ps(lo, hi);
+	sum = _mm_hadd_ps(sum, sum);
+	sum = _mm_hadd_ps(sum, sum);
+	float res = _mm_cvtss_f32(sum);
+	for (; i < n; ++i)
+		res += a[i] * b[i];
+	return res;
+#else
+	float res = 0.0f;
+	for (int i = 0; i < n; ++i)
+		res += a[i] * b[i];
+	return res;
+#endif
+}
+
+// 13x9 = 117 tiles fits inside two uint64_t values (zero-allocation BFS/adjacency)
+struct Bitboard128 {
+	uint64_t lo = 0;
+	uint64_t hi = 0;
+
+	static constexpr uint64_t kHiMask = (1ULL << (kNumTiles - 64)) - 1ULL;
+
+	struct Masks {
+		uint64_t notCol0Lo, notCol0Hi, notCol12Lo, notCol12Hi;
+		Masks() {
+			notCol0Lo = ~0ULL;
+			notCol0Hi = kHiMask;
+			notCol12Lo = ~0ULL;
+			notCol12Hi = kHiMask;
+			for (int y = 0; y < BOARD_HEIGHT; ++y) {
+				int i0 = y * BOARD_WIDTH;
+				int i12 = y * BOARD_WIDTH + (BOARD_WIDTH - 1);
+				if (i0 < 64)
+					notCol0Lo &= ~(1ULL << i0);
+				else
+					notCol0Hi &= ~(1ULL << (i0 - 64));
+				if (i12 < 64)
+					notCol12Lo &= ~(1ULL << i12);
+				else
+					notCol12Hi &= ~(1ULL << (i12 - 64));
+			}
+		}
+	};
+	static const Masks & masks() {
+		static const Masks s_masks;
+		return s_masks;
+	}
+
+	inline void set(int x, int y) {
+		int i = y * BOARD_WIDTH + x;
+		if (i < 64)
+			lo |= (1ULL << i);
+		else
+			hi |= (1ULL << (i - 64));
+	}
+	inline bool test(int x, int y) const {
+		int i = y * BOARD_WIDTH + x;
+		return (i < 64) ? (((lo >> i) & 1ULL) != 0) : (((hi >> (i - 64)) & 1ULL) != 0);
+	}
+	inline bool empty() const { return (lo | hi) == 0; }
+	inline Bitboard128 operator|(const Bitboard128 & o) const { return { lo | o.lo, hi | o.hi }; }
+	inline Bitboard128 operator&(const Bitboard128 & o) const { return { lo & o.lo, hi & o.hi }; }
+	inline Bitboard128 operator~() const { return { ~lo, (~hi) & kHiMask }; }
+
+	inline Bitboard128 dilate4() const {
+		const Masks & m = masks();
+		uint64_t tELo = lo & m.notCol12Lo, tEHi = hi & m.notCol12Hi;
+		uint64_t tWLo = lo & m.notCol0Lo, tWHi = hi & m.notCol0Hi;
+		uint64_t rLo = (tELo << 1) | (tWLo >> 1) | (tWHi << 63) | (lo << BOARD_WIDTH) | (lo >> BOARD_WIDTH) | (hi << (64 - BOARD_WIDTH));
+		uint64_t rHi = ((tEHi << 1) | (tELo >> 63) | (tWHi >> 1) | (hi << BOARD_WIDTH) | (lo >> (64 - BOARD_WIDTH)) | (hi >> BOARD_WIDTH)) & kHiMask;
+		return { rLo, rHi };
+	}
+
+	template <typename Fn>
+	inline void forEach(Fn && fn) const {
+		auto ctz64 = [](uint64_t v) -> int {
+#if defined(_MSC_VER)
+			unsigned long idx = 0;
+			_BitScanForward64(&idx, v);
+			return (int)idx;
+#else
+			return __builtin_ctzll(v);
+#endif
+		};
+		uint64_t b = lo;
+		while (b) {
+			int i = ctz64(b);
+			b &= b - 1;
+			fn(i % BOARD_WIDTH, i / BOARD_WIDTH);
+		}
+		b = hi;
+		while (b) {
+			int i = ctz64(b) + 64;
+			b &= b - 1;
+			fn(i % BOARD_WIDTH, i / BOARD_WIDTH);
+		}
+	}
+};
+
+struct ZobristTable {
+	uint64_t wall[kNumTiles];
+	uint64_t magicWall[kNumTiles];
+	uint64_t key[3][kNumTiles];
+	uint64_t unitTile[4][12][kNumTiles];
+	uint64_t unitHp[4][40];
+	uint64_t unitDef[4][24];
+	uint64_t unitFlags[4][16];
+	uint64_t unitExtraFlags[4][12];
+	uint64_t unitBonusAP[4][16];
+	uint64_t unitLuck[4][16];
+	uint64_t unitFlurry[4][6];
+	uint64_t unitBonusTurns[4][6];
+	uint64_t handCard[2][kPolCards][6];
+	uint64_t deckCard[2][kPolCards][6];
+	uint64_t discCard[2][kPolCards][6];
+	uint64_t ap[32];
+	uint64_t turn[64];
+	uint64_t activeOwner[4];
+	uint64_t activeIsMinion;
+	uint64_t drawnFlag;
+
+	static uint64_t splitmix64(uint64_t & x) {
+		uint64_t z = (x += 0x9E3779B97F4A7C15ULL);
+		z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+		z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+		return z ^ (z >> 31);
+	}
+
+	ZobristTable() {
+		uint64_t s = 0x51A7F00D12345678ULL;
+		for (int i = 0; i < kNumTiles; ++i) {
+			wall[i] = splitmix64(s);
+			magicWall[i] = splitmix64(s);
+			for (int k = 0; k < 3; ++k)
+				key[k][i] = splitmix64(s);
+			for (int o = 0; o < 4; ++o)
+				for (int sp = 0; sp < 12; ++sp)
+					unitTile[o][sp][i] = splitmix64(s);
+		}
+		for (int o = 0; o < 4; ++o) {
+			for (int i = 0; i < 40; ++i)
+				unitHp[o][i] = splitmix64(s);
+			for (int i = 0; i < 24; ++i)
+				unitDef[o][i] = splitmix64(s);
+			for (int i = 0; i < 16; ++i)
+				unitFlags[o][i] = splitmix64(s);
+			for (int i = 0; i < 12; ++i)
+				unitExtraFlags[o][i] = splitmix64(s);
+			for (int i = 0; i < 16; ++i) {
+				unitBonusAP[o][i] = splitmix64(s);
+				unitLuck[o][i] = splitmix64(s);
+			}
+			for (int i = 0; i < 6; ++i) {
+				unitFlurry[o][i] = splitmix64(s);
+				unitBonusTurns[o][i] = splitmix64(s);
+			}
+			activeOwner[o] = splitmix64(s);
+		}
+		for (int side = 0; side < 2; ++side)
+			for (int c = 0; c < kPolCards; ++c)
+				for (int n = 0; n < 6; ++n) {
+					handCard[side][c][n] = splitmix64(s);
+					deckCard[side][c][n] = splitmix64(s);
+					discCard[side][c][n] = splitmix64(s);
+				}
+		for (int i = 0; i < 32; ++i)
+			ap[i] = splitmix64(s);
+		for (int i = 0; i < 64; ++i)
+			turn[i] = splitmix64(s);
+		activeIsMinion = splitmix64(s);
+		drawnFlag = splitmix64(s);
+	}
+};
+static const ZobristTable & getZobrist() {
+	static const ZobristTable s_zob;
+	return s_zob;
+}
+
+// =============================================================================
+// PART 4 (#2): PRECOMPUTED 117x117 WALL-LOS BITBOARDS (O(1) LOS fast-path)
+// 100% mathematically identical to simIsLosClear():
+//   1. If !wallClear[c][t]               -> blocked (1 ns)
+//   2. If (rayBoxBB[c][t] & occBB).empty -> guaranteed clear (2 bitwise ANDs)
+//   3. Otherwise (unit inside ray box)   -> fall back to exact simIsLosClear()
+// =============================================================================
+struct LosLookupTable {
+	uint64_t cachedWallHash = 0;
+	bool initialized = false;
+	uint8_t wallClear[kNumTiles][kNumTiles] = {};
+	Bitboard128 rayBoxBB[kNumTiles][kNumTiles]; // Bounding box expanded by 1 tile for gap-rule safety
+
+	static void initStaticBoxes(LosLookupTable & tbl) {
+		for (int c = 0; c < kNumTiles; ++c) {
+			int cx = c % BOARD_WIDTH, cy = c / BOARD_WIDTH;
+			for (int t = 0; t < kNumTiles; ++t) {
+				int tx = t % BOARD_WIDTH, ty = t / BOARD_WIDTH;
+				int minX = std::max(0, std::min(cx, tx) - 1);
+				int maxX = std::min(BOARD_WIDTH - 1, std::max(cx, tx) + 1);
+				int minY = std::max(0, std::min(cy, ty) - 1);
+				int maxY = std::min(BOARD_HEIGHT - 1, std::max(cy, ty) + 1);
+				Bitboard128 box;
+				for (int y = minY; y <= maxY; ++y)
+					for (int x = minX; x <= maxX; ++x)
+						box.set(x, y);
+				tbl.rayBoxBB[c][t] = box;
+			}
+		}
+	}
+
+	void ensureWallCache(const Bitboard128 & wallBB, const Bitboard128 & voidBB) {
+		uint64_t h = wallBB.lo ^ (wallBB.hi * 0x9E3779B97F4A7C15ULL)
+			^ (voidBB.lo * 0xBF58476D1CE4E5B9ULL) ^ (voidBB.hi * 0x94D049BB133111EBULL);
+		if (initialized && h == cachedWallHash) return;
+		if (!initialized) initStaticBoxes(*this);
+		cachedWallHash = h;
+		initialized = true;
+
+		auto isWallObs = [&](int x, int y, int cx, int cy, int tx, int ty) -> bool {
+			if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT) return true;
+			if (voidBB.test(x, y)) return true;
+			if ((x == cx && y == cy) || (x == tx && y == ty)) return false;
+			return wallBB.test(x, y);
+		};
+
+		for (int c = 0; c < kNumTiles; ++c) {
+			int cx = c % BOARD_WIDTH, cy = c / BOARD_WIDTH;
+			for (int t = 0; t < kNumTiles; ++t) {
+				if (c == t) {
+					wallClear[c][t] = 1;
+					continue;
+				}
+				int tx = t % BOARD_WIDTH, ty = t / BOARD_WIDTH;
+				if (wallBB.test(tx, ty) || voidBB.test(tx, ty)) {
+					wallClear[c][t] = 0;
+					continue;
+				}
+
+				int dxDist = std::abs(tx - cx), dyDist = std::abs(ty - cy);
+				if (dxDist <= 1 && dyDist <= 1) {
+					if (dxDist == 1 && dyDist == 1
+						&& isWallObs(cx + (tx - cx), cy, cx, cy, tx, ty)
+						&& isWallObs(cx, cy + (ty - cy), cx, cy, tx, ty)) {
+						wallClear[c][t] = 0;
+					} else {
+						wallClear[c][t] = 1;
+					}
+					continue;
+				}
+
+				// Exact integer wall-only LOS check matching simIsLosClear
+				struct F {
+					long long x, y;
+					int nx, ny;
+				};
+				F tFaces[4] = {
+					{ tx * 1000LL + 500LL, ty * 1000LL, 0, -1 },
+					{ tx * 1000LL + 500LL, ty * 1000LL + 1000LL, 0, 1 },
+					{ tx * 1000LL, ty * 1000LL + 500LL, -1, 0 },
+					{ tx * 1000LL + 1000LL, ty * 1000LL + 500LL, 1, 0 }
+				};
+				long long cCX = cx * 1000LL + 500LL, cCY = cy * 1000LL + 500LL;
+				long long minD2 = LLONG_MAX;
+				for (int i = 0; i < 4; ++i) {
+					long long dx = tFaces[i].x - cCX, dy = tFaces[i].y - cCY;
+					minD2 = std::min(minD2, dx * dx + dy * dy);
+				}
+				F cFaces[4] = {
+					{ cx * 1000LL + 500LL, cy * 1000LL, 0, -1 },
+					{ cx * 1000LL + 500LL, cy * 1000LL + 1000LL, 0, 1 },
+					{ cx * 1000LL, cy * 1000LL + 500LL, -1, 0 },
+					{ cx * 1000LL + 1000LL, cy * 1000LL + 500LL, 1, 0 }
+				};
+
+				uint8_t ok = 0;
+				for (int ti = 0; ti < 4 && !ok; ++ti) {
+					long long dx = tFaces[ti].x - cCX, dy = tFaces[ti].y - cCY;
+					if (dx * dx + dy * dy != minD2 || isWallObs(tx + tFaces[ti].nx, ty + tFaces[ti].ny, cx, cy, tx, ty)) continue;
+					for (int ci = 0; ci < 4 && !ok; ++ci) {
+						if (isWallObs(cx + cFaces[ci].nx, cy + cFaces[ci].ny, cx, cy, tx, ty)) continue;
+						long long rx = tFaces[ti].x - cFaces[ci].x, ry = tFaces[ti].y - cFaces[ci].y;
+						if ((rx == 0 && ry == 0) || (rx * cFaces[ci].nx + ry * cFaces[ci].ny < 0)) continue;
+						int ox = cx + cFaces[ci].nx, oy = cy + cFaces[ci].ny;
+						long long steps = std::max(16LL, (std::max(std::abs(rx), std::abs(ry)) * 20LL) / 1000LL);
+						bool blocked = false;
+						int lx = -1, ly = -1;
+						for (long long s = 1; s < steps; ++s) {
+							int gx = (int)((cFaces[ci].x + (rx * s) / steps) / 1000LL);
+							int gy = (int)((cFaces[ci].y + (ry * s) / steps) / 1000LL);
+							if (gx == lx && gy == ly) continue;
+							if (lx != -1 && ly != -1 && gx != lx && gy != ly
+								&& isWallObs(lx, gy, cx, cy, tx, ty) && isWallObs(gx, ly, cx, cy, tx, ty)) {
+								blocked = true;
+								break;
+							}
+							lx = gx;
+							ly = gy;
+							if ((gx == cx && gy == cy) || (gx == tx && gy == ty)) continue;
+							if (isWallObs(gx, gy, cx, cy, tx, ty)) {
+								blocked = true;
+								break;
+							}
+							bool hGap = isWallObs(gx, gy - 1, cx, cy, tx, ty) && isWallObs(gx, gy + 1, cx, cy, tx, ty);
+							bool vGap = isWallObs(gx - 1, gy, cx, cy, tx, ty) && isWallObs(gx + 1, gy, cx, cy, tx, ty);
+							if ((hGap && (ty != gy || oy != gy)) || (vGap && (tx != gx || ox != gx))) {
+								blocked = true;
+								break;
+							}
+						}
+						if (!blocked) ok = 1;
+					}
+				}
+				wallClear[c][t] = ok;
+			}
+		}
+	}
+};
+static LosLookupTable g_losTable;
+
+// =============================================================================
+// PART 4 (#1): ZERO-HEAP-ALLOCATION FastSimState (single memcpy per MCTS node)
+// =============================================================================
+static constexpr int kMaxFastUnits = 24;
+static constexpr int kMaxFastDeck = 48;
+
+enum FastUnitFlags : uint32_t {
+	FU_IS_MINION = 1u << 0,
+	FU_ON_FIRE = 1u << 1,
+	FU_POISONED = 1u << 2,
+	FU_PARALYZED = 1u << 3,
+	FU_GHOST = 1u << 4,
+	FU_TORTOISE = 1u << 5,
+	FU_REGEN = 1u << 6,
+	FU_DRAWN = 1u << 7,
+	FU_REPLICATE = 1u << 8,
+	FU_ADD_POISON = 1u << 9,
+	FU_NEXT_D10_AP = 1u << 10,
+	FU_EXTRA_DRAW = 1u << 11,
+	FU_ELEC_THIS = 1u << 12,
+	FU_ELEC_LAST = 1u << 13,
+	FU_FIRE_THIS = 1u << 14,
+	FU_FIRE_LAST = 1u << 15,
+	FU_ROCK_LAST = 1u << 16,
+	FU_FAERIE_USED = 1u << 17,
+	FU_ASSIST_USED = 1u << 18
+};
+
+struct FastUnit {
+	int16_t playerID = 0, ownerID = 0, directSummonerID = -1;
+	int8_t x = 0, y = 0, health = 0, maxHealth = 0;
+	int8_t species = 0; // 0=Wiz, 1=KK, 2=Kob, 3=Wolf, 4=HH, 5=Dem, 6=Skel, 7=Gol, 8=Ast, 9=Fae, 10=MWall, 11=Wall
+	int8_t block = 0, ward = 0, fortification = 0, barrier = 0, holyBlock = 0;
+	int8_t luck = 0, bonusTurns = 0, ap = 0, nextTurnAPBonus = 0;
+	int8_t sleepTurns = 0, poisonReduction = 0, flurryStacks = 0, freeKickTurns = 0;
+	int8_t elemTurns = 0, necroTurns = 0, minionBonusDmg = 0, basicDiscount = 0;
+	int8_t summonedCycle = -1, defenseCycle = -1;
+	int8_t apDiceNum = 1, apDiceSides = 6, apFlat = 0;
+	uint32_t flags = 0;
+	uint8_t handCount[kPolCards] = {};
+	uint8_t deckCount[kPolCards] = {};
+	uint8_t discCount[kPolCards] = {};
+	uint8_t orderedDeck[kMaxFastDeck] = {}; // CardType values (1..70)
+	uint8_t orderedDeckLen = 0;
+	uint8_t handLen = 0;
+	uint8_t discLen = 0;
+};
+
+struct FastSimState {
+	Bitboard128 wallBB, magicWallBB, voidBB, occBB;
+	Bitboard128 keyBB[3]; // 0=Gold(set 1), 1=Silver(set 2), 2=Bronze(set 3)
+	FastUnit units[kMaxFastUnits];
+	int8_t numUnits = 0;
+	int8_t currentIdx = 0;
+	int16_t currentAP = 0;
+	int16_t turnCounter = 0;
+
+	void captureFrom(const SimState & st) {
+		wallBB = magicWallBB = voidBB = occBB = {};
+		keyBB[0] = keyBB[1] = keyBB[2] = {};
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
+			for (int x = 0; x < BOARD_WIDTH; ++x) {
+				if (g_voidTiles[x][y]) voidBB.set(x, y);
+				if (st.board[x][y].hasWall) {
+					wallBB.set(x, y);
+					if (st.board[x][y].isMagicWall) magicWallBB.set(x, y);
+				}
+			}
+		}
+		for (const auto & k : st.floatingKeys) {
+			if (k.set >= 1 && k.set <= 3) keyBB[k.set - 1].set(k.pos.x, k.pos.y);
+		}
+		numUnits = 0;
+		currentIdx = (int8_t)st.currentPlayerIndex;
+		currentAP = (int16_t)st.currentAP;
+		turnCounter = (int16_t)st.globalTurnCounter;
+
+		for (size_t i = 0; i < st.players.size() && numUnits < kMaxFastUnits; ++i) {
+			const Player & p = st.players[i];
+			FastUnit & u = units[numUnits++];
+			u = FastUnit();
+			u.playerID = (int16_t)p.playerID;
+			u.ownerID = (int16_t)(p.isMinion ? p.ownerID : p.playerID);
+			u.directSummonerID = (int16_t)p.directSummonerID;
+			u.x = (int8_t)p.x;
+			u.y = (int8_t)p.y;
+			u.health = (int8_t)p.health;
+			u.maxHealth = (int8_t)p.maxHealth;
+			if (p.health > 0 && p.x >= 0 && p.x < BOARD_WIDTH && p.y >= 0 && p.y < BOARD_HEIGHT) {
+				occBB.set(p.x, p.y);
+			}
+			if (p.isKoboldKing)
+				u.species = 1;
+			else if (p.isKobold)
+				u.species = 2;
+			else if (p.isWolf)
+				u.species = 3;
+			else if (p.isHellhound)
+				u.species = 4;
+			else if (p.isDemon)
+				u.species = 5;
+			else if (p.isSkeleton)
+				u.species = 6;
+			else if (p.isGolem)
+				u.species = 7;
+			else if (p.isAssistant)
+				u.species = 8;
+			else if (p.isFaerie)
+				u.species = 9;
+			else if (p.isMagicWallUnit)
+				u.species = 10;
+			else if (p.isWallUnit)
+				u.species = 11;
+
+			u.block = (int8_t)p.block;
+			u.ward = (int8_t)p.ward;
+			u.fortification = (int8_t)p.fortification;
+			u.barrier = (int8_t)p.barrier;
+			u.holyBlock = (int8_t)p.holyBlock;
+			u.luck = (int8_t)p.luck;
+			u.bonusTurns = (int8_t)p.bonusTurns;
+			u.ap = (int8_t)p.ap;
+			u.nextTurnAPBonus = (int8_t)p.nextTurnAPBonus;
+			u.sleepTurns = (int8_t)p.sleepTurnsRemaining;
+			u.poisonReduction = (int8_t)p.poisonReduction;
+			u.flurryStacks = (int8_t)p.flurryOfFistsStacks;
+			u.freeKickTurns = (int8_t)p.freeKickTurns;
+			u.elemTurns = (int8_t)p.strengthenElementsTurnsRemaining;
+			u.necroTurns = (int8_t)p.necroSkeletonBuffTurns;
+			u.minionBonusDmg = (int8_t)p.minionBonusDamage;
+			u.basicDiscount = (int8_t)p.nextBasicAttackDiscount;
+			u.summonedCycle = (int8_t)p.summonedOnTurnCycle;
+			u.defenseCycle = (int8_t)p.defenseCycle;
+			u.apDiceNum = (int8_t)(p.minionAPDiceNum > 0 ? p.minionAPDiceNum : 1);
+			u.apDiceSides = (int8_t)(p.minionAPDiceSides > 0 ? p.minionAPDiceSides : 6);
+			u.apFlat = (int8_t)p.minionAPFlatBonus;
+
+			uint32_t f = 0;
+			if (p.isMinion) f |= FU_IS_MINION;
+			if (p.onFire) f |= FU_ON_FIRE;
+			if (p.isPoisoned) f |= FU_POISONED;
+			if (p.isParalyzed) f |= FU_PARALYZED;
+			if (p.inGhostForm) f |= FU_GHOST;
+			if (p.inTortoiseForm) f |= FU_TORTOISE;
+			if (p.hasRegeneration) f |= FU_REGEN;
+			if (p.hasDrawnThisTurn) f |= FU_DRAWN;
+			if (p.replicateQueued) f |= FU_REPLICATE;
+			if (p.nextAttackAddPoison) f |= FU_ADD_POISON;
+			if (p.nextTurnD10AP) f |= FU_NEXT_D10_AP;
+			if (p.nextTurnExtraDraw) f |= FU_EXTRA_DRAW;
+			if (p.electricDamageDealtThisTurn) f |= FU_ELEC_THIS;
+			if (p.electricDamageDealtLastTurn) f |= FU_ELEC_LAST;
+			if (p.fireDamageDealtThisTurn) f |= FU_FIRE_THIS;
+			if (p.fireDamageDealtLastTurn) f |= FU_FIRE_LAST;
+			if (p.rockCrushPlayedLastTurn) f |= FU_ROCK_LAST;
+			if (p.faerieUsedRevive) f |= FU_FAERIE_USED;
+			if (p.assistantRerollUsedThisTurn) f |= FU_ASSIST_USED;
+			u.flags = f;
+
+			for (const auto & c : p.hand) {
+				int cid = (int)c.type - 1;
+				if (cid >= 0 && cid < kPolCards) {
+					u.handCount[cid]++;
+					u.handLen++;
+				}
+			}
+			for (const auto & c : p.deck) {
+				int cid = (int)c.type - 1;
+				if (cid >= 0 && cid < kPolCards) {
+					u.deckCount[cid]++;
+					if (u.orderedDeckLen < kMaxFastDeck) u.orderedDeck[u.orderedDeckLen++] = (uint8_t)c.type;
+				}
+			}
+			for (const auto & c : p.discardPile) {
+				int cid = (int)c.type - 1;
+				if (cid >= 0 && cid < kPolCards) {
+					u.discCount[cid]++;
+					u.discLen++;
+				}
+			}
+			for (const auto & c : p.playedCardsPile) {
+				int cid = (int)c.type - 1;
+				if (cid >= 0 && cid < kPolCards) {
+					u.discCount[cid]++;
+					u.discLen++;
+				}
+			}
+		}
+		g_losTable.ensureWallCache(wallBB, voidBB);
+	}
+};
+// =============================================================================
+// PART 4 (#3): STOCKFISH-STYLE INCREMENTAL int16_t NNUE (HalfKP-style for MageFight)
+// Magic: "MFNN" (0x4D464E4E) | Uses AVX-512BW on 9800X3D, AVX2 fallback, scalar fallback
+// =============================================================================
+struct MageFightNNUE {
+	static constexpr uint32_t kMagic = 0x4D464E4EU;
+	static constexpr int kHidden = 256; // Per-perspective accumulator size (total input to FC = 512)
+	static constexpr int kFc1 = 32;
+	static constexpr int kFc2 = 32;
+	static constexpr int kQA = 255; // Quantization scale for accumulator (SCReLU)
+	static constexpr int kQB = 64; // Quantization scale for output layer
+
+	// Feature ranges (sparse binary: ~60-110 active out of 5,180)
+	static constexpr int kOffUnit = 0; // 2 * 12 * 117 = 2808
+	static constexpr int kOffKey = kOffUnit + 2 * 12 * 117; // 3 * 117 = 351
+	static constexpr int kOffWall = kOffKey + 3 * 117; // 2 * 117 = 234
+	static constexpr int kOffCard = kOffWall + 2 * 117; // 2 * 3 * 70 * 4 = 1680
+	static constexpr int kOffStat = kOffCard + 2 * 3 * 70 * 4; // 2 * 48 + 32 = 128
+	static constexpr int kNumFeatures = kOffStat + 128; // 5201 total
+
+	bool loaded = false;
+	std::vector<int16_t> ftWeights; // [kNumFeatures * kHidden]
+	std::vector<int16_t> ftBias; // [kHidden]
+	std::vector<int8_t> l1W; // [kFc1 * (kHidden * 2)]
+	std::vector<int32_t> l1B; // [kFc1]
+	std::vector<int8_t> l2W; // [kFc2 * kFc1]
+	std::vector<int32_t> l2B; // [kFc2]
+	std::vector<int8_t> outW; // [kFc2]
+	int32_t outB = 0;
+
+	struct Accumulator {
+		alignas(64) int16_t v[2][kHidden]; // [0] = P0 perspective, [1] = P1 perspective
+	};
+
+	static inline void vecAddI16(int16_t * dst, const int16_t * row) {
+#if defined(__AVX512BW__)
+		for (int i = 0; i < kHidden; i += 32) {
+			__m512i a = _mm512_loadu_si512(dst + i);
+			__m512i w = _mm512_loadu_si512(row + i);
+			_mm512_storeu_si512(dst + i, _mm512_add_epi16(a, w));
+		}
+#elif defined(__AVX2__)
+		for (int i = 0; i < kHidden; i += 16) {
+			__m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(dst + i));
+			__m256i w = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(row + i));
+			_mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i), _mm256_add_epi16(a, w));
+		}
+#else
+		for (int i = 0; i < kHidden; ++i)
+			dst[i] = (int16_t)(dst[i] + row[i]);
+#endif
+	}
+
+	static inline void vecSubI16(int16_t * dst, const int16_t * row) {
+#if defined(__AVX512BW__)
+		for (int i = 0; i < kHidden; i += 32) {
+			__m512i a = _mm512_loadu_si512(dst + i);
+			__m512i w = _mm512_loadu_si512(row + i);
+			_mm512_storeu_si512(dst + i, _mm512_sub_epi16(a, w));
+		}
+#elif defined(__AVX2__)
+		for (int i = 0; i < kHidden; i += 16) {
+			__m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(dst + i));
+			__m256i w = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(row + i));
+			_mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + i), _mm256_sub_epi16(a, w));
+		}
+#else
+		for (int i = 0; i < kHidden; ++i)
+			dst[i] = (int16_t)(dst[i] - row[i]);
+#endif
+	}
+
+	inline void addFeature(Accumulator & acc, int featP0, int featP1) const {
+		vecAddI16(acc.v[0], &ftWeights[(size_t)featP0 * kHidden]);
+		vecAddI16(acc.v[1], &ftWeights[(size_t)featP1 * kHidden]);
+	}
+	inline void subFeature(Accumulator & acc, int featP0, int featP1) const {
+		vecSubI16(acc.v[0], &ftWeights[(size_t)featP0 * kHidden]);
+		vecSubI16(acc.v[1], &ftWeights[(size_t)featP1 * kHidden]);
+	}
+
+	// Incremental move update (~30 ns total!)
+	inline void moveUnit(Accumulator & acc, int owner, int species, int oldX, int oldY, int newX, int newY) const {
+		int tOld = oldY * BOARD_WIDTH + oldX;
+		int tNew = newY * BOARD_WIDTH + newX;
+		int tOldFlip = (BOARD_HEIGHT - 1 - oldY) * BOARD_WIDTH + (BOARD_WIDTH - 1 - oldX);
+		int tNewFlip = (BOARD_HEIGHT - 1 - newY) * BOARD_WIDTH + (BOARD_WIDTH - 1 - newX);
+		int p0Side = (owner == 0) ? 0 : 1;
+		int p1Side = 1 - p0Side;
+		subFeature(acc, kOffUnit + (p0Side * 12 + species) * kNumTiles + tOld,
+			kOffUnit + (p1Side * 12 + species) * kNumTiles + tOldFlip);
+		addFeature(acc, kOffUnit + (p0Side * 12 + species) * kNumTiles + tNew,
+			kOffUnit + (p1Side * 12 + species) * kNumTiles + tNewFlip);
+	}
+
+	void refresh(Accumulator & acc, const FastSimState & st) const {
+		std::memcpy(acc.v[0], ftBias.data(), kHidden * sizeof(int16_t));
+		std::memcpy(acc.v[1], ftBias.data(), kHidden * sizeof(int16_t));
+
+		st.wallBB.forEach([&](int x, int y) {
+			int isMag = st.magicWallBB.test(x, y) ? 1 : 0;
+			int t = y * BOARD_WIDTH + x;
+			int tf = (BOARD_HEIGHT - 1 - y) * BOARD_WIDTH + (BOARD_WIDTH - 1 - x);
+			addFeature(acc, kOffWall + isMag * kNumTiles + t, kOffWall + isMag * kNumTiles + tf);
+		});
+		for (int k = 0; k < 3; ++k) {
+			st.keyBB[k].forEach([&](int x, int y) {
+				int t = y * BOARD_WIDTH + x;
+				int tf = (BOARD_HEIGHT - 1 - y) * BOARD_WIDTH + (BOARD_WIDTH - 1 - x);
+				addFeature(acc, kOffKey + k * kNumTiles + t, kOffKey + k * kNumTiles + tf);
+			});
+		}
+		for (int ui = 0; ui < st.numUnits; ++ui) {
+			const FastUnit & u = st.units[ui];
+			if (u.health <= 0) continue;
+			int t = u.y * BOARD_WIDTH + u.x;
+			int tf = (BOARD_HEIGHT - 1 - u.y) * BOARD_WIDTH + (BOARD_WIDTH - 1 - u.x);
+			int s0 = (u.ownerID == 0) ? 0 : 1;
+			int s1 = 1 - s0;
+			addFeature(acc, kOffUnit + (s0 * 12 + u.species) * kNumTiles + t,
+				kOffUnit + (s1 * 12 + u.species) * kNumTiles + tf);
+			for (int c = 0; c < kPolCards; ++c) {
+				if (u.handCount[c]) {
+					int b = std::min(3, (int)u.handCount[c] - 1);
+					addFeature(acc, kOffCard + ((s0 * 3 + 0) * kPolCards + c) * 4 + b,
+						kOffCard + ((s1 * 3 + 0) * kPolCards + c) * 4 + b);
+				}
+				if (u.deckCount[c]) {
+					int b = std::min(3, (int)u.deckCount[c] - 1);
+					addFeature(acc, kOffCard + ((s0 * 3 + 1) * kPolCards + c) * 4 + b,
+						kOffCard + ((s1 * 3 + 1) * kPolCards + c) * 4 + b);
+				}
+				if (u.discCount[c]) {
+					int b = std::min(3, (int)u.discCount[c] - 1);
+					addFeature(acc, kOffCard + ((s0 * 3 + 2) * kPolCards + c) * 4 + b,
+						kOffCard + ((s1 * 3 + 2) * kPolCards + c) * 4 + b);
+				}
+			}
+		}
+		int apB = std::clamp((int)st.currentAP, 0, 15);
+		int tB = std::clamp((int)st.turnCounter / 3, 0, 15);
+		addFeature(acc, kOffStat + 96 + apB, kOffStat + 96 + apB);
+		addFeature(acc, kOffStat + 112 + tB, kOffStat + 112 + tB);
+	}
+
+	// Returns win-score in [-1, 1] from perspective (0 or 1) using SCReLU activation
+	float evaluate(const Accumulator & acc, int perspective) const {
+		if (!loaded) return 0.0f;
+		const int16_t * stm = acc.v[perspective & 1];
+		const int16_t * opp = acc.v[(perspective & 1) ^ 1];
+
+		alignas(64) uint8_t inAct[kHidden * 2];
+		for (int i = 0; i < kHidden; ++i) {
+			int32_t s = std::clamp((int32_t)stm[i], 0, kQA);
+			int32_t o = std::clamp((int32_t)opp[i], 0, kQA);
+			inAct[i] = (uint8_t)((s * s) / kQA); // SCReLU (Stockfish-style)
+			inAct[kHidden + i] = (uint8_t)((o * o) / kQA);
+		}
+
+		alignas(32) int32_t h1[kFc1];
+		for (int o = 0; o < kFc1; ++o) {
+			int32_t sum = l1B[o];
+			const int8_t * w = &l1W[o * (kHidden * 2)];
+			for (int i = 0; i < kHidden * 2; ++i)
+				sum += (int32_t)w[i] * (int32_t)inAct[i];
+			h1[o] = std::clamp(sum >> 6, 0, 127);
+		}
+
+		alignas(32) int32_t h2[kFc2];
+		for (int o = 0; o < kFc2; ++o) {
+			int32_t sum = l2B[o];
+			const int8_t * w = &l2W[o * kFc1];
+			for (int i = 0; i < kFc1; ++i)
+				sum += (int32_t)w[i] * h1[i];
+			h2[o] = std::clamp(sum >> 6, 0, 127);
+		}
+
+		int32_t out = outB;
+		for (int i = 0; i < kFc2; ++i)
+			out += (int32_t)outW[i] * h2[i];
+		return std::tanh((float)out / (float)(kQA * kQB));
+	}
+};
 struct ValueNetwork {
 	bool loaded = false;
 	bool isLegacy = false;
 	bool hasPolicy = false;
+	bool isWDL = false;
+	MageFightNNUE nnue; // Standalone fast leaf evaluator
 	std::vector<float> weights_blob;
 
 	// Legacy MFVN (434-float MLP) pointers
@@ -11177,14 +11978,16 @@ struct ValueNetwork {
 	const float *d2_w = nullptr, *d2_b = nullptr, *ln_d2_w = nullptr, *ln_d2_b = nullptr;
 	const float *leg_out_w = nullptr, *leg_out_b = nullptr;
 
-	// Spatial MFSV / MFAZ pointers
+	// Spatial MFSV / MFAZ / MFWD pointers
 	const float *proj_w = nullptr, *proj_b = nullptr, *ln_proj_w = nullptr, *ln_proj_b = nullptr;
 	const float *conv1_w = nullptr, *conv1_b = nullptr, *ln1_w = nullptr, *ln1_b = nullptr;
 	const float *conv2_w = nullptr, *conv2_b = nullptr, *ln2_w = nullptr, *ln2_b = nullptr;
+	const float *conv3_w = nullptr, *conv3_b = nullptr, *ln3_w = nullptr, *ln3_b = nullptr;
 	const float *conv_red_w = nullptr, *conv_red_b = nullptr;
 	const float *fc1_w = nullptr, *fc1_b = nullptr, *ln_fc1_w = nullptr, *ln_fc1_b = nullptr;
 	const float *fc2_w = nullptr, *fc2_b = nullptr, *ln_fc2_w = nullptr, *ln_fc2_b = nullptr;
 	const float *out_w = nullptr, *out_b = nullptr;
+	const float *wdl_out_w = nullptr, *wdl_out_b = nullptr;
 
 	// Policy Head pointers (MFAZ)
 	const float *pol_tile_w = nullptr, *pol_tile_b = nullptr;
@@ -11275,14 +12078,15 @@ struct ValueNetwork {
 			return true;
 		}
 
-		if (magic != kValueNetMagic && magic != kAlphaZeroMagic) {
+		if (magic != kValueNetMagic && magic != kAlphaZeroMagic && magic != kWdlAuxMagic) {
 			ofLogWarning("ValueNet") << "Unknown magic in weight file: " << path;
 			loaded = false;
 			return false;
 		}
 
-		const bool isAZ = (magic == kAlphaZeroMagic);
-		int32_t gw = 0, gh = 0, gc = 0, gdim = 0, cch = 0, rch = 0, f1 = 0, f2 = 0, polK = 0, nCards = 0;
+		const bool isWDLFile = (magic == kWdlAuxMagic);
+		const bool isAZ = (magic == kAlphaZeroMagic) || isWDLFile;
+		int32_t gw = 0, gh = 0, gc = 0, gdim = 0, cch = 0, rch = 0, f1 = 0, f2 = 0, polK = 0, nCards = 0, auxD = 0;
 		ifs.read(reinterpret_cast<char *>(&gw), sizeof(gw));
 		ifs.read(reinterpret_cast<char *>(&gh), sizeof(gh));
 		ifs.read(reinterpret_cast<char *>(&gc), sizeof(gc));
@@ -11295,35 +12099,41 @@ struct ValueNetwork {
 			ifs.read(reinterpret_cast<char *>(&polK), sizeof(polK));
 			ifs.read(reinterpret_cast<char *>(&nCards), sizeof(nCards));
 		}
+		if (isWDLFile) {
+			ifs.read(reinterpret_cast<char *>(&auxD), sizeof(auxD));
+		}
 
 		if (!ifs || gw != kGridW || gh != kGridH || gc != kGridChannels
 			|| gdim != kGlobalDim || cch != kConvCh || rch != kReduceCh || f1 != kFc1Dim || f2 != kFc2Dim
-			|| (isAZ && (polK != kPolK || nCards != kPolCards))) {
-			ofLogWarning("ValueNet") << "Spatial/AZ header mismatch: " << path;
+			|| (isAZ && (polK != kPolK || nCards != kPolCards))
+			|| (isWDLFile && auxD != kAuxDim)) {
+			ofLogWarning("ValueNet") << "Spatial/AZ/WDL header mismatch: " << path;
 			loaded = false;
 			return false;
 		}
 
 		ifs.seekg(0, std::ios::end);
 		size_t fileSize = ifs.tellg();
-		size_t headerSize = isAZ ? 44 : 36;
+		size_t headerSize = isWDLFile ? 48 : (isAZ ? 44 : 36);
 		size_t floatCount = (fileSize - headerSize) / sizeof(float);
 		ifs.seekg(headerSize, std::ios::beg);
 
 		const size_t baseFloats = (size_t)kConvCh * kGridChannels + kConvCh + 2 * kConvCh
 			+ (size_t)kConvCh * 9 * kConvCh + kConvCh + 2 * kConvCh
 			+ (size_t)kConvCh * 9 * kConvCh + kConvCh + 2 * kConvCh
+			+ (isWDLFile ? ((size_t)kConvCh * 9 * kConvCh + kConvCh + 2 * kConvCh) : 0)
 			+ (size_t)kReduceCh * kConvCh + kReduceCh
 			+ (size_t)kFc1Dim * kMlpInDim + kFc1Dim + 2 * kFc1Dim
 			+ (size_t)kFc2Dim * kFc1Dim + kFc2Dim + 2 * kFc2Dim
-			+ kFc2Dim + 1;
+			+ (isWDLFile ? ((size_t)3 * kFc2Dim + 3) : (kFc2Dim + 1));
 
 		const size_t polFloats = (size_t)kPolK * kConvCh + kPolK
 			+ (size_t)(kPolCards + 1) * kPolK * kFc2Dim + (size_t)(kPolCards + 1) * kPolK
 			+ (size_t)3 * kFc2Dim + 3
 			+ (size_t)kPolCards * kFc2Dim + kPolCards;
 
-		const size_t expectedFloats = isAZ ? (baseFloats + polFloats) : baseFloats;
+		const size_t auxFloats = isWDLFile ? ((size_t)kAuxDim * kFc2Dim + kAuxDim) : 0;
+		const size_t expectedFloats = isAZ ? (baseFloats + polFloats + auxFloats) : baseFloats;
 
 		if (floatCount != expectedFloats) {
 			ofLogWarning("ValueNet") << "Weight count mismatch in " << path << " (" << floatCount << " vs " << expectedFloats << ")";
@@ -11357,6 +12167,14 @@ struct ValueNetwork {
 		conv2_b = getPtr(kConvCh);
 		ln2_w = getPtr(kConvCh);
 		ln2_b = getPtr(kConvCh);
+		if (isWDLFile) {
+			conv3_w = getPtr((size_t)kConvCh * 9 * kConvCh);
+			conv3_b = getPtr(kConvCh);
+			ln3_w = getPtr(kConvCh);
+			ln3_b = getPtr(kConvCh);
+		} else {
+			conv3_w = conv3_b = ln3_w = ln3_b = nullptr;
+		}
 		conv_red_w = getPtr((size_t)kReduceCh * kConvCh);
 		conv_red_b = getPtr(kReduceCh);
 		fc1_w = getPtr((size_t)kFc1Dim * kMlpInDim);
@@ -11367,8 +12185,15 @@ struct ValueNetwork {
 		fc2_b = getPtr(kFc2Dim);
 		ln_fc2_w = getPtr(kFc2Dim);
 		ln_fc2_b = getPtr(kFc2Dim);
-		out_w = getPtr(kFc2Dim);
-		out_b = getPtr(1);
+		if (isWDLFile) {
+			wdl_out_w = getPtr((size_t)3 * kFc2Dim);
+			wdl_out_b = getPtr(3);
+			out_w = out_b = nullptr;
+		} else {
+			out_w = getPtr(kFc2Dim);
+			out_b = getPtr(1);
+			wdl_out_w = wdl_out_b = nullptr;
+		}
 
 		if (isAZ) {
 			pol_tile_w = getPtr((size_t)kPolK * kConvCh);
@@ -11382,10 +12207,42 @@ struct ValueNetwork {
 		} else {
 			pol_tile_w = pol_tile_b = pol_card_w = pol_card_b = pol_spec_w = pol_spec_b = pol_draft_w = pol_draft_b = nullptr;
 		}
+		if (isWDLFile) {
+			(void)getPtr(auxFloats); // aux_out is training-only
+		}
 
 		isLegacy = false;
+		isWDL = isWDLFile;
 		hasPolicy = isAZ;
 		loaded = true;
+
+		// Load optional fast leaf NNUE if present
+		std::string nnuePath = ofToDataPath("Config/ai_nnue.bin", true);
+		if (ofFile(nnuePath).exists()) {
+			std::ifstream nf(nnuePath, std::ios::binary);
+			uint32_t nMagic = 0;
+			nf.read(reinterpret_cast<char *>(&nMagic), sizeof(nMagic));
+			if (nMagic == MageFightNNUE::kMagic) {
+				nnue.ftWeights.resize(MageFightNNUE::kNumFeatures * MageFightNNUE::kHidden);
+				nnue.ftBias.resize(MageFightNNUE::kHidden);
+				nnue.l1W.resize(MageFightNNUE::kFc1 * (MageFightNNUE::kHidden * 2));
+				nnue.l1B.resize(MageFightNNUE::kFc1);
+				nnue.l2W.resize(MageFightNNUE::kFc2 * MageFightNNUE::kFc1);
+				nnue.l2B.resize(MageFightNNUE::kFc2);
+				nnue.outW.resize(MageFightNNUE::kFc2);
+				nf.read(reinterpret_cast<char *>(nnue.ftWeights.data()), nnue.ftWeights.size() * 2);
+				nf.read(reinterpret_cast<char *>(nnue.ftBias.data()), nnue.ftBias.size() * 2);
+				nf.read(reinterpret_cast<char *>(nnue.l1W.data()), nnue.l1W.size());
+				nf.read(reinterpret_cast<char *>(nnue.l1B.data()), nnue.l1B.size() * 4);
+				nf.read(reinterpret_cast<char *>(nnue.l2W.data()), nnue.l2W.size());
+				nf.read(reinterpret_cast<char *>(nnue.l2B.data()), nnue.l2B.size() * 4);
+				nf.read(reinterpret_cast<char *>(nnue.outW.data()), nnue.outW.size());
+				nf.read(reinterpret_cast<char *>(&nnue.outB), sizeof(int32_t));
+				nnue.loaded = true;
+				ofLogNotice("ValueNet") << "Attached fast leaf MageFightNNUE from " << nnuePath;
+			}
+		}
+
 		ofLogNotice("ValueNet") << "Loaded " << (isAZ ? "AlphaZero Policy+Value (MFAZ)" : "Spatial Value (MFSV)") << " from " << path;
 		return true;
 	}
@@ -11410,12 +12267,11 @@ struct ValueNetwork {
 	}
 
 	static void conv2d3x3NHWC(const float * in, int inC, const float * w, const float * b, float * out, int outC) {
+		const int strideOc = 9 * inC;
 		for (int oy = 0; oy < kGridH; ++oy) {
 			for (int ox = 0; ox < kGridW; ++ox) {
 				float * dst = &out[(oy * kGridW + ox) * outC];
-				for (int oc = 0; oc < outC; ++oc) {
-					dst[oc] = b[oc];
-				}
+				std::memcpy(dst, b, (size_t)outC * sizeof(float));
 				for (int ky = 0; ky < 3; ++ky) {
 					int iy = oy + ky - 1;
 					if (iy < 0 || iy >= kGridH) continue;
@@ -11425,12 +12281,7 @@ struct ValueNetwork {
 						const float * src = &in[(iy * kGridW + ix) * inC];
 						const int kOffset = (ky * 3 + kx) * inC;
 						for (int oc = 0; oc < outC; ++oc) {
-							const float * wRow = &w[oc * (9 * inC) + kOffset];
-							float sum = 0.0f;
-							for (int ic = 0; ic < inC; ++ic) {
-								sum += wRow[ic] * src[ic];
-							}
-							dst[oc] += sum;
+							dst[oc] += fastDotF32(&w[oc * strideOc + kOffset], src, inC);
 						}
 					}
 				}
@@ -11515,21 +12366,50 @@ struct ValueNetwork {
 
 	static void conv1x1NHWC(const float * in, int inC, const float * w, const float * b, float * out, int outC) {
 		const int numTiles = kGridW * kGridH;
+		if (inC == kGridChannels) {
+			int nzIdx[kGridChannels];
+			float nzVal[kGridChannels];
+			for (int p = 0; p < numTiles; ++p) {
+				const float * src = &in[p * inC];
+				float * dst = &out[p * outC];
+				int nz = 0;
+				for (int ic = 0; ic < inC; ++ic) {
+					if (src[ic] != 0.0f) {
+						nzIdx[nz] = ic;
+						nzVal[nz] = src[ic];
+						++nz;
+					}
+				}
+				if (nz * 2 < inC) {
+					for (int oc = 0; oc < outC; ++oc) {
+						const float * wRow = &w[oc * inC];
+						float acc = b[oc];
+						for (int k = 0; k < nz; ++k) {
+							acc += wRow[nzIdx[k]] * nzVal[k];
+						}
+						dst[oc] = acc;
+					}
+					continue;
+				}
+				for (int oc = 0; oc < outC; ++oc) {
+					dst[oc] = b[oc] + fastDotF32(&w[oc * inC], src, inC);
+				}
+			}
+			return;
+		}
 		for (int p = 0; p < numTiles; ++p) {
 			const float * src = &in[p * inC];
 			float * dst = &out[p * outC];
 			for (int oc = 0; oc < outC; ++oc) {
-				float sum = b[oc];
-				const float * wRow = &w[oc * inC];
-				for (int ic = 0; ic < inC; ++ic) {
-					sum += wRow[ic] * src[ic];
-				}
-				dst[oc] = sum;
+				dst[oc] = b[oc] + fastDotF32(&w[oc * inC], src, inC);
 			}
 		}
 	}
 
 	float evaluate(const std::array<float, kValueNetInputDim> & x) const {
+		if (std::getenv("MAGEFIGHT_USE_GPU_SERVER") != nullptr) {
+			return s_gpuClient.evaluateBatchSingle(x.data(), kValueNetInputDim);
+		}
 		if (!loaded || isLegacy) return 0.0f;
 
 		alignas(16) float h0[kGridW * kGridH * kConvCh];
@@ -11562,7 +12442,7 @@ struct ValueNetwork {
 			}
 		}
 
-		// 3. Conv2 (3x3, 16 -> 16) -> LN -> Residual(+h1) -> ReLU
+		// 3. Conv2 -> LN -> Residual(+h1) -> ReLU
 		conv2d3x3NHWC(h1, kConvCh, conv2_w, conv2_b, h0, kConvCh);
 		for (int p = 0; p < numTiles; ++p) {
 			float * px = &h0[p * kConvCh];
@@ -11574,13 +12454,28 @@ struct ValueNetwork {
 			}
 		}
 
-		// 4. 1x1 Spatial Reduction (16 -> 4) -> ReLU into mlpIn[0..467]
-		conv1x1NHWC(h0, kConvCh, conv_red_w, conv_red_b, mlpIn, kReduceCh);
+		const float * trunkOut = h0;
+		if (isWDL) {
+			conv2d3x3NHWC(h0, kConvCh, conv3_w, conv3_b, h1, kConvCh);
+			for (int p = 0; p < numTiles; ++p) {
+				float * px = &h1[p * kConvCh];
+				const float * res = &h0[p * kConvCh];
+				applyLayerNormInline(px, ln3_w, ln3_b, kConvCh);
+				for (int c = 0; c < kConvCh; ++c) {
+					float val = px[c] + res[c];
+					px[c] = (val > 0.0f) ? val : 0.0f;
+				}
+			}
+			trunkOut = h1;
+		}
+
+		// 4. 1x1 Spatial Reduction -> ReLU
+		conv1x1NHWC(trunkOut, kConvCh, conv_red_w, conv_red_b, mlpIn, kReduceCh);
 		for (int i = 0; i < numTiles * kReduceCh; ++i) {
 			if (mlpIn[i] < 0.0f) mlpIn[i] = 0.0f;
 		}
 
-		// 5. Global Mean + Max Pool across 13x9 tiles into mlpIn[468..499]
+		// 5. Global Mean + Max Pool across 13x9 tiles
 		float * meanPtr = &mlpIn[numTiles * kReduceCh];
 		float * maxPtr = meanPtr + kConvCh;
 		for (int c = 0; c < kConvCh; ++c) {
@@ -11588,7 +12483,7 @@ struct ValueNetwork {
 			maxPtr[c] = -1e9f;
 		}
 		for (int p = 0; p < numTiles; ++p) {
-			const float * px = &h0[p * kConvCh];
+			const float * px = &trunkOut[p * kConvCh];
 			for (int c = 0; c < kConvCh; ++c) {
 				meanPtr[c] += px[c];
 				if (px[c] > maxPtr[c]) maxPtr[c] = px[c];
@@ -11599,38 +12494,38 @@ struct ValueNetwork {
 			meanPtr[c] *= invTiles;
 		}
 
-		// 6. Concat Global Vector into mlpIn[500..1089]
+		// 6. Concat Global Vector
 		std::memcpy(maxPtr + kConvCh, x.data() + kGridFlatDim, kGlobalDim * sizeof(float));
 
-		// 7. FC1 (1090 -> 128) -> LN -> ReLU
+		// 7. FC1 -> LN -> ReLU
 		for (int i = 0; i < kFc1Dim; ++i) {
-			float sum = fc1_b[i];
-			const float * row = &fc1_w[(size_t)i * kMlpInDim];
-			for (int j = 0; j < kMlpInDim; ++j)
-				sum += row[j] * mlpIn[j];
-			f1[i] = sum;
+			f1[i] = fc1_b[i] + fastDotF32(&fc1_w[(size_t)i * kMlpInDim], mlpIn, kMlpInDim);
 		}
 		applyLayerNormInline(f1, ln_fc1_w, ln_fc1_b, kFc1Dim);
 		for (int i = 0; i < kFc1Dim; ++i)
 			if (f1[i] < 0.0f) f1[i] = 0.0f;
 
-		// 8. FC2 (128 -> 64) -> LN -> ReLU
+		// 8. FC2 -> LN -> ReLU
 		for (int i = 0; i < kFc2Dim; ++i) {
-			float sum = fc2_b[i];
-			const float * row = &fc2_w[(size_t)i * kFc1Dim];
-			for (int j = 0; j < kFc1Dim; ++j)
-				sum += row[j] * f1[j];
-			f2[i] = sum;
+			f2[i] = fc2_b[i] + fastDotF32(&fc2_w[(size_t)i * kFc1Dim], f1, kFc1Dim);
 		}
 		applyLayerNormInline(f2, ln_fc2_w, ln_fc2_b, kFc2Dim);
 		for (int i = 0; i < kFc2Dim; ++i)
 			if (f2[i] < 0.0f) f2[i] = 0.0f;
 
-		// 9. Output -> tanh
-		float out = out_b[0];
-		for (int j = 0; j < kFc2Dim; ++j)
-			out += out_w[j] * f2[j];
-		return std::tanh(out);
+		// 9. Value Head: WDL softmax with dynamic draw contempt (MFWD) or tanh (MFSV/MFAZ)
+		if (isWDL) {
+			float wl[3];
+			for (int i = 0; i < 3; ++i)
+				wl[i] = wdl_out_b[i] + fastDotF32(&wdl_out_w[(size_t)i * kFc2Dim], f2, kFc2Dim);
+			float mx = std::max(wl[0], std::max(wl[1], wl[2]));
+			float e0 = std::exp(std::clamp(wl[0] - mx, -20.0f, 0.0f));
+			float e1 = std::exp(std::clamp(wl[1] - mx, -20.0f, 0.0f));
+			float e2 = std::exp(std::clamp(wl[2] - mx, -20.0f, 0.0f));
+			float invS = 1.0f / (e0 + e1 + e2);
+			return (e0 - e2) * invS + getDrawContempt() * (e1 * invS);
+		}
+		return std::tanh(out_b[0] + fastDotF32(out_w, f2, kFc2Dim));
 	}
 
 	float evaluateForwardWithPolicy(const std::array<float, kValueNetInputDim> & x, const std::vector<int> & legalActionIds, std::vector<float> & outPriors) const {
@@ -11677,7 +12572,22 @@ struct ValueNetwork {
 			}
 		}
 
-		conv1x1NHWC(h0, kConvCh, conv_red_w, conv_red_b, mlpIn, kReduceCh);
+		const float * trunkOut = h0;
+		if (isWDL) {
+			conv2d3x3NHWC(h0, kConvCh, conv3_w, conv3_b, h1, kConvCh);
+			for (int p = 0; p < numTiles; ++p) {
+				float * px = &h1[p * kConvCh];
+				const float * res = &h0[p * kConvCh];
+				applyLayerNormInline(px, ln3_w, ln3_b, kConvCh);
+				for (int c = 0; c < kConvCh; ++c) {
+					float val = px[c] + res[c];
+					px[c] = (val > 0.0f) ? val : 0.0f;
+				}
+			}
+			trunkOut = h1;
+		}
+
+		conv1x1NHWC(trunkOut, kConvCh, conv_red_w, conv_red_b, mlpIn, kReduceCh);
 		for (int i = 0; i < numTiles * kReduceCh; ++i)
 			if (mlpIn[i] < 0.0f) mlpIn[i] = 0.0f;
 
@@ -11688,7 +12598,7 @@ struct ValueNetwork {
 			maxPtr[c] = -1e9f;
 		}
 		for (int p = 0; p < numTiles; ++p) {
-			const float * px = &h0[p * kConvCh];
+			const float * px = &trunkOut[p * kConvCh];
 			for (int c = 0; c < kConvCh; ++c) {
 				meanPtr[c] += px[c];
 				if (px[c] > maxPtr[c]) maxPtr[c] = px[c];
@@ -11701,31 +12611,33 @@ struct ValueNetwork {
 		std::memcpy(maxPtr + kConvCh, x.data() + kGridFlatDim, kGlobalDim * sizeof(float));
 
 		for (int i = 0; i < kFc1Dim; ++i) {
-			float sum = fc1_b[i];
-			const float * row = &fc1_w[(size_t)i * kMlpInDim];
-			for (int j = 0; j < kMlpInDim; ++j)
-				sum += row[j] * mlpIn[j];
-			f1[i] = sum;
+			f1[i] = fc1_b[i] + fastDotF32(&fc1_w[(size_t)i * kMlpInDim], mlpIn, kMlpInDim);
 		}
 		applyLayerNormInline(f1, ln_fc1_w, ln_fc1_b, kFc1Dim);
 		for (int i = 0; i < kFc1Dim; ++i)
 			if (f1[i] < 0.0f) f1[i] = 0.0f;
 
 		for (int i = 0; i < kFc2Dim; ++i) {
-			float sum = fc2_b[i];
-			const float * row = &fc2_w[(size_t)i * kFc1Dim];
-			for (int j = 0; j < kFc1Dim; ++j)
-				sum += row[j] * f1[j];
-			f2[i] = sum;
+			f2[i] = fc2_b[i] + fastDotF32(&fc2_w[(size_t)i * kFc1Dim], f1, kFc1Dim);
 		}
 		applyLayerNormInline(f2, ln_fc2_w, ln_fc2_b, kFc2Dim);
 		for (int i = 0; i < kFc2Dim; ++i)
 			if (f2[i] < 0.0f) f2[i] = 0.0f;
 
-		float valOut = out_b[0];
-		for (int j = 0; j < kFc2Dim; ++j)
-			valOut += out_w[j] * f2[j];
-		float val = std::tanh(valOut);
+		float val = 0.0f;
+		if (isWDL) {
+			float wl[3];
+			for (int i = 0; i < 3; ++i)
+				wl[i] = wdl_out_b[i] + fastDotF32(&wdl_out_w[(size_t)i * kFc2Dim], f2, kFc2Dim);
+			float mx = std::max(wl[0], std::max(wl[1], wl[2]));
+			float e0 = std::exp(std::clamp(wl[0] - mx, -20.0f, 0.0f));
+			float e1 = std::exp(std::clamp(wl[1] - mx, -20.0f, 0.0f));
+			float e2 = std::exp(std::clamp(wl[2] - mx, -20.0f, 0.0f));
+			float invS = 1.0f / (e0 + e1 + e2);
+			val = (e0 - e2) * invS + getDrawContempt() * (e1 * invS);
+		} else {
+			val = std::tanh(out_b[0] + fastDotF32(out_w, f2, kFc2Dim));
+		}
 
 		if (!hasPolicy || legalActionIds.empty()) {
 			outPriors.assign(legalActionIds.size(), legalActionIds.empty() ? 0.0f : (1.0f / (float)legalActionIds.size()));
@@ -11749,14 +12661,10 @@ struct ValueNetwork {
 		alignas(16) float tileVec[kNumTiles * kPolK];
 		for (int p = 0; p < kNumTiles; ++p) {
 			if (!needTile[p]) continue;
-			const float * src = &h0[p * kConvCh];
+			const float * src = &trunkOut[p * kConvCh];
 			float * dst = &tileVec[p * kPolK];
 			for (int oc = 0; oc < kPolK; ++oc) {
-				float sum = pol_tile_b[oc];
-				const float * wRow = &pol_tile_w[oc * kConvCh];
-				for (int ic = 0; ic < kConvCh; ++ic)
-					sum += wRow[ic] * src[ic];
-				dst[oc] = sum;
+				dst[oc] = pol_tile_b[oc] + fastDotF32(&pol_tile_w[oc * kConvCh], src, kConvCh);
 			}
 		}
 
@@ -11766,21 +12674,13 @@ struct ValueNetwork {
 			const int base = c * kPolK;
 			for (int k = 0; k < kPolK; ++k) {
 				const int i = base + k;
-				float sum = pol_card_b[i];
-				const float * row = &pol_card_w[(size_t)i * kFc2Dim];
-				for (int j = 0; j < kFc2Dim; ++j)
-					sum += row[j] * f2[j];
-				cardVec[i] = sum;
+				cardVec[i] = pol_card_b[i] + fastDotF32(&pol_card_w[(size_t)i * kFc2Dim], f2, kFc2Dim);
 			}
 		}
 
 		float specLogits[3];
 		for (int i = 0; i < 3; ++i) {
-			float sum = pol_spec_b[i];
-			const float * row = &pol_spec_w[(size_t)i * kFc2Dim];
-			for (int j = 0; j < kFc2Dim; ++j)
-				sum += row[j] * f2[j];
-			specLogits[i] = sum;
+			specLogits[i] = pol_spec_b[i] + fastDotF32(&pol_spec_w[(size_t)i * kFc2Dim], f2, kFc2Dim);
 		}
 
 		float draftLogits[kPolCards];
@@ -11793,11 +12693,7 @@ struct ValueNetwork {
 		}
 		if (needDraft) {
 			for (int i = 0; i < kPolCards; ++i) {
-				float sum = pol_draft_b[i];
-				const float * row = &pol_draft_w[(size_t)i * kFc2Dim];
-				for (int j = 0; j < kFc2Dim; ++j)
-					sum += row[j] * f2[j];
-				draftLogits[i] = sum;
+				draftLogits[i] = pol_draft_b[i] + fastDotF32(&pol_draft_w[(size_t)i * kFc2Dim], f2, kFc2Dim);
 			}
 		}
 
@@ -11862,10 +12758,17 @@ static float s_headlessGameStartTime = 0.0f;
 
 struct SelfPlaySample {
 	int ownerID = 0;
+	int turn = 0;
 	std::array<float, kValueNetInputDim> features {};
 	int numPolicy = 0;
 	std::array<float, kPolicyMaxStored> policyIds {};
 	std::array<float, kPolicyMaxStored> policyProbs {};
+};
+struct EpisodeEndStats {
+	int wizHP[2] = { 0, 0 };
+	int wizCards[2] = { 0, 0 };
+	int minionHP[2] = { 0, 0 };
+	int finalTurn = 0;
 };
 static std::vector<SelfPlaySample> s_selfPlayBuffer;
 
@@ -12498,9 +13401,36 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 		setGrid(p.x, p.y, 47, 1.0f - ((float)stepsAway / (float)totalUnits));
 	}
 
+	Bitboard128 featWallBB, featVoidBB, featOccBB;
+	for (int y = 0; y < BOARD_HEIGHT; ++y) {
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			if (g_voidTiles[x][y]) featVoidBB.set(x, y);
+			if (st.board[x][y].hasWall) featWallBB.set(x, y);
+		}
+	}
+	for (const auto & p : st.players) {
+		if (p.health > 0 && p.x >= 0 && p.x < BOARD_WIDTH && p.y >= 0 && p.y < BOARD_HEIGHT) {
+			featOccBB.set(p.x, p.y);
+		}
+	}
+	g_losTable.ensureWallCache(featWallBB, featVoidBB);
+
 	auto fastTileLos = [&](int cx, int cy, int tx, int ty) -> bool {
 		if (cx == tx && cy == ty) return true;
 		if (st.board[tx][ty].hasWall) return false;
+		int cIdx = cy * BOARD_WIDTH + cx;
+		int tIdx = ty * BOARD_WIDTH + tx;
+		if (!g_losTable.wallClear[cIdx][tIdx]) return false;
+		Bitboard128 otherOcc = featOccBB;
+		if (cy * BOARD_WIDTH + cx < 64)
+			otherOcc.lo &= ~(1ULL << cIdx);
+		else
+			otherOcc.hi &= ~(1ULL << (cIdx - 64));
+		if (tIdx < 64)
+			otherOcc.lo &= ~(1ULL << tIdx);
+		else
+			otherOcc.hi &= ~(1ULL << (tIdx - 64));
+		if ((g_losTable.rayBoxBB[cIdx][tIdx] & otherOcc).empty()) return true;
 		int dx = tx - cx;
 		int dy = ty - cy;
 		if (std::abs(dx) <= 1 && std::abs(dy) <= 1) {
@@ -12568,35 +13498,28 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 
 	float bestKeyProximity = 0.0f;
 	if (myWiz && !st.floatingKeys.empty()) {
-		int bfsDist[BOARD_WIDTH][BOARD_HEIGHT];
-		for (int bx = 0; bx < BOARD_WIDTH; ++bx)
-			for (int by = 0; by < BOARD_HEIGHT; ++by)
-				bfsDist[bx][by] = 9999;
-		std::queue<glm::ivec2> kq;
-		kq.push({ myWiz->x, myWiz->y });
-		bfsDist[myWiz->x][myWiz->y] = 0;
-		const int kdx[4] = { 1, -1, 0, 0 }, kdy[4] = { 0, 0, 1, -1 };
-		while (!kq.empty()) {
-			glm::ivec2 c = kq.front();
-			kq.pop();
-			int nd = bfsDist[c.x][c.y] + 1;
-			for (int d = 0; d < 4; ++d) {
-				int nx = c.x + kdx[d], ny = c.y + kdy[d];
-				if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT || g_voidTiles[nx][ny]) continue;
-				if (!myWiz->inGhostForm && (st.board[nx][ny].hasWall || st.board[nx][ny].hasPlayer)) continue;
-				if (bfsDist[nx][ny] > nd) {
-					bfsDist[nx][ny] = nd;
-					kq.push({ nx, ny });
-				}
-			}
-		}
+		Bitboard128 keyPassable = ~featVoidBB;
+		if (!myWiz->inGhostForm) keyPassable = keyPassable & ~(featWallBB | featOccBB);
+		Bitboard128 kFrontier;
+		kFrontier.set(myWiz->x, myWiz->y);
+		Bitboard128 kVisited = kFrontier;
+		Bitboard128 kGoal[3];
 		for (const auto & k : st.floatingKeys) {
 			if (k.pos.x < 0 || k.pos.x >= BOARD_WIDTH || k.pos.y < 0 || k.pos.y >= BOARD_HEIGHT) continue;
-			int d = bfsDist[k.pos.x][k.pos.y];
-			if (d >= 9999) continue;
-			float tierBoost = (k.set == 1) ? 1.0f : (k.set == 2 ? 0.85f : 0.70f);
-			float prox = tierBoost * std::max(0.0f, 1.0f - (float)d / 20.0f);
-			bestKeyProximity = std::max(bestKeyProximity, prox);
+			int tier = std::clamp(k.set - 1, 0, 2);
+			kGoal[tier].set(k.pos.x, k.pos.y);
+		}
+		const float tierBoosts[3] = { 1.0f, 0.85f, 0.70f };
+		for (int d = 0; d < 20; ++d) {
+			for (int t = 0; t < 3; ++t) {
+				if (!(kFrontier & kGoal[t]).empty()) {
+					float prox = tierBoosts[t] * (1.0f - (float)d / 20.0f);
+					bestKeyProximity = std::max(bestKeyProximity, prox);
+				}
+			}
+			kFrontier = (kFrontier.dilate4() & keyPassable) & ~kVisited;
+			if (kFrontier.empty()) break;
+			kVisited = kVisited | kFrontier;
 		}
 	}
 	int unitsRemainingToAct = 0;
@@ -12968,6 +13891,16 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 
 float ValueNetwork::evaluateState(const SimState & st, int perspectiveOwnerID, const bool visibleTiles[BOARD_WIDTH][BOARD_HEIGHT]) const {
 	if (!loaded) return 0.0f;
+
+	// FAST PATH: If MageFightNNUE is loaded, evaluate in ~30 nanoseconds on CPU!
+	if (nnue.loaded) {
+		FastSimState fst;
+		fst.captureFrom(st);
+		MageFightNNUE::Accumulator acc;
+		nnue.refresh(acc, fst);
+		return nnue.evaluate(acc, perspectiveOwnerID);
+	}
+
 	if (isLegacy) {
 		std::array<float, kLegacyInputDim> feats;
 		extractLegacy434Features(st, perspectiveOwnerID, visibleTiles, feats);
@@ -12994,31 +13927,36 @@ float ValueNetwork::evaluatePolicyAndValue(const SimState & st, int perspectiveO
 	return evaluateForwardWithPolicy(feats, legalActionIds, outPriors);
 }
 
-static void recordAlphaZeroSample(const SimState & st, int ownerID, const bool visibleTiles[BOARD_WIDTH][BOARD_HEIGHT], const std::vector<std::pair<int, float>> & policyDist) {
+static void recordAlphaZeroSample(const SimState & st, int ownerID, const bool visibleTiles[BOARD_WIDTH][BOARD_HEIGHT], const std::vector<std::pair<int, float>> & policyDist, bool recordPolicy = true) {
 	if (!std::getenv("MAGEFIGHT_SELFPLAY") || std::getenv("MAGEFIGHT_ARENA") != nullptr) return;
-	// In FSP / Beam-sparring workers, only record policy targets for the Current Champion
+	// In FSP / Beam-sparring workers, only record samples for the Current Champion
 	if (g_fspOpponentOwner >= 0 && ownerID == g_fspOpponentOwner) return;
-	if (policyDist.empty()) return;
+	if (recordPolicy && policyDist.empty()) return;
 
 	SelfPlaySample s;
 	s.ownerID = ownerID;
+	s.turn = st.globalTurnCounter;
 	extractCompactFeatures(st, ownerID, visibleTiles, s.features);
 
-	std::vector<std::pair<int, float>> sortedDist = policyDist;
-	std::sort(sortedDist.begin(), sortedDist.end(), [](const auto & a, const auto & b) { return a.second > b.second; });
+	if (recordPolicy && !policyDist.empty()) {
+		std::vector<std::pair<int, float>> sortedDist = policyDist;
+		std::sort(sortedDist.begin(), sortedDist.end(), [](const auto & a, const auto & b) { return a.second > b.second; });
 
-	int count = std::min(kPolicyMaxStored, (int)sortedDist.size());
-	float sumProb = 0.0f;
-	for (int i = 0; i < count; ++i) {
-		s.policyIds[i] = (float)sortedDist[i].first;
-		s.policyProbs[i] = sortedDist[i].second;
-		sumProb += sortedDist[i].second;
+		int count = std::min(kPolicyMaxStored, (int)sortedDist.size());
+		float sumProb = 0.0f;
+		for (int i = 0; i < count; ++i) {
+			s.policyIds[i] = (float)sortedDist[i].first;
+			s.policyProbs[i] = sortedDist[i].second;
+			sumProb += sortedDist[i].second;
+		}
+		if (sumProb > 1e-6f) {
+			for (int i = 0; i < count; ++i)
+				s.policyProbs[i] /= sumProb;
+		}
+		s.numPolicy = count;
+	} else {
+		s.numPolicy = 0; // Value-only fast playout sample (KataGo playout-cap randomization)
 	}
-	if (sumProb > 1e-6f) {
-		for (int i = 0; i < count; ++i)
-			s.policyProbs[i] /= sumProb;
-	}
-	s.numPolicy = count;
 	s_selfPlayBuffer.push_back(std::move(s));
 }
 
@@ -13028,9 +13966,7 @@ static void recordSelfPlaySample(const SimState & st, int ownerID, const bool vi
 	(void)visibleTiles; // Gameplay samples are recorded directly by MCTS with policy targets
 }
 
-static void flushSelfPlayEpisode(int winnerID) {
-	const int prevFspOpp = g_fspOpponentOwner;
-	const bool wasFspGame = (prevFspOpp >= 0);
+static void flushSelfPlayEpisode(int winnerID, const EpisodeEndStats & endStats) {
 	if (g_fspOpponentOwner >= 0) {
 		g_fspOpponentOwner = 1 - g_fspOpponentOwner; // Swap P0/P1 seats every game for FSP
 	}
@@ -13041,8 +13977,8 @@ static void flushSelfPlayEpisode(int winnerID) {
 	}
 	const char * workerEnv = std::getenv("MAGEFIGHT_WORKER_ID");
 	std::string fileName = (workerEnv && workerEnv[0] != '\0')
-		? (std::string("Config/selfplay_az_") + workerEnv + ".bin")
-		: std::string("Config/selfplay_az.bin");
+		? (std::string("Config/selfplay_mfwd_") + workerEnv + ".bin")
+		: std::string("Config/selfplay_mfwd.bin");
 	std::string outPath = ofToDataPath(fileName, true);
 	std::filesystem::create_directories(std::filesystem::path(outPath).parent_path());
 	std::ofstream ofs(outPath, std::ios::binary | std::ios::app);
@@ -13051,25 +13987,29 @@ static void flushSelfPlayEpisode(int winnerID) {
 			static int s_w1Games = 0;
 			std::cout << "[Worker 1] Finished game #" << ++s_w1Games
 					  << " | winner=" << winnerID
+					  << " | turns=" << endStats.finalTurn
 					  << " | samples=" << s_selfPlayBuffer.size() << std::endl;
 		}
-		// Balanced stride across wins and losses so winning moves are preserved in equal proportion
-		size_t stride = 1;
-		if (winnerID == 2) {
-			stride = 4; // Subsample uninformative draws
-		}
-		// Reward faster wins, punish fast losses, and penalize draws (-0.35f) to keep the bot aggressive
-		const float finalTurnNorm = std::clamp(s_selfPlayBuffer.back().features[kGridFlatDim], 0.0f, 1.0f);
-		const float speedMag = std::clamp(1.0f - 0.50f * finalTurnNorm, 0.65f, 1.0f);
+		// Keep true empirical WDL distribution so P(Win/Draw/Loss) stays calibrated
+		const size_t stride = 1;
 		for (size_t i = 0; i < s_selfPlayBuffer.size(); i += stride) {
 			const auto & s = s_selfPlayBuffer[i];
-			float label = -0.35f; // Penalize stalemates: dragging out the game is bad!
+			// Pure WDL target (draw contempt lives in search, not in labels!)
+			float label = 0.0f;
 			if (winnerID != 2) {
-				label = (s.ownerID == winnerID) ? speedMag : -speedMag;
+				label = (s.ownerID == winnerID) ? 1.0f : -1.0f;
 			}
+			const int me = (s.ownerID == 0) ? 0 : 1;
+			const int opp = 1 - me;
+			float aux[kAuxDim];
+			aux[0] = std::clamp((float)(endStats.wizHP[me] - endStats.wizHP[opp]) / 30.0f, -1.0f, 1.0f);
+			aux[1] = std::clamp((float)(endStats.wizCards[me] - endStats.wizCards[opp]) / 30.0f, -1.0f, 1.0f);
+			aux[2] = std::clamp((float)(endStats.minionHP[me] - endStats.minionHP[opp]) / 30.0f, -1.0f, 1.0f);
+			aux[3] = std::clamp((float)std::max(0, endStats.finalTurn - s.turn) / (float)kMaxGameTurns, 0.0f, 1.0f);
 			float nPolF = (float)s.numPolicy;
 			ofs.write(reinterpret_cast<const char *>(s.features.data()), sizeof(float) * kValueNetInputDim);
 			ofs.write(reinterpret_cast<const char *>(&label), sizeof(float));
+			ofs.write(reinterpret_cast<const char *>(aux), sizeof(float) * kAuxDim);
 			ofs.write(reinterpret_cast<const char *>(&nPolF), sizeof(float));
 			ofs.write(reinterpret_cast<const char *>(s.policyIds.data()), sizeof(float) * kPolicyMaxStored);
 			ofs.write(reinterpret_cast<const char *>(s.policyProbs.data()), sizeof(float) * kPolicyMaxStored);
@@ -14541,7 +15481,20 @@ void ofApp::update() {
 	if (headless && isAIvsAI) {
 		for (int subStep = 0; subStep < 64; ++subStep) {
 			if (g_isGameOver) {
-				flushSelfPlayEpisode(g_winnerID);
+				EpisodeEndStats epStats;
+				epStats.finalTurn = globalTurnCounter;
+				for (const auto & p : players) {
+					if (p.health <= 0) continue;
+					int own = p.isMinion ? p.ownerID : p.playerID;
+					if (own < 0 || own > 1) continue;
+					if (!p.isMinion) {
+						epStats.wizHP[own] += p.health;
+						epStats.wizCards[own] += (int)(p.deck.size() + p.hand.size() + p.discardPile.size() + p.playedCardsPile.size());
+					} else {
+						epStats.minionHP[own] += p.health;
+					}
+				}
+				flushSelfPlayEpisode(g_winnerID, epStats);
 
 				if (std::getenv("MAGEFIGHT_ARENA") != nullptr) {
 					bool candIsP0 = (std::getenv("MAGEFIGHT_ARENA_SWAP") != nullptr);
@@ -42409,9 +43362,9 @@ void ofApp::simulationTick() {
 			bool wallBroken = (wallCount < s_minWalls);
 			if (wallBroken) s_minWalls = wallCount;
 
-			// Match self-play and Arena turn caps (34 turns) so games finish naturally instead of fake-drawing
+			// Match self-play, Arena, and MCTS terminal turn cap (kMaxGameTurns)
 			float realTimeElapsed = (s_headlessGameStartTime > 0.0f) ? (ofGetElapsedTimef() - s_headlessGameStartTime) : 0.0f;
-			if (globalTurnCounter >= 34 || realTimeElapsed > 180.0f) {
+			if (globalTurnCounter >= kMaxGameTurns || realTimeElapsed > 180.0f) {
 				g_isDraw = true;
 				g_isGameOver = true;
 				g_winnerID = 2; // Stalemate = Draw (penalized at -0.35f in training)
@@ -63996,32 +64949,137 @@ void ofApp::buildEnemyThreatMap(int enemyOwnerID, float outThreatMap[13][9]) {
 // =============================================================================
 // 2. TURN SEQUENCE PLANNER (IN-MEMORY BEAM SEARCH ON SimState)
 // =============================================================================
-static void simComputeReachableDist(const SimState & st, int startX, int startY, bool isGhost, int outDist[BOARD_WIDTH][BOARD_HEIGHT]) {
+static void simComputeReachableDist(const SimState & st, int startX, int startY, bool isGhost, int outDist[BOARD_WIDTH][BOARD_HEIGHT], int maxDist = 32) {
 	for (int x = 0; x < BOARD_WIDTH; ++x)
 		for (int y = 0; y < BOARD_HEIGHT; ++y)
 			outDist[x][y] = 9999;
 
 	if (startX < 0 || startX >= BOARD_WIDTH || startY < 0 || startY >= BOARD_HEIGHT) return;
-	std::queue<glm::ivec2> q;
-	q.push({ startX, startY });
 	outDist[startX][startY] = 0;
+	if (maxDist <= 0) return;
 
-	const int dx[4] = { 1, -1, 0, 0 };
-	const int dy[4] = { 0, 0, 1, -1 };
-	while (!q.empty()) {
-		glm::ivec2 c = q.front();
-		q.pop();
-		int nd = outDist[c.x][c.y] + 1;
-		for (int d = 0; d < 4; ++d) {
-			int nx = c.x + dx[d], ny = c.y + dy[d];
-			if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT) continue;
-			if (outDist[nx][ny] <= nd) continue;
-			if (g_voidTiles[nx][ny]) continue;
-			if (!isGhost && (st.board[nx][ny].hasWall || st.board[nx][ny].hasPlayer)) continue;
-			outDist[nx][ny] = nd;
-			q.push({ nx, ny });
+	Bitboard128 passable;
+	for (int y = 0; y < BOARD_HEIGHT; ++y) {
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			if (g_voidTiles[x][y]) continue;
+			if (!isGhost && (st.board[x][y].hasWall || st.board[x][y].hasPlayer)) continue;
+			passable.set(x, y);
 		}
 	}
+
+	Bitboard128 frontier;
+	frontier.set(startX, startY);
+	Bitboard128 visited = frontier;
+
+	for (int d = 1; d <= maxDist; ++d) {
+		frontier = (frontier.dilate4() & passable) & ~visited;
+		if (frontier.empty()) break;
+		visited = visited | frontier;
+		frontier.forEach([&](int x, int y) { outDist[x][y] = d; });
+	}
+}
+
+static uint64_t simZobristHash(const SimState & st) {
+	const ZobristTable & Z = getZobrist();
+	uint64_t h = 0;
+
+	for (int y = 0; y < BOARD_HEIGHT; ++y) {
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			if (st.board[x][y].hasWall) {
+				int ti = y * BOARD_WIDTH + x;
+				h ^= Z.wall[ti];
+				if (st.board[x][y].isMagicWall) h ^= Z.magicWall[ti];
+			}
+		}
+	}
+	for (const auto & k : st.floatingKeys) {
+		int ks = std::clamp(k.set - 1, 0, 2);
+		h ^= Z.key[ks][k.pos.y * BOARD_WIDTH + k.pos.x];
+	}
+
+	int activeOwner = 0;
+	if (st.currentPlayerIndex >= 0 && st.currentPlayerIndex < (int)st.players.size()) {
+		const Player & act = st.players[st.currentPlayerIndex];
+		activeOwner = std::clamp(act.isMinion ? act.ownerID : act.playerID, 0, 3);
+		h ^= Z.activeOwner[activeOwner];
+		if (act.isMinion) h ^= Z.activeIsMinion;
+		if (act.hasDrawnThisTurn) h ^= Z.drawnFlag;
+	}
+	h ^= Z.ap[std::clamp(st.currentAP, 0, 31)];
+	h ^= Z.turn[std::clamp(st.globalTurnCounter, 0, 63)];
+
+	for (const auto & p : st.players) {
+		if (p.health <= 0 || p.x < 0 || p.x >= BOARD_WIDTH || p.y < 0 || p.y >= BOARD_HEIGHT) continue;
+		int o = std::clamp(p.isMinion ? p.ownerID : p.playerID, 0, 3);
+		int sp = 0;
+		if (p.isKoboldKing)
+			sp = 1;
+		else if (p.isKobold)
+			sp = 2;
+		else if (p.isWolf)
+			sp = 3;
+		else if (p.isHellhound)
+			sp = 4;
+		else if (p.isDemon)
+			sp = 5;
+		else if (p.isSkeleton)
+			sp = 6;
+		else if (p.isGolem)
+			sp = 7;
+		else if (p.isAssistant)
+			sp = 8;
+		else if (p.isFaerie)
+			sp = 9;
+		else if (p.isMagicWallUnit)
+			sp = 10;
+		else if (p.isWallUnit)
+			sp = 11;
+
+		h ^= Z.unitTile[o][sp][p.y * BOARD_WIDTH + p.x];
+		h ^= Z.unitHp[o][std::clamp(p.health, 0, 39)];
+		int totalDef = p.block + p.ward + p.fortification + p.barrier + p.holyBlock;
+		h ^= Z.unitDef[o][std::clamp(totalDef, 0, 23)];
+		int fMask = (p.onFire ? 1 : 0) | (p.isPoisoned ? 2 : 0) | (p.isParalyzed ? 4 : 0)
+			| (p.inGhostForm ? 8 : 0);
+		h ^= Z.unitFlags[o][fMask];
+		if (p.inTortoiseForm) h ^= Z.unitExtraFlags[o][0];
+		if (p.replicateQueued) h ^= Z.unitExtraFlags[o][1];
+		if (p.nextAttackAddPoison) h ^= Z.unitExtraFlags[o][2];
+		if (p.nextTurnD10AP) h ^= Z.unitExtraFlags[o][3];
+		if (p.nextTurnExtraDraw) h ^= Z.unitExtraFlags[o][4];
+		if (p.hasRegeneration) h ^= Z.unitExtraFlags[o][5];
+		if (p.strengthenElementsTurnsRemaining > 0) h ^= Z.unitExtraFlags[o][6];
+		if (p.freeKickTurns > 0) h ^= Z.unitExtraFlags[o][7];
+		if (p.necroSkeletonBuffTurns > 0) h ^= Z.unitExtraFlags[o][8];
+		if (p.isMinion && p.summonedOnTurnCycle >= st.globalTurnCounter) h ^= Z.unitExtraFlags[o][9];
+		if (p.electricDamageDealtThisTurn) h ^= Z.unitExtraFlags[o][10];
+		if (p.fireDamageDealtThisTurn) h ^= Z.unitExtraFlags[o][11];
+		h ^= Z.unitBonusAP[o][std::clamp(p.nextTurnAPBonus, 0, 15)];
+		h ^= Z.unitLuck[o][std::clamp(p.luck, 0, 15)];
+		h ^= Z.unitFlurry[o][std::clamp(p.flurryOfFistsStacks, 0, 5)];
+		h ^= Z.unitBonusTurns[o][std::clamp(p.bonusTurns, 0, 5)];
+
+		int side = (o == activeOwner) ? 0 : 1;
+		uint8_t hc[kPolCards] = {}, dc[kPolCards] = {}, disc[kPolCards] = {};
+		for (const auto & c : p.hand) {
+			int cid = (int)c.type - 1;
+			if (cid >= 0 && cid < kPolCards && hc[cid] < 5) hc[cid]++;
+		}
+		for (const auto & c : p.deck) {
+			int cid = (int)c.type - 1;
+			if (cid >= 0 && cid < kPolCards && dc[cid] < 5) dc[cid]++;
+		}
+		for (const auto & c : p.discardPile) {
+			int cid = (int)c.type - 1;
+			if (cid >= 0 && cid < kPolCards && disc[cid] < 5) disc[cid]++;
+		}
+		for (int c = 0; c < kPolCards; ++c) {
+			if (hc[c]) h ^= Z.handCard[side][c][hc[c]];
+			if (dc[c]) h ^= Z.deckCard[side][c][dc[c]];
+			if (disc[c]) h ^= Z.discCard[side][c][disc[c]];
+		}
+	}
+	return h;
 }
 
 static bool simIsTileWall(const SimState & st, int x, int y) {
@@ -64033,6 +65091,19 @@ static bool simIsLosClear(const SimState & st, int cx, int cy, int tx, int ty, b
 	if (throughWalls) return true;
 	if (cx == tx && cy == ty) return true;
 	if (simIsTileWall(st, tx, ty)) return false;
+
+	// Fast-path: 1ns wall-cache check + 2-instruction empty-ray-box check
+	if (g_losTable.initialized) {
+		int cIdx = cy * BOARD_WIDTH + cx;
+		int tIdx = ty * BOARD_WIDTH + tx;
+		if (!g_losTable.wallClear[cIdx][tIdx]) return false;
+		Bitboard128 occ;
+		for (const auto & p : st.players) {
+			if (p.health <= 0 || (p.x == cx && p.y == cy) || (p.x == tx && p.y == ty)) continue;
+			occ.set(p.x, p.y);
+		}
+		if ((g_losTable.rayBoxBB[cIdx][tIdx] & occ).empty()) return true;
+	}
 
 	auto isObstacle = [&](int x, int y) -> bool {
 		if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT) return true;
@@ -64377,16 +65448,17 @@ static float simEvaluateState(const SimState & st, int aiOwnerID, int actorIdx, 
 	int keysRemaining = (int)st.floatingKeys.size();
 	score -= (float)keysRemaining * 120.0f;
 
-	// Clean Value Network fusion: the neural net decides positioning, fear, and trades!
+	// Clean Value Network fusion: isolate pure heuristic weight strictly to the BeamBot seat
+	const bool isPureBeamActor = (g_fspOpponentUseBeam && aiOwnerID == g_fspOpponentOwner);
+	if (isPureBeamActor) {
+		return score;
+	}
 	float hWeight = getAIHeuristicWeight();
 	const ValueNetwork * activeNet = getActiveValueNetForOwner(aiOwnerID);
-	const bool isPureBeamActor = (g_fspOpponentUseBeam && aiOwnerID == g_fspOpponentOwner);
 
-	if (!s_skipNetInBeam && !isPureBeamActor && activeNet->loaded && g_aiDifficulty >= 1) {
+	if (!s_skipNetInBeam && activeNet->loaded && g_aiDifficulty >= 1) {
 		float v = activeNet->evaluateState(st, aiOwnerID, visibleTiles);
-		// Even at hWeight = 0, keep basic combat physics (+30 HP, +12 def) so tactical combos resolve,
-		// while the Value Net provides the massive +/- 2500 swing on positional advantage!
-		score = score * std::max(0.20f, hWeight) + (v * 2500.0f);
+		score = score * hWeight + (v * 2500.0f);
 	}
 
 	(void)threatMap;
@@ -64397,7 +65469,141 @@ static float simEvaluateState(const SimState & st, int aiOwnerID, int actorIdx, 
 	return score;
 }
 
+static int simComputePassiveLuck(const SimState & st, int unitIdx) {
+	if (unitIdx < 0 || unitIdx >= (int)st.players.size()) return 0;
+	const Player & u = st.players[unitIdx];
+	int count = 0;
+	if (u.isSkeleton) {
+		for (const auto & o : st.players) {
+			if (!o.isMinion && o.playerID == u.ownerID && o.necroSkeletonBuffTurns > 0 && o.necroSharesLuck) {
+				int oIdx = (int)(&o - &st.players[0]);
+				count += o.luck + simComputePassiveLuck(st, oIdx);
+				break;
+			}
+		}
+	}
+	for (const auto & a : st.players) {
+		if (!a.isAssistant || a.health <= 0) continue;
+		int aSummoner = (a.directSummonerID != -1) ? a.directSummonerID : a.ownerID;
+		if (aSummoner != u.playerID) continue;
+		for (const auto & b : st.players) {
+			if (&a == &b || !b.isAssistant || b.health <= 0 || b.ownerID != a.ownerID) continue;
+			if (std::abs(a.x - b.x) + std::abs(a.y - b.y) == 1) count++;
+		}
+	}
+	for (const auto & c : u.deck) {
+		if (c.type == CARD_FOUR_LEAF_CLOVER) count++;
+	}
+	return count;
+}
+
+static int simEstimateDamage(const SimState & st, const Card & c, int casterIdx, const Player & target) {
+	if (casterIdx < 0 || casterIdx >= (int)st.players.size()) return 0;
+	const Player & caster = st.players[casterIdx];
+	int baseDmg = c.baseDamage;
+	int diceNum = c.damageDiceNum;
+	int diceSides = c.damageDiceSides;
+
+	switch (c.type) {
+	case CARD_MAGIC_BLAST:
+		baseDmg = 5;
+		break;
+	case CARD_WISDOM_BOON:
+		baseDmg = (int)caster.deck.size();
+		break;
+	case CARD_DRAIN_PUNCH: {
+		baseDmg = (c.baseDamage > 0) ? c.baseDamage : 2;
+		auto isHandAtk = [](CardType t) { return t == CARD_PUNCH || t == CARD_BASH || t == CARD_DRAIN_PUNCH || t == CARD_MASTER_FIST || t == CARD_FLURRY_OF_FISTS || t == CARD_GIANT_MAGIC_HAND || t == CARD_DOUBLE_HANDED || t == CARD_HAND_BLOCK; };
+		for (CardType ct : caster.cardsPlayedThisTurn)
+			if (isHandAtk(ct)) baseDmg += 2;
+		break;
+	}
+	case CARD_MASTER_FIST: {
+		baseDmg = c.baseDamage;
+		if (c.masterFistCountsAllZones) {
+			int count = 0;
+			for (const auto & dc : caster.deck)
+				if (dc.isHandRelated) count++;
+			for (const auto & hc : caster.hand)
+				if (hc.isHandRelated) count++;
+			for (const auto & pc : caster.discardPile)
+				if (pc.isHandRelated) count++;
+			for (const auto & plc : caster.playedCardsPile)
+				if (plc.isHandRelated) count++;
+			baseDmg += std::max(0, count - 1) * c.masterFistBasePerCard;
+		} else {
+			for (const auto & pc : caster.discardPile)
+				if (pc.isHandRelated) baseDmg += c.masterFistBasePerCard;
+		}
+		break;
+	}
+	case CARD_DEATH:
+		diceNum = (c.deathCheckDiceNum > 0) ? c.deathCheckDiceNum : 1;
+		diceSides = (c.deathCheckDiceSides > 0) ? c.deathCheckDiceSides : 20;
+		break;
+	case CARD_SHIELD_BASH:
+		baseDmg = caster.block + caster.ward + caster.fortification + caster.barrier + caster.holyBlock;
+		break;
+	default:
+		break;
+	}
+
+	if (baseDmg <= 0 && diceNum <= 0 && c.type != CARD_DEATH && c.type != CARD_SHIELD_BASH) return 0;
+
+	int luck = caster.luck + simComputePassiveLuck(st, casterIdx);
+	int expDice = (diceNum * (diceSides + 1)) / 2;
+	if (diceSides > 2 && diceNum > 0) {
+		expDice = g_modifierExperimentalBalancing
+			? std::min(diceNum * diceSides, expDice + luck)
+			: (expDice + diceNum * luck);
+	}
+	int dmg = baseDmg + caster.minionBonusDamage + expDice;
+	if (c.isHandRelated && caster.flurryOfFistsStacks > 0) dmg *= (1 + caster.flurryOfFistsStacks);
+
+	if (c.damageType == DAMAGE_HOLY) {
+		bool vuln = target.isHellhound || target.isDemon || target.isSkeleton || target.inGhostForm;
+		if (!vuln) {
+			for (const auto & tc : target.deck)
+				if (tc.type == CARD_VAMPIRE_BITE) {
+					vuln = true;
+					break;
+				}
+		}
+		if (!vuln) {
+			for (const auto & tc : target.discardPile)
+				if (tc.type == CARD_VAMPIRE_BITE) {
+					vuln = true;
+					break;
+				}
+		}
+		if (vuln) dmg *= 2;
+	}
+	if (c.damageType == DAMAGE_PIERCING) {
+		bool vuln = target.inTortoiseForm && target.tortoiseDoublePiercing;
+		if (!vuln) {
+			for (const auto & tc : target.deck)
+				if (tc.type == CARD_CALL_FOR_WOLVES) {
+					vuln = true;
+					break;
+				}
+		}
+		if (!vuln) {
+			for (const auto & tc : target.discardPile)
+				if (tc.type == CARD_CALL_FOR_WOLVES) {
+					vuln = true;
+					break;
+				}
+		}
+		if (vuln) dmg *= 2;
+	}
+	if (target.inGhostForm && (c.damageType == DAMAGE_PHYSICAL || c.damageType == DAMAGE_PIERCING)) {
+		dmg = target.ghostFormCard.formHalfPhysInsteadOfImmune ? (dmg / 2) : 0;
+	}
+	return dmg;
+}
+
 static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp * app, int aiOwnerID, int & outEstDamage) {
+	(void)app;
 	outEstDamage = 0;
 	const int meIdx = st.currentPlayerIndex;
 	if (meIdx < 0 || meIdx >= (int)st.players.size()) return false;
@@ -64454,12 +65660,23 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 		if (played.type == CARD_REPLICATE) me->replicateQueued = true;
 		if (played.type == CARD_ADD_POISON) me->nextAttackAddPoison = true;
 		if (played.type == CARD_FLURRY_OF_FISTS) me->flurryOfFistsStacks++;
-		if (played.type == CARD_FORM_OF_TORTOISE) me->inTortoiseForm = true;
+		if (played.type == CARD_FORM_OF_TORTOISE) {
+			me->inTortoiseForm = true;
+			me->tortoiseDamageTaken = 0;
+			me->tortoiseDoublePiercing = played.formDoublePiercing;
+			me->tortoiseFormCard = played;
+		}
 		if (played.type == CARD_FORM_OF_GHOST) {
 			me->inGhostForm = true;
+			me->ghostDamageTaken = 0;
+			me->ghostFormCard = played;
 			me->hasRegeneration = true;
 		}
-		if (played.type == CARD_STRENGTHEN_ELEMENTS) me->strengthenElementsTurnsRemaining = 3;
+		if (played.type == CARD_STRENGTHEN_ELEMENTS) {
+			me->strengthenElementsTurnsRemaining = 3;
+			me->strengthenFirstOnly = played.strengthenFirstOnly;
+			me->strengthenCopyCost = played.strengthenCopyCost;
+		}
 
 		int blk = played.blockAmount;
 		if (played.isHandRelated && me->flurryOfFistsStacks > 0) blk *= (1 + me->flurryOfFistsStacks);
@@ -64512,8 +65729,12 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			me->nextBasicAttackDiscount = 1;
 		}
 		if (played.type == CARD_HASTEN) {
-			me->nextTurnAPBonus += 5;
-			me->nextTurnD10AP = true;
+			if (played.extraAPDiceNextTurnNum > 0 && played.extraAPDiceNextTurnSides > 0) {
+				me->nextTurnAPBonus += (played.extraAPDiceNextTurnNum * (played.extraAPDiceNextTurnSides + 1)) / 2;
+			} else {
+				me->nextTurnD10AP = true;
+			}
+			if (played.extraDrawNextTurn > 0) me->nextTurnExtraDraw = true;
 		}
 		if (played.type == CARD_TIME_VORTEX) {
 			me->bonusTurns += 2;
@@ -64603,6 +65824,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			&& step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT) {
 			if (st.board[step.tx][step.ty].hasWall) {
 				st.board[step.tx][step.ty].hasWall = false;
+				g_losTable.initialized = false;
 			}
 			for (auto & p : st.players) {
 				if (p.health > 0 && p.isWallUnit && p.x == step.tx && p.y == step.ty && (p.isMinion ? p.ownerID : p.playerID) != aiOwnerID) {
@@ -64615,10 +65837,12 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 		if ((played.createsWall || played.createsMagicWall) && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT) {
 			st.board[step.tx][step.ty].hasWall = true;
 			st.board[step.tx][step.ty].isMagicWall = played.createsMagicWall;
+			g_losTable.initialized = false;
 		}
 		if (played.type == CARD_TRANSFORM_WALL && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT && st.board[step.tx][step.ty].hasWall) {
 			bool isMag = st.board[step.tx][step.ty].isMagicWall;
 			st.board[step.tx][step.ty].hasWall = false;
+			g_losTable.initialized = false;
 			Player m = {};
 			m.isMinion = true;
 			m.ownerID = aiOwnerID;
@@ -64653,6 +65877,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			if (canPush && (enemyBehind || !canPull)) {
 				st.board[step.tx][step.ty].hasWall = false;
 				st.board[pushX][pushY].hasWall = true;
+				g_losTable.initialized = false;
 				st.board[me->x][me->y].hasPlayer = false;
 				me->x = step.tx;
 				me->y = step.ty;
@@ -64668,6 +65893,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 				int oldMeX = me->x, oldMeY = me->y;
 				st.board[step.tx][step.ty].hasWall = false;
 				st.board[oldMeX][oldMeY].hasWall = true;
+				g_losTable.initialized = false;
 				st.board[oldMeX][oldMeY].hasPlayer = false;
 				me->x = pullX;
 				me->y = pullY;
@@ -64880,6 +66106,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			}
 		}
 
+		bool usedAddPoisonInAttack = false;
 		for (size_t ti = 0; ti < st.players.size(); ++ti) {
 			Player & tgt = st.players[ti];
 			if (tgt.health <= 0) continue;
@@ -64941,7 +66168,7 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 				}
 
 				DamageType effType = isMagicBoltSplash ? DAMAGE_ELECTRIC : played.damageType;
-				int rawDmg = isMagicBoltSplash ? 3 : app->getCardEstimatedDamage(played, *me, tgt);
+				int rawDmg = isMagicBoltSplash ? 3 : simEstimateDamage(st, played, meIdx, tgt);
 				if (isSecondPierceTarget) rawDmg /= 2;
 
 				// Magic Wall multipliers
@@ -64951,8 +66178,11 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 
 				int dmg = (int)std::round((float)rawDmg * hitProb);
 				if (me->nextAttackAddPoison && (effType == DAMAGE_PHYSICAL || effType == DAMAGE_PIERCING)) {
-					dmg += (int)std::round(3.0f * hitProb);
+					int pEst = me->addPoisonFlatDmg + (me->addPoisonDiceNum * (me->addPoisonDiceSides + 1)) / 2;
+					if (pEst <= 0) pEst = 3;
+					dmg += (int)std::round((float)pEst * hitProb);
 					if (hitProb >= 0.5f) tgt.isPoisoned = true;
+					usedAddPoisonInAttack = true;
 				}
 				if (played.type == CARD_SHOOT_ARROW && hitProb >= 0.45f) {
 					if (arrowPoppedType == CARD_FLAME_HIT) {
@@ -65051,11 +66281,31 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			}
 		}
 
+		if (usedAddPoisonInAttack) {
+			me->nextAttackAddPoison = false;
+			me->addPoisonTurnsRemaining = 0;
+			me->addPoisonFlatDmg = 0;
+			me->addPoisonDiceNum = 0;
+			me->addPoisonDiceSides = 0;
+		}
+		if (me->nextBasicAttackDiscount > 0 && (played.type == CARD_PUNCH || played.type == CARD_KICK || played.type == CARD_SLASH || played.type == CARD_STAB)) {
+			me->nextBasicAttackDiscount = 0;
+		}
 		if (me->replicateQueued && played.type != CARD_REPLICATE) {
 			me->replicateQueued = false;
 		} else {
 			me->discardPile.push_back(played);
 			me->hand.erase(me->hand.begin() + step.cardIdx);
+		}
+		if (me->strengthenElementsTurnsRemaining > 0
+			&& (played.damageType == DAMAGE_FIRE || played.damageType == DAMAGE_ELECTRIC)
+			&& played.type != CARD_STRENGTHEN_ELEMENTS
+			&& (!me->strengthenFirstOnly || !me->strengthenElementsUsedThisTurn)) {
+			me->strengthenElementsUsedThisTurn = true;
+			Card elemCopy = played;
+			if (me->strengthenCopyCost >= 0) elemCopy.cost = me->strengthenCopyCost;
+			elemCopy.isCopied = true;
+			me->hand.push_back(elemCopy);
 		}
 		me->cardsPlayedThisTurn.push_back(played.type);
 		return true;
@@ -65393,7 +66643,7 @@ ofApp::AITurnPlan ofApp::findBestTurnPlan(int actorIdx) {
 			bool lastWasMove = (!node.plan.steps.empty() && node.plan.steps.back().type == AIActionStep::STEP_MOVE);
 			if (!lastWasMove && st.currentAP >= 1) {
 				int distGrid[BOARD_WIDTH][BOARD_HEIGHT];
-				simComputeReachableDist(st, me.x, me.y, me.inGhostForm, distGrid);
+				simComputeReachableDist(st, me.x, me.y, me.inGhostForm, distGrid, st.currentAP);
 
 				std::vector<std::pair<float, glm::ivec2>> moveCandidates;
 				const float hW = getAIHeuristicWeight();
@@ -65576,7 +66826,7 @@ ofApp::AITurnPlan ofApp::findBestTurnPlan(int actorIdx) {
 
 				// 2. Enemy simulates movement (onto keys or adjacent to our wizard)
 				int oppDistGrid[BOARD_WIDTH][BOARD_HEIGHT];
-				simComputeReachableDist(postMyTurn, opp.x, opp.y, opp.inGhostForm, oppDistGrid);
+				simComputeReachableDist(postMyTurn, opp.x, opp.y, opp.inGhostForm, oppDistGrid, postMyTurn.currentAP);
 
 				for (const auto & k : postMyTurn.floatingKeys) {
 					int d = oppDistGrid[k.pos.x][k.pos.y];
@@ -65713,14 +66963,37 @@ static bool simCheckTerminalValue(const SimState & st, int perspectiveOwnerID, f
 		outValue = -1.0f;
 		return true;
 	}
-	if (st.globalTurnCounter >= 45) {
-		outValue = 0.0f; // Treated symmetrically as terminal draw; contempt is applied per-node in backprop
+	if (st.globalTurnCounter >= kMaxGameTurns) {
+		outValue = 0.0f; // Matches simulationTick() cap; contempt is applied per-node in backprop
 		return true;
 	}
 	return false;
 }
 
-static void simAdvanceTurn(SimState & st, std::mt19937 & rng, bool balancedMode) {
+struct FastSimRng {
+	uint64_t s;
+	explicit FastSimRng(uint64_t seed)
+		: s(seed ? seed : 0x9E3779B97F4A7C15ULL) { }
+	inline uint64_t nextU64() {
+		uint64_t z = (s += 0x9E3779B97F4A7C15ULL);
+		z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+		z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+		return z ^ (z >> 31);
+	}
+	inline int randInt(int lo, int hi) {
+		if (hi <= lo) return lo;
+		return lo + (int)(nextU64() % (uint64_t)(hi - lo + 1));
+	}
+	template <typename T>
+	inline void shuffleVec(std::vector<T> & v) {
+		for (int i = (int)v.size() - 1; i > 0; --i) {
+			int j = (int)(nextU64() % (uint64_t)(i + 1));
+			std::swap(v[i], v[j]);
+		}
+	}
+};
+
+static void simAdvanceTurn(SimState & st, FastSimRng & rng, bool balancedMode) {
 	if (st.players.empty()) return;
 
 	if (st.currentPlayerIndex >= 0 && st.currentPlayerIndex < (int)st.players.size()) {
@@ -65759,7 +67032,7 @@ static void simAdvanceTurn(SimState & st, std::mt19937 & rng, bool balancedMode)
 		if (ending.deck.empty() && !ending.discardPile.empty()) {
 			ending.deck = ending.discardPile;
 			ending.discardPile.clear();
-			std::shuffle(ending.deck.begin(), ending.deck.end(), rng);
+			rng.shuffleVec(ending.deck);
 		}
 	}
 
@@ -65802,7 +67075,7 @@ static void simAdvanceTurn(SimState & st, std::mt19937 & rng, bool balancedMode)
 			actor.health = std::min(actor.maxHealth, actor.health + 1);
 		}
 		if (actor.onFire) {
-			int fdmg = balancedMode ? 2 : std::uniform_int_distribution<int>(1, 6)(rng);
+			int fdmg = balancedMode ? 2 : rng.randInt(1, 6);
 			int absF = std::min(fdmg, actor.barrier + actor.ward);
 			actor.health = std::max(0, actor.health - (fdmg - absF));
 			if (!balancedMode && fdmg <= 2) actor.onFire = false;
@@ -65812,7 +67085,7 @@ static void simAdvanceTurn(SimState & st, std::mt19937 & rng, bool balancedMode)
 			}
 		}
 		if (actor.isPoisoned) {
-			int pdmg = std::max(0, std::uniform_int_distribution<int>(1, 6)(rng) - actor.poisonReduction);
+			int pdmg = std::max(0, rng.randInt(1, 6) - actor.poisonReduction);
 			int absP = std::min(pdmg, actor.barrier + actor.ward);
 			actor.health = std::max(0, actor.health - (pdmg - absP));
 			actor.poisonReduction++;
@@ -65830,7 +67103,7 @@ static void simAdvanceTurn(SimState & st, std::mt19937 & rng, bool balancedMode)
 			continue;
 		}
 		bool halfParalyzedAP = false;
-		if (actor.isParalyzed && std::uniform_int_distribution<int>(1, 2)(rng) == 1) {
+		if (actor.isParalyzed && rng.randInt(1, 2) == 1) {
 			if (!balancedMode) continue;
 			halfParalyzedAP = true;
 		}
@@ -65839,18 +67112,18 @@ static void simAdvanceTurn(SimState & st, std::mt19937 & rng, bool balancedMode)
 		actor.hasDrawnThisTurn = false;
 		int ap = 0;
 		if (actor.nextTurnD10AP) {
-			ap = std::uniform_int_distribution<int>(1, 10)(rng);
+			ap = rng.randInt(1, 10);
 			actor.nextTurnD10AP = false;
 		} else if (actor.isMinion) {
 			int n = (actor.minionAPDiceNum > 0) ? actor.minionAPDiceNum : 1;
 			int s = (actor.minionAPDiceSides > 0) ? actor.minionAPDiceSides : 6;
 			for (int d = 0; d < n; ++d)
-				ap += std::uniform_int_distribution<int>(1, s)(rng);
+				ap += rng.randInt(1, s);
 			ap += actor.minionAPFlatBonus;
 		} else if (balancedMode) {
-			ap = 2 + std::uniform_int_distribution<int>(1, 4)(rng);
+			ap = 2 + rng.randInt(1, 4);
 		} else {
-			ap = std::uniform_int_distribution<int>(1, 6)(rng);
+			ap = rng.randInt(1, 6);
 		}
 		ap += actor.luck + actor.nextTurnAPBonus;
 		if (halfParalyzedAP) ap /= 2;
@@ -65898,11 +67171,13 @@ static void simCollectLegalMctsActions(const SimState & st, int activeOwner, con
 	}
 
 	// 3. Playable Cards (deduplicate identical card types in hand)
-	std::set<int> seenCardTypes;
+	bool seenCardTypes[kPolCards + 2] = {};
 	for (int ci = 0; ci < (int)me.hand.size(); ++ci) {
 		if (failedCards && failedCards->count(ci)) continue;
 		const Card & card = me.hand[ci];
-		if (!seenCardTypes.insert((int)card.type).second) continue;
+		int cTypeIdx = std::clamp((int)card.type, 0, kPolCards + 1);
+		if (seenCardTypes[cTypeIdx]) continue;
+		seenCardTypes[cTypeIdx] = true;
 
 		int cost = getEffectiveCardCostForPlayer(me, card);
 		if (cost > st.currentAP) continue;
@@ -66035,8 +67310,10 @@ static void simCollectLegalMctsActions(const SimState & st, int activeOwner, con
 			}
 		}
 
-		std::sort(targets.begin(), targets.end(), [](const glm::ivec2 & a, const glm::ivec2 & b) { return (a.y != b.y) ? (a.y < b.y) : (a.x < b.x); });
-		targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+		if (targets.size() > 1) {
+			std::sort(targets.begin(), targets.end(), [](const glm::ivec2 & a, const glm::ivec2 & b) { return (a.y != b.y) ? (a.y < b.y) : (a.x < b.x); });
+			targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+		}
 
 		for (const auto & tPos : targets) {
 			MctsAction pa;
@@ -66053,7 +67330,7 @@ static void simCollectLegalMctsActions(const SimState & st, int activeOwner, con
 	// 4. All Reachable Move Destinations (No consecutive Move->Move loops; pruned purely by Policy Net + PW in MCTS)
 	if (allowMove && st.currentAP >= 1) {
 		int distGrid[BOARD_WIDTH][BOARD_HEIGHT];
-		simComputeReachableDist(st, me.x, me.y, me.inGhostForm, distGrid);
+		simComputeReachableDist(st, me.x, me.y, me.inGhostForm, distGrid, st.currentAP);
 		for (int y = 0; y < BOARD_HEIGHT; ++y) {
 			for (int x = 0; x < BOARD_WIDTH; ++x) {
 				int d = distGrid[x][y];
@@ -66079,7 +67356,91 @@ static void simCollectLegalMctsActions(const SimState & st, int activeOwner, con
 		outActions.push_back(ea);
 	}
 }
+// Exact Danihelka et al. (ICLR 2022) Gumbel Sequential Halving helper
+struct GumbelPlan {
+	std::vector<int> candidates; // Indices into rootActions
+	std::vector<float> gumbelNoise; // Gumbel(0, 1) per candidate
+	std::vector<int> phaseBudgets; // Sims per surviving candidate in each halving round
+};
 
+static GumbelPlan buildGumbelPlan(const std::vector<float> & priors, int totalSims, int maxM, std::mt19937 & rng) {
+	GumbelPlan plan;
+	int n = (int)priors.size();
+	if (n == 0) return plan;
+
+	std::uniform_real_distribution<float> u01(1e-6f, 1.0f - 1e-6f);
+	std::vector<std::pair<float, int>> scored;
+	scored.reserve(n);
+	std::vector<float> allG(n);
+	for (int i = 0; i < n; ++i) {
+		float g = -std::log(-std::log(u01(rng)));
+		allG[i] = g;
+		float logit = std::log(std::max(1e-6f, priors[i]));
+		scored.push_back({ g + logit, i });
+	}
+	std::sort(scored.begin(), scored.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
+
+	int m = std::min(n, std::max(2, maxM));
+	plan.candidates.reserve(m);
+	plan.gumbelNoise.reserve(m);
+	for (int i = 0; i < m; ++i) {
+		plan.candidates.push_back(scored[i].second);
+		plan.gumbelNoise.push_back(allG[scored[i].second]);
+	}
+
+	int rounds = std::max(1, (int)std::ceil(std::log2((double)m)));
+	int perRoundTotal = std::max(m, totalSims / rounds);
+	int curM = m;
+	for (int r = 0; r < rounds; ++r) {
+		plan.phaseBudgets.push_back(std::max(1, perRoundTotal / curM));
+		curM = (curM + 1) / 2;
+	}
+	return plan;
+}
+
+// Completed-Q target policy (guaranteed monotonic improvement over prior)
+static void buildGumbelPolicyTarget(
+	const std::vector<float> & priors,
+	const std::vector<int> & visits,
+	const std::vector<float> & valueSums,
+	float rootNetVal,
+	std::vector<float> & outTargetProbs) {
+	int n = (int)priors.size();
+	outTargetProbs.assign(n, 0.0f);
+	if (n == 0) return;
+
+	int maxVis = 0;
+	float wSumQ = 0.0f, wSumP = 0.0f;
+	for (int i = 0; i < n; ++i) {
+		if (visits[i] > maxVis) maxVis = visits[i];
+		if (visits[i] > 0) {
+			float q = valueSums[i] / (float)visits[i];
+			wSumQ += priors[i] * q;
+			wSumP += priors[i];
+		}
+	}
+	float vMix = (wSumP > 1e-6f) ? (wSumQ / wSumP) : rootNetVal;
+	constexpr float cVisit = 50.0f;
+	constexpr float cScale = 1.0f;
+	float mult = (cVisit + (float)maxVis) * cScale;
+
+	float maxLogit = -1e9f;
+	std::vector<float> improved(n);
+	for (int i = 0; i < n; ++i) {
+		float q = (visits[i] > 0) ? (valueSums[i] / (float)visits[i]) : vMix;
+		improved[i] = std::log(std::max(1e-6f, priors[i])) + mult * q;
+		maxLogit = std::max(maxLogit, improved[i]);
+	}
+	float sumE = 0.0f;
+	for (int i = 0; i < n; ++i) {
+		outTargetProbs[i] = std::exp(std::clamp(improved[i] - maxLogit, -20.0f, 0.0f));
+		sumE += outTargetProbs[i];
+	}
+	if (sumE > 1e-9f) {
+		for (float & p : outTargetProbs)
+			p /= sumE;
+	}
+}
 // =============================================================================
 // MAIN TACTICAL AI DECISION ENGINE
 // =============================================================================
@@ -67451,10 +68812,8 @@ void ofApp::thinkRuleBasedAI() {
 		}
 	}
 
-	// --- 4A-MCTS. LETHAL CHECK + PIMC MULTI-TREE ALPHAZERO MCTS ---
-	// BYPASS: Sub-turn MCTS cannot see past 2 AP without millions of rollouts.
-	// Use deep Turn-Sequence Beam Search evaluated by our trained Neural Net!
-	const bool forceBeamForThisOwner = true;
+	// --- 4A-MCTS. LETHAL CHECK + PIMC MULTI-TREE ALPHAZERO DAG-MCTS ---
+	const bool forceBeamForThisOwner = (g_fspOpponentUseBeam && activeID == g_fspOpponentOwner);
 	if (!forceBeamForThisOwner && g_aiDifficulty >= 2 && activeNet && activeNet->loaded && activeNet->hasPolicy) {
 		const bool isSelfPlay = (std::getenv("MAGEFIGHT_SELFPLAY") != nullptr && std::getenv("MAGEFIGHT_ARENA") == nullptr);
 		const bool isExplorer = isSelfPlay && g_isExplorerWorker;
@@ -67562,6 +68921,17 @@ void ofApp::thinkRuleBasedAI() {
 
 		SimState rootState;
 		rootState.captureFrom(board, players, floatingKeyInstances, graveyard, aiFocusIndex, currentAP, globalTurnCounter);
+
+		{
+			Bitboard128 wBB, vBB;
+			for (int y = 0; y < BOARD_HEIGHT; ++y) {
+				for (int x = 0; x < BOARD_WIDTH; ++x) {
+					if (g_voidTiles[x][y]) vBB.set(x, y);
+					if (rootState.board[x][y].hasWall) wBB.set(x, y);
+				}
+			}
+			g_losTable.ensureWallCache(wBB, vBB);
+		}
 
 		auto buildActionsAndPriors = [&](const SimState & st, const std::set<int> * failedFilter, bool allowMove, int forbidX, int forbidY, bool isRoot,
 										 std::vector<MctsAction> & outActions, std::vector<float> & outPriors, int & outOwner, float & outVal, bool & outTerm) {
@@ -67755,10 +69125,14 @@ void ofApp::thinkRuleBasedAI() {
 		if (!rootActions.empty()) {
 			const bool singleForcedAction = (rootActions.size() <= 1);
 			const bool isVsBeam = (g_fspOpponentUseBeam && std::getenv("MAGEFIGHT_ARENA_VS_BEAM") != nullptr);
-			const int numTrees = singleForcedAction ? 0 : (headless ? 2 : 4);
-			// 600 sims vs BeamBot (2x300), 400 in Arena (2x200), 1000 against humans (4x250), 200 in self-play (2x100)
-			const int simsPerTree = singleForcedAction ? 0 : (isVsBeam ? 300 : (isArenaMatch ? 200 : (headless ? 100 : 250)));
-			const int maxPlies = 48;
+			// KataGo Playout-Cap Randomization in self-play: 30% deep searches train policy+value, 70% fast searches train value
+			const bool isDeepSearch = !isSelfPlay || (std::uniform_real_distribution<float>(0.0f, 1.0f)(s_aiExploreRng) < 0.30f);
+			const int numTrees = singleForcedAction ? 0 : (headless ? (isDeepSearch ? 2 : 1) : 4);
+			const int simsPerTree = singleForcedAction ? 0
+													   : (isVsBeam ? 400
+																   : (isArenaMatch ? 280
+																				   : (isSelfPlay ? (isDeepSearch ? 280 : 64) : 480)));
+			const int maxPlies = 64; // Deeper horizon now that AVX2 + DAG-TT + Bitboard128 speed up each ply
 			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.35f : 1.25f);
 
 			std::vector<int> totalRootVisits(rootActions.size(), 0);
@@ -67767,10 +69141,21 @@ void ofApp::thinkRuleBasedAI() {
 
 			for (int treeIdx = 0; treeIdx < numTrees; ++treeIdx) {
 				uint32_t treeSeed = s_aiExploreRng();
+				// Determinize (shuffle decks) ONCE per tree instead of every single simulation
+				SimState detRootState = rootState;
+				{
+					FastSimRng detRng(treeSeed);
+					for (auto & p : detRootState.players) {
+						if (!p.deck.empty()) detRng.shuffleVec(p.deck);
+					}
+				}
+
 				std::vector<MctsNode> nodes;
 				nodes.reserve(simsPerTree + 4);
+				std::unordered_map<uint64_t, int> stateToNode; // DAG transposition table
+				stateToNode.reserve(simsPerTree * 2 + 16);
 				std::unordered_map<uint64_t, float> leafValueTT;
-				leafValueTT.reserve(256);
+				leafValueTT.reserve(simsPerTree + 16);
 
 				nodes.emplace_back();
 				nodes[0].ownerID = rootOwner;
@@ -67781,183 +69166,239 @@ void ofApp::thinkRuleBasedAI() {
 				nodes[0].visits.assign(rootActions.size(), 0);
 				nodes[0].valueSums.assign(rootActions.size(), 0.0f);
 				nodes[0].children.assign(rootActions.size(), -1);
+				const uint64_t rootHash = simZobristHash(detRootState);
+				stateToNode[rootHash] = 0;
 
-				if (isSelfPlay && nodes[0].actions.size() > 1) {
-					float dirEps = isExplorer ? 0.35f : 0.25f; // Standard AlphaZero Dirichlet mixing
-					std::gamma_distribution<float> gamma(0.30f, 1.0f);
-					std::vector<float> noise(nodes[0].actions.size(), 0.0f);
-					float nSum = 0.0f;
-					for (size_t i = 0; i < noise.size(); ++i) {
-						noise[i] = gamma(s_aiExploreRng);
-						nSum += noise[i];
-					}
-					if (nSum > 1e-6f) {
-						for (size_t i = 0; i < noise.size(); ++i) {
-							nodes[0].priors[i] = (1.0f - dirEps) * nodes[0].priors[i] + dirEps * (noise[i] / nSum);
-						}
-					}
+				// Gumbel AlphaZero Sequential Halving + DAG Transposition Table (single unified pass)
+				GumbelPlan gPlan = buildGumbelPlan(rootPriors, simsPerTree, std::min(16, (int)rootActions.size()), s_aiExploreRng);
+				std::vector<std::pair<int, float>> alive;
+				alive.reserve(gPlan.candidates.size());
+				for (size_t ci = 0; ci < gPlan.candidates.size(); ++ci) {
+					alive.push_back({ gPlan.candidates[ci], gPlan.gumbelNoise[ci] });
 				}
 
-				for (int sim = 0; sim < simsPerTree; ++sim) {
-					std::mt19937 detRng(treeSeed);
-					SimState simSt = rootState;
-					for (auto & p : simSt.players) {
-						if (!p.deck.empty()) std::shuffle(p.deck.begin(), p.deck.end(), detRng);
+				auto applyMctsAction = [&](SimState & simSt, const MctsAction & act, int ownerID, bool & outNextLastWasMove) -> bool {
+					outNextLastWasMove = false;
+					if (act.kind == MctsAction::ACT_END_TURN) {
+						uint64_t turnSeed = (uint64_t)treeSeed ^ ((uint64_t)simSt.globalTurnCounter * 2654435761u) ^ ((uint64_t)simSt.currentPlayerIndex * 1103515245u);
+						FastSimRng turnRng(turnSeed);
+						simAdvanceTurn(simSt, turnRng, g_modifierExperimentalBalancing);
+						return true;
 					}
-
-					std::vector<std::pair<int, int>> path;
-					int curNode = 0;
-					float leafVal = 0.0f;
-					int leafOwner = rootOwner;
-					bool terminated = false;
-
-					for (int ply = 0; ply < maxPlies; ++ply) {
-						MctsNode & nd = nodes[curNode];
-						if (nd.actions.empty()) {
-							terminated = simCheckTerminalValue(simSt, nd.ownerID, leafVal);
-							if (!terminated) leafVal = activeNet->evaluateState(simSt, nd.ownerID, aiVisible);
-							leafOwner = nd.ownerID;
-							break;
-						}
-
-						int maxAllowedEdges = (int)nd.actions.size();
-						if (curNode > 0) {
-							maxAllowedEdges = std::min((int)nd.actions.size(), 4 + (int)(2.0f * std::sqrt((float)nd.totalVisits)));
-						}
-
-						float visitedSum = 0.0f;
-						int visitedCnt = 0;
-						for (int e = 0; e < maxAllowedEdges; ++e) {
-							if (nd.visits[e] > 0) {
-								visitedSum += nd.valueSums[e];
-								visitedCnt += nd.visits[e];
+					if (act.kind == MctsAction::ACT_DRAW) {
+						if (simSt.currentPlayerIndex >= 0 && simSt.currentPlayerIndex < (int)simSt.players.size()) {
+							Player & dp = simSt.players[simSt.currentPlayerIndex];
+							int bDraw = dp.isDemon ? 3 : 2;
+							int extraCycle = dp.nextTurnExtraDrawSetOnCycle & 0xFFFF;
+							int extraCnt = (dp.nextTurnExtraDrawSetOnCycle >> 16) & 0xFFFF;
+							if (dp.nextTurnExtraDraw && simSt.globalTurnCounter > extraCycle) {
+								bDraw += (extraCnt > 0 ? extraCnt : 1);
+								dp.nextTurnExtraDraw = false;
+								dp.nextTurnExtraDrawSetOnCycle = -1;
 							}
-						}
-						float fpuVal = (visitedCnt > 0) ? std::clamp((visitedSum / (float)visitedCnt) - 0.15f, -0.80f, 0.50f) : -0.15f;
-
-						int bestEdge = 0;
-						float bestPuct = -1e9f;
-						float sqrtN = std::sqrt((float)std::max(1, nd.totalVisits));
-						for (int e = 0; e < maxAllowedEdges; ++e) {
-							float q = (nd.visits[e] > 0) ? (nd.valueSums[e] / (float)nd.visits[e]) : fpuVal;
-							float u = cPuct * nd.priors[e] * sqrtN / (1.0f + (float)nd.visits[e]);
-							if (q + u > bestPuct) {
-								bestPuct = q + u;
-								bestEdge = e;
+							for (int d = 0; d < bDraw; ++d) {
+								if (dp.deck.empty() && !dp.discardPile.empty()) {
+									dp.deck = dp.discardPile;
+									dp.discardPile.clear();
+									FastSimRng drawRng((uint64_t)treeSeed ^ ((uint64_t)simSt.globalTurnCounter * 0x85EBCA6Bu) ^ (uint64_t)dp.playerID);
+									drawRng.shuffleVec(dp.deck);
+								}
+								if (!dp.deck.empty()) {
+									dp.hand.push_back(dp.deck.back());
+									dp.deck.pop_back();
+								}
 							}
+							dp.hasDrawnThisTurn = true;
 						}
+						return true;
+					}
+					if (act.kind == MctsAction::ACT_REROLL) {
+						if (act.tx >= 0 && act.tx < (int)simSt.players.size()) {
+							simSt.players[act.tx].assistantRerollUsedThisTurn = true;
+							FastSimRng rerollRng((uint64_t)treeSeed ^ ((uint64_t)simSt.globalTurnCounter * 2654435761u) ^ 0x517cc1b7u);
+							simSt.currentAP += rerollRng.randInt(1, 4);
+						}
+						return true;
+					}
+					AIActionStep step;
+					step.type = (act.kind == MctsAction::ACT_MOVE) ? AIActionStep::STEP_MOVE : AIActionStep::STEP_PLAY_CARD;
+					step.cardIdx = act.cardIdx;
+					step.tx = act.tx;
+					step.ty = act.ty;
+					step.apCost = act.apCost;
+					int estD = 0;
+					bool ok = simApplyStep(simSt, step, this, ownerID, estD);
+					outNextLastWasMove = (act.kind == MctsAction::ACT_MOVE);
+					return ok;
+				};
 
-						path.push_back({ curNode, bestEdge });
-						const MctsAction & act = nd.actions[bestEdge];
+				const float drawContempt = getDrawContempt();
+				uint64_t pathHashes[66];
 
-						bool applied = true;
-						bool nextLastWasMove = false;
-						if (act.kind == MctsAction::ACT_END_TURN) {
-							uint32_t turnSeed = treeSeed ^ ((uint32_t)simSt.globalTurnCounter * 2654435761u) ^ ((uint32_t)simSt.currentPlayerIndex * 1103515245u);
-							std::mt19937 turnRng(turnSeed);
-							simAdvanceTurn(simSt, turnRng, g_modifierExperimentalBalancing);
-						} else if (act.kind == MctsAction::ACT_DRAW) {
-							if (simSt.currentPlayerIndex >= 0 && simSt.currentPlayerIndex < (int)simSt.players.size()) {
-								Player & dp = simSt.players[simSt.currentPlayerIndex];
-								int bDraw = dp.isDemon ? 3 : 2;
-								for (int d = 0; d < bDraw; ++d) {
-									if (dp.deck.empty() && !dp.discardPile.empty()) {
-										dp.deck = dp.discardPile;
-										dp.discardPile.clear();
-										std::mt19937 drawRng(treeSeed ^ ((uint32_t)simSt.globalTurnCounter * 0x85EBCA6Bu) ^ (uint32_t)dp.playerID);
-										std::shuffle(dp.deck.begin(), dp.deck.end(), drawRng);
+				for (int budget : gPlan.phaseBudgets) {
+					for (const auto & alivePair : alive) {
+						const int candIdx = alivePair.first;
+						for (int step = 0; step < budget; ++step) {
+							SimState simSt = detRootState;
+							std::vector<std::pair<int, int>> path;
+							path.reserve(maxPlies);
+							int pathHashLen = 0;
+							pathHashes[pathHashLen++] = rootHash;
+
+							int curNode = 0;
+							float leafVal = 0.0f;
+							int leafOwner = rootOwner;
+							bool terminated = false;
+
+							for (int ply = 0; ply < maxPlies; ++ply) {
+								MctsNode & nd = nodes[curNode];
+								if (nd.actions.empty()) {
+									terminated = simCheckTerminalValue(simSt, nd.ownerID, leafVal);
+									if (!terminated) leafVal = activeNet->evaluateState(simSt, nd.ownerID, aiVisible);
+									leafOwner = nd.ownerID;
+									break;
+								}
+
+								int bestEdge = candIdx;
+								if (ply > 0) {
+									int maxAllowedEdges = std::min((int)nd.actions.size(), 4 + (int)(2.0f * std::sqrt((float)nd.totalVisits)));
+									float visitedSum = 0.0f;
+									int visitedCnt = 0;
+									for (int e = 0; e < maxAllowedEdges; ++e) {
+										if (nd.visits[e] > 0) {
+											visitedSum += nd.valueSums[e];
+											visitedCnt += nd.visits[e];
+										}
 									}
-									if (!dp.deck.empty()) {
-										dp.hand.push_back(dp.deck.back());
-										dp.deck.pop_back();
+									float fpuVal = (visitedCnt > 0) ? std::clamp((visitedSum / (float)visitedCnt) - 0.15f, -0.80f, 0.50f) : -0.15f;
+									float sqrtN = std::sqrt((float)std::max(1, nd.totalVisits));
+									float bestPuct = -1e9f;
+									bestEdge = 0;
+									for (int e = 0; e < maxAllowedEdges; ++e) {
+										float q = (nd.visits[e] > 0) ? (nd.valueSums[e] / (float)nd.visits[e]) : fpuVal;
+										float u = cPuct * nd.priors[e] * sqrtN / (1.0f + (float)nd.visits[e]);
+										if (q + u > bestPuct) {
+											bestPuct = q + u;
+											bestEdge = e;
+										}
 									}
 								}
-								dp.hasDrawnThisTurn = true;
+
+								path.push_back({ curNode, bestEdge });
+								const MctsAction & act = nd.actions[bestEdge];
+								bool nextLastWasMove = false;
+								if (!applyMctsAction(simSt, act, nd.ownerID, nextLastWasMove)) {
+									leafOwner = nd.ownerID;
+									leafVal = -0.5f;
+									break;
+								}
+
+								if (act.kind != MctsAction::ACT_END_TURN && !hasZeroCostActionLeft(simSt)) {
+									uint64_t turnSeed = (uint64_t)treeSeed ^ ((uint64_t)simSt.globalTurnCounter * 2654435761u) ^ ((uint64_t)simSt.currentPlayerIndex * 1103515245u);
+									FastSimRng turnRng(turnSeed);
+									simAdvanceTurn(simSt, turnRng, g_modifierExperimentalBalancing);
+									nextLastWasMove = false;
+								}
+
+								int childOwner = nd.ownerID;
+								if (simSt.currentPlayerIndex >= 0 && simSt.currentPlayerIndex < (int)simSt.players.size()) {
+									const Player & cp = simSt.players[simSt.currentPlayerIndex];
+									childOwner = cp.isMinion ? cp.ownerID : cp.playerID;
+								}
+								leafOwner = childOwner;
+
+								if (simCheckTerminalValue(simSt, leafOwner, leafVal)) {
+									terminated = true;
+									break;
+								}
+
+								const uint64_t childHash = simZobristHash(simSt);
+								bool isCycle = false;
+								for (int hi = 0; hi < pathHashLen; ++hi) {
+									if (pathHashes[hi] == childHash) {
+										isCycle = true;
+										break;
+									}
+								}
+								if (isCycle) {
+									terminated = true;
+									leafVal = 0.0f;
+									break;
+								}
+								pathHashes[pathHashLen++] = childHash;
+
+								int nextNode = nd.children[bestEdge];
+								if (nextNode < 0) {
+									auto ttNodeIt = stateToNode.find(childHash);
+									if (ttNodeIt != stateToNode.end()) {
+										nextNode = ttNodeIt->second;
+										nd.children[bestEdge] = nextNode;
+										// Continue descending through the transposition node instead of stopping at a stale leaf value
+									} else {
+										nextNode = (int)nodes.size();
+										nd.children[bestEdge] = nextNode;
+										stateToNode[childHash] = nextNode;
+										nodes.emplace_back();
+										nodes[nextNode].lastWasMove = nextLastWasMove;
+										buildActionsAndPriors(simSt, nullptr, !nextLastWasMove, -1, -1, false,
+											nodes[nextNode].actions, nodes[nextNode].priors, nodes[nextNode].ownerID, leafVal, terminated);
+										nodes[nextNode].visits.assign(nodes[nextNode].actions.size(), 0);
+										nodes[nextNode].valueSums.assign(nodes[nextNode].actions.size(), 0.0f);
+										nodes[nextNode].children.assign(nodes[nextNode].actions.size(), -1);
+										nodes[nextNode].expanded = true;
+										leafValueTT[childHash] = leafVal;
+										break;
+									}
+								}
+								curNode = nextNode;
+								if (ply == maxPlies - 1) {
+									auto ttIt = leafValueTT.find(childHash);
+									if (ttIt != leafValueTT.end()) {
+										leafVal = ttIt->second;
+									} else {
+										leafVal = activeNet->evaluateState(simSt, leafOwner, aiVisible);
+										leafValueTT[childHash] = leafVal;
+									}
+								}
 							}
-						} else if (act.kind == MctsAction::ACT_REROLL) {
-							if (act.tx >= 0 && act.tx < (int)simSt.players.size()) {
-								simSt.players[act.tx].assistantRerollUsedThisTurn = true;
-								std::mt19937 rerollRng(treeSeed ^ ((uint32_t)simSt.globalTurnCounter * 2654435761u) ^ 0x517cc1b7u);
-								simSt.currentAP += std::uniform_int_distribution<int>(1, 6)(rerollRng);
-							}
-						} else {
-							AIActionStep step;
-							step.type = (act.kind == MctsAction::ACT_MOVE) ? AIActionStep::STEP_MOVE : AIActionStep::STEP_PLAY_CARD;
-							step.cardIdx = act.cardIdx;
-							step.tx = act.tx;
-							step.ty = act.ty;
-							step.apCost = act.apCost;
-							int estD = 0;
-							applied = simApplyStep(simSt, step, this, nd.ownerID, estD);
-							nextLastWasMove = (act.kind == MctsAction::ACT_MOVE);
-						}
 
-						if (!applied) {
-							leafOwner = nd.ownerID;
-							leafVal = -0.5f;
-							break;
-						}
-
-						if (act.kind != MctsAction::ACT_END_TURN && !hasZeroCostActionLeft(simSt)) {
-							uint32_t turnSeed = treeSeed ^ ((uint32_t)simSt.globalTurnCounter * 2654435761u) ^ ((uint32_t)simSt.currentPlayerIndex * 1103515245u);
-							std::mt19937 turnRng(turnSeed);
-							simAdvanceTurn(simSt, turnRng, g_modifierExperimentalBalancing);
-							nextLastWasMove = false;
-						}
-
-						int childOwner = nd.ownerID;
-						if (simSt.currentPlayerIndex >= 0 && simSt.currentPlayerIndex < (int)simSt.players.size()) {
-							const Player & cp = simSt.players[simSt.currentPlayerIndex];
-							childOwner = cp.isMinion ? cp.ownerID : cp.playerID;
-						}
-						leafOwner = childOwner;
-
-						if (simCheckTerminalValue(simSt, leafOwner, leafVal)) {
-							terminated = true;
-							break;
-						}
-
-						int nextNode = nd.children[bestEdge];
-						if (nextNode < 0) {
-							nextNode = (int)nodes.size();
-							nd.children[bestEdge] = nextNode;
-							nodes.emplace_back();
-							nodes[nextNode].lastWasMove = nextLastWasMove;
-							buildActionsAndPriors(simSt, nullptr, !nextLastWasMove, -1, -1, false,
-								nodes[nextNode].actions, nodes[nextNode].priors, nodes[nextNode].ownerID, leafVal, terminated);
-							nodes[nextNode].visits.assign(nodes[nextNode].actions.size(), 0);
-							nodes[nextNode].valueSums.assign(nodes[nextNode].actions.size(), 0.0f);
-							nodes[nextNode].children.assign(nodes[nextNode].actions.size(), -1);
-							nodes[nextNode].expanded = true;
-
-							uint64_t ttKey = simHashState(simSt) ^ ((uint64_t)nodes[nextNode].ownerID * 0x9E3779B97F4A7C15ULL);
-							leafValueTT[ttKey] = leafVal;
-							break;
-						}
-						curNode = nextNode;
-						if (ply == maxPlies - 1) {
-							uint64_t ttKey = simHashState(simSt) ^ ((uint64_t)leafOwner * 0x9E3779B97F4A7C15ULL);
-							auto ttIt = leafValueTT.find(ttKey);
-							if (ttIt != leafValueTT.end()) {
-								leafVal = ttIt->second;
-							} else {
-								leafVal = activeNet->evaluateState(simSt, leafOwner, aiVisible);
-								leafValueTT[ttKey] = leafVal;
+							const bool isTerminalDraw = terminated && (std::abs(leafVal) < 0.001f);
+							const float vFromRoot = (leafOwner == rootOwner) ? leafVal : -leafVal;
+							for (int k = (int)path.size() - 1; k >= 0; --k) {
+								int nI = path[k].first;
+								int eI = path[k].second;
+								MctsNode & nd = nodes[nI];
+								float vForNode = isTerminalDraw ? drawContempt : ((nd.ownerID == rootOwner) ? vFromRoot : -vFromRoot);
+								nd.totalVisits++;
+								nd.visits[eI]++;
+								nd.valueSums[eI] += vForNode;
 							}
 						}
 					}
 
-					const bool isTerminalDraw = terminated && (std::abs(leafVal) < 0.001f);
-					float vFromRoot = (leafOwner == rootOwner) ? leafVal : -leafVal;
-					for (int k = (int)path.size() - 1; k >= 0; --k) {
-						int nIdx = path[k].first;
-						int eIdx = path[k].second;
-						MctsNode & nd = nodes[nIdx];
-						// Stricter symmetric draw contempt: penalizes passive stalling in favor of proactive play
-						float vForNode = isTerminalDraw ? -0.50f : ((nd.ownerID == rootOwner) ? vFromRoot : -vFromRoot);
-						nd.totalVisits++;
-						nd.visits[eIdx]++;
-						nd.valueSums[eIdx] += vForNode;
+					// Sequential Halving (preserves each candidate's original Gumbel noise!)
+					int maxVis = 0;
+					for (int v : nodes[0].visits)
+						maxVis = std::max(maxVis, v);
+					constexpr float cVisit = 50.0f;
+					constexpr float cScale = 1.0f;
+					const float scoreMult = (cVisit + (float)maxVis) * cScale;
+
+					std::vector<std::tuple<float, int, float>> ranked;
+					ranked.reserve(alive.size());
+					for (const auto & alivePair : alive) {
+						int cIdx = alivePair.first;
+						float gNoise = alivePair.second;
+						float q = (nodes[0].visits[cIdx] > 0) ? (nodes[0].valueSums[cIdx] / (float)nodes[0].visits[cIdx]) : -0.15f;
+						float score = gNoise + std::log(std::max(1e-6f, nodes[0].priors[cIdx])) + scoreMult * q;
+						ranked.push_back({ score, cIdx, gNoise });
+					}
+					std::sort(ranked.begin(), ranked.end(), [](const auto & a, const auto & b) { return std::get<0>(a) > std::get<0>(b); });
+
+					int keepCount = std::max(1, ((int)alive.size() + 1) / 2);
+					alive.clear();
+					for (int i = 0; i < keepCount; ++i) {
+						alive.push_back({ std::get<1>(ranked[i]), std::get<2>(ranked[i]) });
 					}
 				}
 
@@ -67968,48 +69409,31 @@ void ofApp::thinkRuleBasedAI() {
 				}
 			}
 
+			// Build Completed-Q target policy (guaranteed monotonic improvement over prior)
+			std::vector<float> completedQProbs;
+			buildGumbelPolicyTarget(rootPriors, totalRootVisits, totalRootValueSums, rootNetVal, completedQProbs);
+
 			std::vector<std::pair<int, float>> policyDist;
 			policyDist.reserve(rootActions.size());
-			float sumVis = (float)std::max(1, grandTotalVisits);
-			int bestIdx = 0;
-			int bestVis = -1;
+			int chosenIdx = 0;
+			int bestVisits = -1;
 			float bestQ = -1e9f;
 			for (size_t i = 0; i < rootActions.size(); ++i) {
-				float p = (grandTotalVisits > 0) ? ((float)totalRootVisits[i] / sumVis) : (1.0f / (float)rootActions.size());
-				policyDist.push_back({ rootActions[i].policyId, p });
-				float q = (totalRootVisits[i] > 0) ? (totalRootValueSums[i] / (float)totalRootVisits[i]) : -1e9f;
-				if (totalRootVisits[i] > bestVis || (totalRootVisits[i] == bestVis && q > bestQ)) {
-					bestVis = totalRootVisits[i];
+				policyDist.push_back({ rootActions[i].policyId, completedQProbs[i] });
+				int vis = totalRootVisits[i];
+				float q = (vis > 0) ? (totalRootValueSums[i] / (float)vis) : -1e9f;
+				if (vis > bestVisits || (vis == bestVisits && q > bestQ)) {
+					bestVisits = vis;
 					bestQ = q;
-					bestIdx = (int)i;
+					chosenIdx = (int)i;
 				}
 			}
-
-			int chosenIdx = bestIdx;
-			if (isSelfPlay && sumVis > 1.0f) {
-				if (isExplorer && rootActions.size() > 1 && std::uniform_real_distribution<float>(0.0f, 1.0f)(s_aiExploreRng) < 0.06f) {
-					chosenIdx = std::uniform_int_distribution<int>(0, (int)rootActions.size() - 1)(s_aiExploreRng);
-				} else if (globalTurnCounter <= 6) {
-					// Opening phase (turns 1-6): True proportional visit sampling (T = 1.0)
-					std::vector<float> weights(rootActions.size(), 0.0f);
-					for (size_t i = 0; i < rootActions.size(); ++i) {
-						weights[i] = (float)totalRootVisits[i];
-					}
-					std::discrete_distribution<int> dist(weights.begin(), weights.end());
-					chosenIdx = dist(s_aiExploreRng);
-				} else if (globalTurnCounter <= 12) {
-					// Mid-game transition (turns 7-12): Mild temperature (T ≈ 0.67) to favor winning lines
-					std::vector<float> weights(rootActions.size(), 0.0f);
-					for (size_t i = 0; i < rootActions.size(); ++i) {
-						weights[i] = std::pow((float)totalRootVisits[i], 1.5f);
-					}
-					std::discrete_distribution<int> dist(weights.begin(), weights.end());
-					chosenIdx = dist(s_aiExploreRng);
-				}
-				// Turns 13+: Pure greedy (T -> 0), executes bestIdx directly to secure the win/finish
+			if (isSelfPlay && !isArenaMatch && rootActions.size() > 1 && (globalTurnCounter < 4 || isExplorer)) {
+				std::discrete_distribution<int> moveDist(completedQProbs.begin(), completedQProbs.end());
+				chosenIdx = moveDist(s_aiExploreRng);
 			}
 
-			recordAlphaZeroSample(rootState, activeID, aiVisible, policyDist);
+			recordAlphaZeroSample(rootState, activeID, aiVisible, policyDist, isDeepSearch);
 
 			const MctsAction & chosenAct = rootActions[chosenIdx];
 			if (chosenAct.kind == MctsAction::ACT_DRAW) {
