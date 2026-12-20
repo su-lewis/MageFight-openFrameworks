@@ -7,18 +7,18 @@ import shutil
 import struct
 import subprocess
 import time
-import math
 
 EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
-NUM_WORKERS = 14
-SELFPLAY_SECONDS = 240        # Collect ~45k-60k fresh samples per generation across 14 workers
-ARENA_WORKERS = 14
-ARENA_GAMES_PER_WORKER = 10   # 140 paired games total (70 pairs)
-PROMOTE_MIN_Z = 1.40          # Require ~92% one-sided statistical confidence
-PROMOTE_MIN_DECISIVE = 44     # Minimum decisive games before promotion
-PROMOTE_MIN_LEAD = 8          # Require at least +8 net win lead
-BENCHMARK_EVERY = 5
-HISTORY_KEEP = 6              # Keep 6 generations for responsive policy evolution
+NUM_WORKERS = 8               # Match 9800X3D physical cores (use 6 for ultra-quiet)
+SELFPLAY_SECONDS = 210        # ~3.5 min self-play per generation
+ARENA_WORKERS = 8
+ARENA_GAMES_PER_WORKER = 16   # 128 paired games total (64 pairs) — cleaner signal, still < old power
+ARENA_EVERY = 2               # Train 2x as fast per Arena pass (now accumulates properly!)
+PROMOTE_MIN_Z = 1.15          # ~87% one-sided confidence
+PROMOTE_MIN_DECISIVE = 56     # Minimum decisive games before promotion
+PROMOTE_MIN_LEAD = 8          # (Unused when enforcing strict z-score below)
+BENCHMARK_EVERY = 6
+HISTORY_KEEP = 5              # ~80-90k sample pool for smoother Val V (CPU train is still ~4s)
 
 EXPECTED_MFAZ_HDR = (13, 9, 48, 947, 32, 4, 256, 128, 16, 70)
 INPUT_DIM = 6563
@@ -79,6 +79,7 @@ def run_generation(gen: int):
     # Harvest worker bins and append cleanly to a generation history buffer
     worker_files = sorted(glob.glob("bin/data/Config/selfplay_az_[0-9]*.bin"))
     if worker_files:
+        random.shuffle(worker_files)
         hist_name = f"bin/data/Config/selfplay_az_hist_{int(time.time())}.bin"
         with open(hist_name, "wb") as hf:
             for wf in worker_files:
@@ -128,12 +129,13 @@ def run_generation(gen: int):
             env["MAGEFIGHT_WORKER_ID"] = str(wid)
             env["MAGEFIGHT_HEURISTIC_WEIGHT"] = str(h_weight)
 
-            if wid == 12 and past_checkpoints:
+            # Balanced role mapping for 8 workers: 1-4 self-play, 5-6 BeamBot, 7 FSP, 8 Explorer
+            if wid == 7 and past_checkpoints:
                 env["MAGEFIGHT_OPPONENT_NET"] = random.choice(past_checkpoints)
-            elif wid in (10, 13):
+            elif wid in (5, 6):
                 env["MAGEFIGHT_OPPONENT_BEAM"] = "1"
                 env["MAGEFIGHT_HEURISTIC_WEIGHT"] = "1.0"
-            elif wid in (11, 14):
+            elif wid == 8:
                 env["MAGEFIGHT_EXPLORE"] = "1"
 
             out_target = w1_log_f if wid == 1 else subprocess.DEVNULL
@@ -177,12 +179,19 @@ def run_generation(gen: int):
         print(f"[{time.strftime('%H:%M:%S')}] Initial spatial champion created and saved to {CHAMPION}!")
         return
 
+    # Save Arena electricity by running the gauntlet every ARENA_EVERY generations
+    # (keep training from the latest candidate weights between gauntlets)
+    if gen % ARENA_EVERY != 0:
+        shutil.copy2(CANDIDATE, BOOTSTRAP)
+        os.remove(CANDIDATE)
+        print(f"[{time.strftime('%H:%M:%S')}] Skipping Arena this gen (runs every {ARENA_EVERY} gens).")
+        return
+
     total_arena_target = ARENA_WORKERS * ARENA_GAMES_PER_WORKER
     arena_base_seed = random.randint(1, 0x7FFFFFFF)
     print(f"[{time.strftime('%H:%M:%S')}] Running {total_arena_target}-game Paired Arena Gauntlet...")
 
     arena_procs = []
-    worker_is_swapped = {}
     proc_outputs = {}
 
     try:
@@ -209,11 +218,11 @@ def run_generation(gen: int):
                 text=True,
             )
             arena_procs.append(p)
-            worker_is_swapped[p] = is_swapped
             proc_outputs[p] = ""
 
-       # Wait for all arena games to finish with a 300-second total timeout
-        arena_deadline = time.time() + 300.0
+
+       # Wait for all arena games to finish with a 720-second total timeout
+        arena_deadline = time.time() + 720.0
         for p in arena_procs:
             remaining_time = max(1.0, arena_deadline - time.time())
             try:
@@ -260,9 +269,10 @@ def run_generation(gen: int):
     # Promote if statistically significant lead achieved, OR at least +6 net lead with >=54% decisive winrate
     z_score = ((total_cand_wins - total_base_wins) / math.sqrt(decisive_played)) if decisive_played > 0 else 0.0
     net_lead = total_cand_wins - total_base_wins
-    # Require decisive sample and statistical significance or a solid +8 lead with >=55% winrate
-    should_promote = (total_played >= 110) and (decisive_played >= PROMOTE_MIN_DECISIVE) and (
-        (z_score >= PROMOTE_MIN_Z) or (net_lead >= PROMOTE_MIN_LEAD and decisive_rate >= 55.0)
+    # Require enough games played and strict statistical significance
+    min_arena_games = int(total_arena_target * 0.80)
+    should_promote = (total_played >= min_arena_games) and (decisive_played >= PROMOTE_MIN_DECISIVE) and (
+        z_score >= PROMOTE_MIN_Z
     )
 
     if should_promote:
@@ -275,22 +285,20 @@ def run_generation(gen: int):
                 pass
         print(f"[{time.strftime('%H:%M:%S')}] 🎉 PROMOTION: Candidate defeated the Champion ({total_cand_wins} vs {total_base_wins}, z={z_score:.2f})! New Champion saved.")
     else:
-        if not is_spatial_champion(CHAMPION):
-            shutil.move(CANDIDATE, BOOTSTRAP)
-            print(f"[{time.strftime('%H:%M:%S')}] Warm-start bootstrap updated.")
-        else:
-            try:
-                os.remove(CANDIDATE)
-            except OSError:
-                pass
-            print(f"[{time.strftime('%H:%M:%S')}] ❌ Candidate did not meet z>={PROMOTE_MIN_Z:.2f} (got z={z_score:.2f}, decisive={decisive_played}). Retaining current champion.")
+        for stale in (CANDIDATE, BOOTSTRAP):
+            if os.path.exists(stale):
+                try:
+                    os.remove(stale)
+                except OSError:
+                    pass
+        print(f"[{time.strftime('%H:%M:%S')}] ❌ Candidate did not meet z>={PROMOTE_MIN_Z:.2f} (got z={z_score:.2f}, decisive={decisive_played}). Retaining current champion.")
 
     if gen % BENCHMARK_EVERY == 0 and is_spatial_champion(CHAMPION):
         run_beam_benchmark(gen)
 
 
 def run_beam_benchmark(gen: int):
-    games_per_worker = 4  # 56 paired games total
+    games_per_worker = 10  # 140 paired games total (70 pairs)
     base_seed = random.randint(1, 0x7FFFFFFF)
     print(f"[{time.strftime('%H:%M:%S')}] Running {ARENA_WORKERS * games_per_worker}-game Anchor Benchmark: Champion vs Pure Beam Bot...")
     procs, outputs = [], {}
@@ -312,7 +320,7 @@ def run_beam_benchmark(gen: int):
             procs.append(p)
             outputs[p] = ""
 
-        deadline = time.time() + 180.0
+        deadline = time.time() + 600.0
         for p in procs:
             try:
                 out, _ = p.communicate(timeout=max(1.0, deadline - time.time()))

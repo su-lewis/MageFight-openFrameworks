@@ -12874,6 +12874,15 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 				}
 			}
 		}
+		for (const auto & c : p->playedCardsPile) {
+			if (seenFilter && seenFilter->count(c.name) == 0) continue;
+			for (int s = 0; s < 6; ++s) {
+				if (c.type == trackedSpells[s]) {
+					inDiscard[s]++;
+					break;
+				}
+			}
+		}
 		int dSize = (int)p->deck.size();
 		int discSize = (int)p->discardPile.size() + (int)p->playedCardsPile.size();
 		for (int s = 0; s < 6; ++s) {
@@ -13048,15 +13057,13 @@ static void flushSelfPlayEpisode(int winnerID) {
 		size_t stride = 1;
 		if (winnerID == 2) {
 			stride = 4; // Subsample uninformative draws
-		} else if (wasFspGame) {
-			stride = 2; // Moderate subsampling for sparring matches
 		}
-		// Reward faster wins and punish fast losses while keeping Draw strictly zero-sum (0.0)
+		// Reward faster wins, punish fast losses, and penalize draws (-0.35f) to keep the bot aggressive
 		const float finalTurnNorm = std::clamp(s_selfPlayBuffer.back().features[kGridFlatDim], 0.0f, 1.0f);
-		const float speedMag = std::clamp(1.0f - 0.30f * finalTurnNorm, 0.70f, 1.0f);
+		const float speedMag = std::clamp(1.0f - 0.50f * finalTurnNorm, 0.65f, 1.0f);
 		for (size_t i = 0; i < s_selfPlayBuffer.size(); i += stride) {
 			const auto & s = s_selfPlayBuffer[i];
-			float label = 0.0f;
+			float label = -0.35f; // Penalize stalemates: dragging out the game is bad!
 			if (winnerID != 2) {
 				label = (s.ownerID == winnerID) ? speedMag : -speedMag;
 			}
@@ -42402,30 +42409,12 @@ void ofApp::simulationTick() {
 			bool wallBroken = (wallCount < s_minWalls);
 			if (wallBroken) s_minWalls = wallCount;
 
-			// Stalemate cap aligned with MCTS horizon (45 turns); 600s safety net only guards against true infinite loops
+			// Match self-play and Arena turn caps so winning games finish instead of becoming fake draws
 			float realTimeElapsed = (s_headlessGameStartTime > 0.0f) ? (ofGetElapsedTimef() - s_headlessGameStartTime) : 0.0f;
-			if (globalTurnCounter >= 45 || realTimeElapsed > 600.0f) {
-				const bool isArenaMatch = (std::getenv("MAGEFIGHT_ARENA") != nullptr);
-				if (isArenaMatch) {
-					float p0Score = 0.0f, p1Score = 0.0f;
-					for (const auto & p : players) {
-						if (p.health <= 0) continue;
-						float def = (float)(p.block + p.ward + p.fortification + p.barrier + p.holyBlock);
-						float totalCards = (float)(p.deck.size() + p.hand.size() + p.discardPile.size() + p.playedCardsPile.size());
-						float uScore = (float)p.health * 10.0f + def * 3.0f + (p.isMinion ? 15.0f : 50.0f) + totalCards * 2.0f;
-						if (p.ownerID == 0 || (!p.isMinion && p.playerID == 0)) p0Score += uScore;
-						if (p.ownerID == 1 || (!p.isMinion && p.playerID == 1)) p1Score += uScore;
-					}
-					if (std::abs(p0Score - p1Score) >= 12.0f) {
-						g_isDraw = false;
-						g_isGameOver = true;
-						g_winnerID = (p0Score > p1Score) ? 0 : 1;
-						return;
-					}
-				}
+			if (globalTurnCounter >= 34 || realTimeElapsed > 180.0f) {
 				g_isDraw = true;
 				g_isGameOver = true;
-				g_winnerID = 2; // Stalemate = Draw
+				g_winnerID = 2; // Stalemate = Draw (penalized at -0.35f in training)
 				return;
 			}
 		}
@@ -64609,9 +64598,18 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 				me->deck.push_back(drafted);
 			}
 		}
-		if ((played.type == CARD_DEMOLITION || (played.type == CARD_ROCK_CRUSH && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT && st.board[step.tx][step.ty].hasWall))
+		if ((played.type == CARD_DEMOLITION || played.type == CARD_ROCK_CRUSH)
 			&& step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT) {
-			st.board[step.tx][step.ty].hasWall = false;
+			if (st.board[step.tx][step.ty].hasWall) {
+				st.board[step.tx][step.ty].hasWall = false;
+			}
+			for (auto & p : st.players) {
+				if (p.health > 0 && p.isWallUnit && p.x == step.tx && p.y == step.ty && (p.isMinion ? p.ownerID : p.playerID) != aiOwnerID) {
+					outEstDamage += p.health;
+					p.health = 0;
+					st.board[p.x][p.y].hasPlayer = false;
+				}
+			}
 		}
 		if ((played.createsWall || played.createsMagicWall) && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT) {
 			st.board[step.tx][step.ty].hasWall = true;
@@ -64767,11 +64765,14 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 					if (p.isKobold && p.health > 0) kobolds++;
 				calcHP = std::max(1, played.koboldKingBaseHP) + kobolds * std::max(1, played.koboldKingPerKoboldHP);
 			} else if (kind == 8) {
-				bool hadRock = (std::find(me->cardsPlayedThisTurn.begin(), me->cardsPlayedThisTurn.end(), CARD_ROCK_CRUSH) != me->cardsPlayedThisTurn.end());
-				if (me->electricDamageDealtThisTurn) {
+				bool hadElec = me->electricDamageDealtThisTurn || (played.golemChecksLastTurn && me->electricDamageDealtLastTurn);
+				bool hadFire = me->fireDamageDealtThisTurn || (played.golemChecksLastTurn && me->fireDamageDealtLastTurn);
+				bool hadRock = (std::find(me->cardsPlayedThisTurn.begin(), me->cardsPlayedThisTurn.end(), CARD_ROCK_CRUSH) != me->cardsPlayedThisTurn.end())
+					|| (played.golemChecksLastTurn && me->rockCrushPlayedLastTurn);
+				if (hadElec) {
 					summonDeck = { CARD_SHOCK, CARD_SHOCK, CARD_SHOCK, CARD_HAND_BLOCK, CARD_HAND_BLOCK };
 					calcHP = 3;
-				} else if (me->fireDamageDealtThisTurn) {
+				} else if (hadFire) {
 					summonDeck = { CARD_FIREBALL, CARD_FLAME_HIT, CARD_FLAME_HIT, CARD_HAND_BLOCK, CARD_HAND_BLOCK };
 					calcHP = 5;
 				} else if (hadRock) {
@@ -64790,6 +64791,24 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			st.board[m.x][m.y].hasPlayer = true;
 			st.players.push_back(m);
 			me = &st.players[meIdx];
+
+			// Approximate expected 2nd Kobold from 1d4 Call for Kobolds when an extra adjacent tile is open
+			if (kind == 1) {
+				const int kdx[4] = { 1, -1, 0, 0 }, kdy[4] = { 0, 0, 1, -1 };
+				for (int kd = 0; kd < 4; ++kd) {
+					int kx = me->x + kdx[kd], ky = me->y + kdy[kd];
+					if (kx >= 0 && kx < BOARD_WIDTH && ky >= 0 && ky < BOARD_HEIGHT && !g_voidTiles[kx][ky] && !st.board[kx][ky].hasWall && !st.board[kx][ky].hasPlayer) {
+						Player m2 = m;
+						m2.playerID = 200 + (int)st.players.size();
+						m2.x = kx;
+						m2.y = ky;
+						st.board[kx][ky].hasPlayer = true;
+						st.players.push_back(m2);
+						me = &st.players[meIdx];
+						break;
+					}
+				}
+			}
 		}
 
 		// Tortoise Shell Spike when healing or gaining defence in Tortoise Form (even at full HP)
@@ -65704,6 +65723,22 @@ static void simAdvanceTurn(SimState & st, std::mt19937 & rng, bool balancedMode)
 
 	if (st.currentPlayerIndex >= 0 && st.currentPlayerIndex < (int)st.players.size()) {
 		Player & ending = st.players[st.currentPlayerIndex];
+		if (ending.isWallUnit && ending.health > 0) {
+			int wBlk = balancedMode ? (ending.isMagicWallUnit ? 0 : 3) : ending.endTurnSummonerBlock;
+			int wBar = balancedMode ? (ending.isMagicWallUnit ? 5 : 0) : ending.endTurnSummonerBarrier;
+			if (wBlk > 0 || wBar > 0) {
+				int targetOwner = (ending.directSummonerID != -1) ? ending.directSummonerID : ending.ownerID;
+				for (auto & sp : st.players) {
+					if (sp.playerID == targetOwner && sp.health > 0 && std::abs(sp.x - ending.x) + std::abs(sp.y - ending.y) == 1) {
+						if (ending.isMagicWallUnit)
+							sp.barrier += wBar;
+						else
+							sp.block += wBlk;
+						break;
+					}
+				}
+			}
+		}
 		ending.discardPile.insert(ending.discardPile.end(), ending.hand.begin(), ending.hand.end());
 		ending.hand.clear();
 		ending.discardPile.insert(ending.discardPile.end(), ending.playedCardsPile.begin(), ending.playedCardsPile.end());
@@ -65792,8 +65827,10 @@ static void simAdvanceTurn(SimState & st, std::mt19937 & rng, bool balancedMode)
 			actor.sleepTurnsRemaining--;
 			continue;
 		}
+		bool halfParalyzedAP = false;
 		if (actor.isParalyzed && std::uniform_int_distribution<int>(1, 2)(rng) == 1) {
 			if (!balancedMode) continue;
+			halfParalyzedAP = true;
 		}
 
 		// Reset turn flags & roll AP
@@ -65814,6 +65851,7 @@ static void simAdvanceTurn(SimState & st, std::mt19937 & rng, bool balancedMode)
 			ap = std::uniform_int_distribution<int>(1, 6)(rng);
 		}
 		ap += actor.luck + actor.nextTurnAPBonus;
+		if (halfParalyzedAP) ap /= 2;
 		actor.nextTurnAPBonus = 0;
 		st.currentAP = std::max(0, ap);
 		actor.ap = st.currentAP;
@@ -66190,6 +66228,7 @@ void ofApp::thinkRuleBasedAI() {
 			int draftOwner = (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size())
 				? (players[draftPlayerIndex].isMinion ? players[draftPlayerIndex].ownerID : players[draftPlayerIndex].playerID)
 				: 1;
+			const bool forceBeamDraft = (g_fspOpponentUseBeam && draftOwner == g_fspOpponentOwner);
 			const ValueNetwork * draftNet = getActiveValueNetForOwner(draftOwner);
 			const bool isSelfPlayDraft = (std::getenv("MAGEFIGHT_SELFPLAY") != nullptr && std::getenv("MAGEFIGHT_ARENA") == nullptr);
 
@@ -66205,7 +66244,7 @@ void ofApp::thinkRuleBasedAI() {
 				}
 			};
 
-			if (draftNet && draftNet->loaded && !draftOptions.empty()) {
+			if (!forceBeamDraft && draftNet && draftNet->loaded && !draftOptions.empty()) {
 				SimState preDraftSnap;
 				preDraftSnap.captureFrom(board, players, floatingKeyInstances, graveyard, draftPlayerIndex, currentAP, globalTurnCounter);
 
@@ -67570,21 +67609,23 @@ void ofApp::thinkRuleBasedAI() {
 
 				bool actorGhost = (st.currentPlayerIndex >= 0 && st.currentPlayerIndex < (int)st.players.size()) && st.players[st.currentPlayerIndex].inGhostForm;
 
-				// Dynamic BFS distance to all floating keys on any board geometry
-				for (const auto & k : st.floatingKeys) {
-					if (k.pos.x < 0 || k.pos.x >= BOARD_WIDTH || k.pos.y < 0 || k.pos.y >= BOARD_HEIGHT) continue;
-					if (g_voidTiles[k.pos.x][k.pos.y] || st.board[k.pos.x][k.pos.y].hasWall) continue;
-					int kDist[BOARD_WIDTH][BOARD_HEIGHT];
-					simComputeReachableDist(st, k.pos.x, k.pos.y, actorGhost, kDist);
-					float keyVal = (k.set == 1) ? 520.0f : (k.set == 2 ? 260.0f : 100.0f);
-					for (int mIdx : moveOrder) {
-						const auto & ma = rawActions[mIdx];
-						int d = kDist[ma.tx][ma.ty];
-						if (d >= 9999) continue;
-						float kScore = (d == 0 ? keyVal * 2.0f : keyVal) - (float)(d * 28 + ma.apCost * 6);
-						if (kScore > bestKeyMoveScore) {
-							bestKeyMoveScore = kScore;
-							bestKeyMoveIdx = mIdx;
+				// Dynamic BFS distance to all floating keys (root only to avoid up to 17 BFS calls per leaf node)
+				if (isRoot) {
+					for (const auto & k : st.floatingKeys) {
+						if (k.pos.x < 0 || k.pos.x >= BOARD_WIDTH || k.pos.y < 0 || k.pos.y >= BOARD_HEIGHT) continue;
+						if (g_voidTiles[k.pos.x][k.pos.y] || st.board[k.pos.x][k.pos.y].hasWall) continue;
+						int kDist[BOARD_WIDTH][BOARD_HEIGHT];
+						simComputeReachableDist(st, k.pos.x, k.pos.y, actorGhost, kDist);
+						float keyVal = (k.set == 1) ? 520.0f : (k.set == 2 ? 260.0f : 100.0f);
+						for (int mIdx : moveOrder) {
+							const auto & ma = rawActions[mIdx];
+							int d = kDist[ma.tx][ma.ty];
+							if (d >= 9999) continue;
+							float kScore = (d == 0 ? keyVal * 2.0f : keyVal) - (float)(d * 28 + ma.apCost * 6);
+							if (kScore > bestKeyMoveScore) {
+								bestKeyMoveScore = kScore;
+								bestKeyMoveIdx = mIdx;
+							}
 						}
 					}
 				}
@@ -67709,9 +67750,9 @@ void ofApp::thinkRuleBasedAI() {
 
 		if (!rootActions.empty()) {
 			const bool singleForcedAction = (rootActions.size() <= 1);
-			const int numTrees = singleForcedAction ? 0 : (headless ? 1 : 4);
-			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 96 : (headless ? 160 : 160));
-			const int maxPlies = headless ? 28 : 32; // Look 28-32 actions ahead (multiple full turns)
+			const int numTrees = singleForcedAction ? 0 : (headless ? 2 : 4);
+			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 80 : (headless ? 96 : 200));
+			const int maxPlies = 48; // Balanced deep lookahead without runaway tree memory/time
 			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.35f : 1.25f);
 
 			std::vector<int> totalRootVisits(rootActions.size(), 0);
@@ -68050,18 +68091,6 @@ void ofApp::thinkRuleBasedAI() {
 				return;
 			}
 
-			static std::unordered_map<int, glm::ivec2> s_prevTurnOriginByUnit;
-			static uint32_t s_prevOriginSeed = 0;
-			if (s_prevOriginSeed != currentMapSeed || globalTurnCounter == 0) {
-				s_prevTurnOriginByUnit.clear();
-				s_prevOriginSeed = currentMapSeed;
-			}
-			// Only forbid stepping straight back if the unit ended turn without playing any card
-			if (me.cardsPlayedThisTurn.empty() && aiLastMovedFromTile.x >= 0) {
-				s_prevTurnOriginByUnit[me.playerID] = aiLastMovedFromTile;
-			} else {
-				s_prevTurnOriginByUnit.erase(me.playerID);
-			}
 			aiLastAttemptedCardIdx = -1;
 			aiLastMovedFromTile = { -1, -1 };
 			InputCommandPacket cmd = {};

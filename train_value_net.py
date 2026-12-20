@@ -180,7 +180,8 @@ def compute_policy_ce(pol_logits, num_pol, pol_ids, pol_probs, sample_weights=No
     # Filter out empty action entries to avoid -inf/NaN in softmax
     valid_any = num_pol > 0
     if not valid_any.any():
-        return torch.tensor(0.0, device=pol_logits.device), torch.tensor(0.0, device=pol_logits.device)
+        z = torch.tensor(0.0, device=pol_logits.device)
+        return z, z, z
 
     gathered = torch.gather(pol_logits, 1, pol_ids)
     slot_range = torch.arange(MAX_POL_STORED, device=pol_logits.device).unsqueeze(0)
@@ -261,16 +262,26 @@ def main():
 
     # Deterministic file-level holdout: hold out whole chunks for validation so games aren't fragmented
     # Uniform file-tail holdout across all buffers so validation reflects true current distribution
-    train_parts, val_parts = [], []
-    val_ratio = 0.12
-    for c in chunks:
-        n_c = len(c)
-        if n_c < 20:
-            train_parts.append(c)
-            continue
-        n_val = max(2, int(n_c * val_ratio))
-        train_parts.append(c[:-n_val])
-        val_parts.append(c[-n_val:])
+    # Split in shuffled 64-sample blocks so Val reflects all workers (Self-Play, BeamBot, Explore)
+    # instead of dumping trailing workers exclusively into Val.
+    all_raw = np.concatenate(chunks, axis=0)
+    block_size = 64
+    n_blocks = len(all_raw) // block_size
+    if n_blocks >= 10:
+        blocks = [all_raw[i * block_size : (i + 1) * block_size] for i in range(n_blocks)]
+        rem = all_raw[n_blocks * block_size :]
+        rng_split = np.random.default_rng(42)
+        order = rng_split.permutation(n_blocks)
+        n_val_blocks = max(1, int(n_blocks * 0.12))
+        val_idx_set = set(order[:n_val_blocks].tolist())
+        train_parts = [blocks[i] for i in range(n_blocks) if i not in val_idx_set]
+        if len(rem) > 0:
+            train_parts.append(rem)
+        val_parts = [blocks[i] for i in range(n_blocks) if i in val_idx_set]
+    else:
+        n_val = max(2, int(len(all_raw) * 0.12))
+        train_parts = [all_raw[:-n_val]]
+        val_parts = [all_raw[-n_val:]]
 
     train_data = np.concatenate(train_parts, axis=0)
     val_data = np.concatenate(val_parts, axis=0)
@@ -299,37 +310,37 @@ def main():
     y_train_np = y_train.squeeze(1).cpu().numpy()
     print(
         f"Loaded {n_total} AlphaZero samples ({len(valid_files)} file(s), {fresh_count} fresh) on {device} | Train: {len(X_train)} | Val: {len(X_val)} "
-        f"| Wins: {(y_train_np > 0).mean():.1%}, Losses: {(y_train_np < 0).mean():.1%}, Draws(0.0): {(y_train_np == 0.0).mean():.1%}"
+        f"| Wins: {(y_train_np >= 0.5).mean():.1%}, Losses: {(y_train_np <= -0.5).mean():.1%}, Draws(-0.35): {((y_train_np > -0.5) & (y_train_np <= 0.0)).mean():.1%}"
     )
 
     model = SpatialPolicyValueNet(drop=0.25).to(device)
     resumed = False
-    if try_load_weights(model, CHAMPION):
+    if try_load_weights(model, BOOTSTRAP):
+        resumed = True
+        print("Warm-started from rolling candidate:", BOOTSTRAP)
+    elif try_load_weights(model, CHAMPION):
         resumed = True
         print("Warm-started from champion:", CHAMPION)
-    elif try_load_weights(model, BOOTSTRAP):
-        resumed = True
-        print("Warm-started from bootstrap:", BOOTSTRAP)
 
     def make_sample_weights(y_tensor):
         yf = y_tensor.squeeze(1)
-        is_p = yf > 0.0
-        is_n = yf < 0.0
-        is_d = yf == 0.0
+        is_p = yf >= 0.5
+        is_n = yf <= -0.5
+        is_d = (yf > -0.5) & (yf <= 0.0)
         np_cnt = max(1, int(is_p.sum().item()))
         nn_cnt = max(1, int(is_n.sum().item()))
         nd_cnt = max(1, int(is_d.sum().item()))
         total = float(len(yf))
 
         w = torch.ones_like(yf)
-        w[is_p] = min(3.0, total / (3.0 * np_cnt))
-        w[is_n] = min(3.0, total / (3.0 * nn_cnt))
-        w[is_d] = min(1.0, total / (3.0 * nd_cnt))
+        w[is_p] = min(3.0, (total * 0.45) / np_cnt)   # 45% Win mass
+        w[is_n] = min(3.0, (total * 0.45) / nn_cnt)   # 45% Loss mass (1:1 decisive balance)
+        w[is_d] = min(1.0, (total * 0.10) / nd_cnt)   # 10% Draw mass (gentle -0.35 anti-stall penalty)
 
         pw = torch.ones_like(yf)
-        pw[is_p] = 1.15   # Mild emphasis on winning trajectories without discarding losing MCTS targets
+        pw[is_p] = 1.15   # Favor winning trajectories
         pw[is_n] = 0.85
-        pw[is_d] = 0.65
+        pw[is_d] = 0.25   # Avoid imitating stalling draw lines
         return w.unsqueeze(1), pw.unsqueeze(1)
 
     w_train, pw_train = make_sample_weights(y_train)
@@ -338,18 +349,19 @@ def main():
     base_params = [p for n, p in model.named_parameters() if not n.startswith("pol_")]
     pol_params = [p for n, p in model.named_parameters() if n.startswith("pol_")]
     opt = torch.optim.AdamW([
-        {"params": base_params, "lr": 3.0e-5 if resumed else 2.0e-4},
-        {"params": pol_params, "lr": 1.2e-4 if resumed else 4.0e-4},
-    ], weight_decay=3e-2)
+        {"params": base_params, "lr": 4.0e-5 if resumed else 2.5e-4},
+        {"params": pol_params, "lr": 2.0e-4 if resumed else 5.0e-4},
+    ], weight_decay=1e-2)
 
-    epochs = 2 if resumed else 5
+    epochs = 1 if resumed else 5
     batch_size = 512 if device.type == "cuda" else 256
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs, eta_min=5.0e-6)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(2, epochs), eta_min=1.0e-5)
 
     n_train = len(X_train)
     best_val = float("inf")
     best_state = None
     no_improve = 0
+    val_weight = 1.0
     pol_weight = 1.0
     ent_coef = 0.0
 
@@ -366,9 +378,9 @@ def main():
             v_pred, p_logits = model(bx)
             v_loss = (bw * (v_pred - by) ** 2).sum() / bw.sum().clamp_min(1e-6)
             p_loss, p_ent, p_tent = compute_policy_ce(p_logits, bn, bi, bp, bpw)
-            # Regularize ungathered action logits so unselected logits do not drift to infinity
-            logit_l2 = 1e-4 * (p_logits ** 2).mean()
-            loss = v_loss + pol_weight * (p_loss - ent_coef * p_ent) + logit_l2
+            # Mildly regularize ungathered action logits without suppressing confident legal priors
+            logit_l2 = 1e-5 * (p_logits ** 2).mean()
+            loss = val_weight * v_loss + pol_weight * (p_loss - ent_coef * p_ent) + logit_l2
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
@@ -384,25 +396,29 @@ def main():
             vp_list = []
             val_p_loss_sum = 0.0
             val_tent_sum = 0.0
+            val_pw_sum = 0.0
             for start in range(0, len(X_val), batch_size):
                 end = min(len(X_val), start + batch_size)
                 vp, pl = model(X_val[start:end])
                 vp_list.append(vp)
+                bpw_val = pw_val[start:end]
                 p_ce, _, p_tent_val = compute_policy_ce(
                     pl,
                     npol_val[start:end],
                     pids_val[start:end],
                     pprobs_val[start:end],
-                    pw_val[start:end],
+                    bpw_val,
                 )
-                val_p_loss_sum += p_ce.item() * (end - start)
-                val_tent_sum += p_tent_val.item() * (end - start)
+                bw_total = (bpw_val.squeeze(1) * (npol_val[start:end] > 0).float()).sum().item()
+                val_p_loss_sum += p_ce.item() * bw_total
+                val_tent_sum += p_tent_val.item() * bw_total
+                val_pw_sum += bw_total
             val_pred = torch.cat(vp_list, dim=0)
             val_v_loss = ((w_val * (val_pred - y_val) ** 2).sum() / w_val.sum().clamp_min(1e-6)).item()
-            val_p_loss = val_p_loss_sum / max(1, len(X_val))
-            val_kl = (val_p_loss_sum - val_tent_sum) / max(1, len(X_val))
-            val_total = val_v_loss + pol_weight * val_p_loss
-            decisive = (y_val != 0.0)
+            val_p_loss = val_p_loss_sum / max(1e-6, val_pw_sum)
+            val_kl = (val_p_loss_sum - val_tent_sum) / max(1e-6, val_pw_sum)
+            val_total = val_weight * val_v_loss + pol_weight * val_p_loss
+            decisive = (y_val.abs() >= 0.5)
             sign_acc = ((val_pred[decisive] > 0) == (y_val[decisive] > 0)).float().mean().item() if decisive.any() else 0.0
 
         print(
