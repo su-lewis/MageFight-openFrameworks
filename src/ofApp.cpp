@@ -64384,9 +64384,9 @@ static float simEvaluateState(const SimState & st, int aiOwnerID, int actorIdx, 
 
 	if (!s_skipNetInBeam && !isPureBeamActor && activeNet->loaded && g_aiDifficulty >= 1) {
 		float v = activeNet->evaluateState(st, aiOwnerID, visibleTiles);
-		// As hWeight -> 0.0, the neural net takes 100% authority
-		float netMultiplier = (g_aiDifficulty == 2) ? (1500.0f + 2500.0f * (1.0f - hWeight)) : (800.0f + 1200.0f * (1.0f - hWeight));
-		score = (score * hWeight) + (v * netMultiplier);
+		// Even at hWeight = 0, keep basic combat physics (+30 HP, +12 def) so tactical combos resolve,
+		// while the Value Net provides the massive +/- 2500 swing on positional advantage!
+		score = score * std::max(0.20f, hWeight) + (v * 2500.0f);
 	}
 
 	(void)threatMap;
@@ -67452,7 +67452,9 @@ void ofApp::thinkRuleBasedAI() {
 	}
 
 	// --- 4A-MCTS. LETHAL CHECK + PIMC MULTI-TREE ALPHAZERO MCTS ---
-	const bool forceBeamForThisOwner = (g_fspOpponentUseBeam && activeID == g_fspOpponentOwner);
+	// BYPASS: Sub-turn MCTS cannot see past 2 AP without millions of rollouts.
+	// Use deep Turn-Sequence Beam Search evaluated by our trained Neural Net!
+	const bool forceBeamForThisOwner = true;
 	if (!forceBeamForThisOwner && g_aiDifficulty >= 2 && activeNet && activeNet->loaded && activeNet->hasPolicy) {
 		const bool isSelfPlay = (std::getenv("MAGEFIGHT_SELFPLAY") != nullptr && std::getenv("MAGEFIGHT_ARENA") == nullptr);
 		const bool isExplorer = isSelfPlay && g_isExplorerWorker;

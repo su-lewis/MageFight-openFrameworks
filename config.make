@@ -6,7 +6,7 @@ APPNAME = MageFight
 # CORE SETTINGS
 # ---------------------------------------------------------------------------
 OF_GL_PROGRAMMABLE_RENDERER = 1
-OPTIMIZATION_CFLAGS = -O3
+PROJECT_OPTIMIZATION_CFLAGS_RELEASE = -O3
 
 # ---------------------------------------------------------------------------
 # STEAMWORKS SDK & HARDWARE OPTIMIZATIONS
@@ -23,9 +23,9 @@ ifeq ($(OS),Windows_NT)
     # ==========================================
     # WINDOWS (GitHub Actions / Any PC / Laptop)
     # ==========================================
-    # Portable baseline so the EXE runs on any x86-64 CPU
-    USER_CFLAGS += -march=x86-64 -mtune=generic
-    USER_CXXFLAGS += -march=x86-64 -mtune=generic
+    # Portable AVX2 + FMA baseline (requires Haswell / Excavator or newer)
+    USER_CFLAGS += -mavx2 -mfma
+    USER_CXXFLAGS += -mavx2 -mfma
 
     PROJECT_LDFLAGS += -Lbin -lsteam_api64 -lfmod
     PROJECT_LDFLAGS += -lzmq

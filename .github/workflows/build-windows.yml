@@ -204,11 +204,12 @@ jobs:
         rm dummy.cpp dummy.o
 
         cd ..
-        export USER_CFLAGS="-march=x86-64 -mtune=generic -mstackrealign -g"
-        export USER_CXXFLAGS="-march=x86-64 -mtune=generic -mstackrealign -Werror=return-type -g"
+        export USER_CFLAGS="-O3 -mavx2 -mfma -mstackrealign -g"
+        export USER_CXXFLAGS="-O3 -mavx2 -mfma -mstackrealign -Werror=return-type -g"
         make Release -j4
-        echo "Checking MageFight.exe for non-baseline AVX/BMI instructions:"
-        objdump -d bin/MageFight.exe | grep -E '^\s*[0-9a-f]+:\s.*\b(vmov|vxor|vp|vadd|vmul|vsub|vzeroupper|vfmadd|popcnt|lzcnt|tzcnt)\b' | head -n 20 || true
+        echo "Checking MageFight.exe for emitted AVX2/FMA instructions:"
+        objdump -d bin/MageFight.exe | grep -E '^\s*[0-9a-f]+:\s.*\b(vmov|vxor|vp|vadd|vmul|vsub|vzeroupper|vfmadd)\b' | head -n 20 || true
+
 
     - name: Package Dependencies and Clean Up
       run: |
