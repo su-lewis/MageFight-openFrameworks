@@ -9,16 +9,15 @@ import subprocess
 import time
 
 EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
-NUM_WORKERS = 8               # Match 9800X3D physical cores (use 6 for ultra-quiet)
-SELFPLAY_SECONDS = 210        # ~3.5 min self-play per generation
+NUM_WORKERS = 8               # Match 9800X3D physical cores (eliminates SMT heat/power waste)
+SELFPLAY_SECONDS = 210        # Fast ~3.5 min self-play collection
 ARENA_WORKERS = 8
-ARENA_GAMES_PER_WORKER = 16   # 128 paired games total (64 pairs) — cleaner signal, still < old power
-ARENA_EVERY = 2               # Train 2x as fast per Arena pass (now accumulates properly!)
-PROMOTE_MIN_Z = 1.15          # ~87% one-sided confidence
+ARENA_GAMES_PER_WORKER = 16   # 128 paired games total (64 pairs)
+ARENA_EVERY = 2               # Run Arena every 2 generations (saves 50% evaluation electricity)
+PROMOTE_MIN_Z = 0.85          # ~80% one-sided confidence per gauntlet
 PROMOTE_MIN_DECISIVE = 56     # Minimum decisive games before promotion
-PROMOTE_MIN_LEAD = 8          # (Unused when enforcing strict z-score below)
-BENCHMARK_EVERY = 6
-HISTORY_KEEP = 5              # ~80-90k sample pool for smoother Val V (CPU train is still ~4s)
+BENCHMARK_EVERY = 6           # Anchor benchmark every 6 generations
+HISTORY_KEEP = 8              # Healthy sample buffer (~100k-120k samples)
 
 EXPECTED_MFAZ_HDR = (13, 9, 48, 947, 32, 4, 256, 128, 16, 70)
 INPUT_DIM = 6563
@@ -129,7 +128,7 @@ def run_generation(gen: int):
             env["MAGEFIGHT_WORKER_ID"] = str(wid)
             env["MAGEFIGHT_HEURISTIC_WEIGHT"] = str(h_weight)
 
-            # Balanced role mapping for 8 workers: 1-4 self-play, 5-6 BeamBot, 7 FSP, 8 Explorer
+            # Balanced role mapping for 8 workers: 1-4 self-play, 5-6 BeamBot, 7 FSP past-champ, 8 Explorer
             if wid == 7 and past_checkpoints:
                 env["MAGEFIGHT_OPPONENT_NET"] = random.choice(past_checkpoints)
             elif wid in (5, 6):
@@ -179,12 +178,11 @@ def run_generation(gen: int):
         print(f"[{time.strftime('%H:%M:%S')}] Initial spatial champion created and saved to {CHAMPION}!")
         return
 
-    # Save Arena electricity by running the gauntlet every ARENA_EVERY generations
-    # (keep training from the latest candidate weights between gauntlets)
+    # Accumulate weights across 2 generations to save Arena electricity
     if gen % ARENA_EVERY != 0:
         shutil.copy2(CANDIDATE, BOOTSTRAP)
         os.remove(CANDIDATE)
-        print(f"[{time.strftime('%H:%M:%S')}] Skipping Arena this gen (runs every {ARENA_EVERY} gens).")
+        print(f"[{time.strftime('%H:%M:%S')}] Skipping Arena this gen (accumulating for gen {gen + 1}).")
         return
 
     total_arena_target = ARENA_WORKERS * ARENA_GAMES_PER_WORKER
@@ -221,8 +219,8 @@ def run_generation(gen: int):
             proc_outputs[p] = ""
 
 
-       # Wait for all arena games to finish with a 720-second total timeout
-        arena_deadline = time.time() + 720.0
+       # Wait for all arena games to finish with a 420-second timeout (normal runs take ~3.5 min)
+        arena_deadline = time.time() + 600.0
         for p in arena_procs:
             remaining_time = max(1.0, arena_deadline - time.time())
             try:

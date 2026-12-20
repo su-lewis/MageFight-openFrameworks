@@ -2,6 +2,7 @@ import glob
 import os
 import struct
 import sys
+import zlib
 import numpy as np
 import torch
 import torch.nn as nn
@@ -265,19 +266,20 @@ def main():
     # Split in shuffled 64-sample blocks so Val reflects all workers (Self-Play, BeamBot, Explore)
     # instead of dumping trailing workers exclusively into Val.
     all_raw = np.concatenate(chunks, axis=0)
-    block_size = 64
-    n_blocks = len(all_raw) // block_size
-    if n_blocks >= 10:
-        blocks = [all_raw[i * block_size : (i + 1) * block_size] for i in range(n_blocks)]
-        rem = all_raw[n_blocks * block_size :]
-        rng_split = np.random.default_rng(42)
-        order = rng_split.permutation(n_blocks)
-        n_val_blocks = max(1, int(n_blocks * 0.12))
-        val_idx_set = set(order[:n_val_blocks].tolist())
-        train_parts = [blocks[i] for i in range(n_blocks) if i not in val_idx_set]
-        if len(rem) > 0:
-            train_parts.append(rem)
-        val_parts = [blocks[i] for i in range(n_blocks) if i in val_idx_set]
+    # Split at true game boundaries (whenever globalTurnCounter drops) so no game leaks into both Train & Val
+    turn_col = all_raw[:, GRID_FLAT]
+    split_pts = np.where(turn_col[1:] < turn_col[:-1])[0] + 1
+    games = np.split(all_raw, split_pts)
+    if len(games) >= 10:
+        # Permanent hash by game's opening state bytes so games never migrate from Train -> Val across gens
+        train_parts, val_parts = [], []
+        for g in games:
+            if (zlib.crc32(g[0].tobytes()) & 7) == 0:  # ~12.5% permanent unseen holdout
+                val_parts.append(g)
+            else:
+                train_parts.append(g)
+        if not val_parts:
+            val_parts.append(train_parts.pop())
     else:
         n_val = max(2, int(len(all_raw) * 0.12))
         train_parts = [all_raw[:-n_val]]
@@ -333,14 +335,14 @@ def main():
         total = float(len(yf))
 
         w = torch.ones_like(yf)
-        w[is_p] = min(3.0, (total * 0.45) / np_cnt)   # 45% Win mass
-        w[is_n] = min(3.0, (total * 0.45) / nn_cnt)   # 45% Loss mass (1:1 decisive balance)
-        w[is_d] = min(1.0, (total * 0.10) / nd_cnt)   # 10% Draw mass (gentle -0.35 anti-stall penalty)
+        w[is_p] = min(3.0, (total * 0.45) / np_cnt)   # 45% Win gradient mass
+        w[is_n] = min(3.0, (total * 0.45) / nn_cnt)   # 45% Loss gradient mass (1:1 balance)
+        w[is_d] = min(1.0, (total * 0.10) / nd_cnt)   # 10% Draw gradient mass (-0.35 anti-stall penalty)
 
         pw = torch.ones_like(yf)
-        pw[is_p] = 1.15   # Favor winning trajectories
+        pw[is_p] = 1.15   # Favor winning moves
         pw[is_n] = 0.85
-        pw[is_d] = 0.25   # Avoid imitating stalling draw lines
+        pw[is_d] = 0.25   # Discourage policy from imitating stalling draw paths
         return w.unsqueeze(1), pw.unsqueeze(1)
 
     w_train, pw_train = make_sample_weights(y_train)
@@ -349,9 +351,9 @@ def main():
     base_params = [p for n, p in model.named_parameters() if not n.startswith("pol_")]
     pol_params = [p for n, p in model.named_parameters() if n.startswith("pol_")]
     opt = torch.optim.AdamW([
-        {"params": base_params, "lr": 4.0e-5 if resumed else 2.5e-4},
+        {"params": base_params, "lr": 1.5e-5 if resumed else 2.5e-4},
         {"params": pol_params, "lr": 2.0e-4 if resumed else 5.0e-4},
-    ], weight_decay=1e-2)
+    ], weight_decay=2e-2)
 
     epochs = 1 if resumed else 5
     batch_size = 512 if device.type == "cuda" else 256
@@ -361,7 +363,7 @@ def main():
     best_val = float("inf")
     best_state = None
     no_improve = 0
-    val_weight = 1.0
+    val_weight = 0.35
     pol_weight = 1.0
     ent_coef = 0.0
 

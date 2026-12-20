@@ -42409,7 +42409,7 @@ void ofApp::simulationTick() {
 			bool wallBroken = (wallCount < s_minWalls);
 			if (wallBroken) s_minWalls = wallCount;
 
-			// Match self-play and Arena turn caps so winning games finish instead of becoming fake draws
+			// Match self-play and Arena turn caps (34 turns) so games finish naturally instead of fake-drawing
 			float realTimeElapsed = (s_headlessGameStartTime > 0.0f) ? (ofGetElapsedTimef() - s_headlessGameStartTime) : 0.0f;
 			if (globalTurnCounter >= 34 || realTimeElapsed > 180.0f) {
 				g_isDraw = true;
@@ -64380,8 +64380,9 @@ static float simEvaluateState(const SimState & st, int aiOwnerID, int actorIdx, 
 	// Clean Value Network fusion: the neural net decides positioning, fear, and trades!
 	float hWeight = getAIHeuristicWeight();
 	const ValueNetwork * activeNet = getActiveValueNetForOwner(aiOwnerID);
+	const bool isPureBeamActor = (g_fspOpponentUseBeam && aiOwnerID == g_fspOpponentOwner);
 
-	if (!s_skipNetInBeam && activeNet->loaded && g_aiDifficulty >= 1) {
+	if (!s_skipNetInBeam && !isPureBeamActor && activeNet->loaded && g_aiDifficulty >= 1) {
 		float v = activeNet->evaluateState(st, aiOwnerID, visibleTiles);
 		// As hWeight -> 0.0, the neural net takes 100% authority
 		float netMultiplier = (g_aiDifficulty == 2) ? (1500.0f + 2500.0f * (1.0f - hWeight)) : (800.0f + 1200.0f * (1.0f - hWeight));
@@ -65497,7 +65498,8 @@ ofApp::AITurnPlan ofApp::findBestTurnPlan(int actorIdx) {
 	// PURE ZERO-KNOWLEDGE 2-PLY MINIMAX (Consistent Scale via simEvaluateState)
 	// =========================================================================
 	const ValueNetwork * activeNet = getActiveValueNetForOwner(activeOwner);
-	if (!s_skipNetInBeam && g_aiDifficulty >= 2 && beam.size() > 1 && activeNet && activeNet->loaded) {
+	const bool isPureBeamActor = (g_fspOpponentUseBeam && activeOwner == g_fspOpponentOwner);
+	if (!s_skipNetInBeam && !isPureBeamActor && g_aiDifficulty >= 2 && beam.size() > 1 && activeNet && activeNet->loaded) {
 		float bestMinimaxScore = -999999.0f;
 		int bestCandidateIdx = 0;
 
@@ -67750,9 +67752,11 @@ void ofApp::thinkRuleBasedAI() {
 
 		if (!rootActions.empty()) {
 			const bool singleForcedAction = (rootActions.size() <= 1);
+			const bool isVsBeam = (g_fspOpponentUseBeam && std::getenv("MAGEFIGHT_ARENA_VS_BEAM") != nullptr);
 			const int numTrees = singleForcedAction ? 0 : (headless ? 2 : 4);
-			const int simsPerTree = singleForcedAction ? 0 : (isArenaMatch ? 80 : (headless ? 96 : 200));
-			const int maxPlies = 48; // Balanced deep lookahead without runaway tree memory/time
+			// 600 sims vs BeamBot (2x300), 400 in Arena (2x200), 1000 against humans (4x250), 200 in self-play (2x100)
+			const int simsPerTree = singleForcedAction ? 0 : (isVsBeam ? 300 : (isArenaMatch ? 200 : (headless ? 100 : 250)));
+			const int maxPlies = 48;
 			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.35f : 1.25f);
 
 			std::vector<int> totalRootVisits(rootActions.size(), 0);
