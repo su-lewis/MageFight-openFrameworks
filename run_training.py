@@ -9,7 +9,7 @@ import subprocess
 import time
 
 EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
-NUM_WORKERS = 8               # Match 9800X3D physical cores
+NUM_WORKERS = 12              # Overlap memory stalls via SMT on 8C/16T 9800X3D
 SELFPLAY_SECONDS = 210        # Fast ~3.5 min self-play collection
 ARENA_WORKERS = 8
 ARENA_GAMES_PER_WAVE = 8      # 64 paired games per wave (32 pairs)
@@ -157,11 +157,11 @@ def run_generation(gen: int):
             env["MAGEFIGHT_WORKER_ID"] = str(wid)
             env["MAGEFIGHT_HEURISTIC_WEIGHT"] = str(h_weight)
 
-            if wid in (5, 6):
+            if wid in (7, 8):
                 env["MAGEFIGHT_OPPONENT_BEAM"] = "1"
-            elif wid == 7 and past_checkpoints:
+            elif wid in (9, 10) and past_checkpoints:
                 env["MAGEFIGHT_OPPONENT_NET"] = random.choice(past_checkpoints)
-            elif wid == 8:
+            elif wid in (11, 12):
                 env["MAGEFIGHT_EXPLORE"] = "1"
 
             out_target = w1_log_f if wid == 1 else subprocess.DEVNULL

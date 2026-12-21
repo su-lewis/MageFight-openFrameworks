@@ -45573,7 +45573,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 					}
 				}
 			}
-			recordAlphaZeroSample(draftSnap, draftOwner, allVis, draftPolicy);
+			recordAlphaZeroSample(draftSnap, draftOwner, allVis, draftPolicy, !g_isExplorerWorker);
 		}
 
 		std::vector<std::string> addedNames;
@@ -65640,8 +65640,9 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 	}
 
 	if (step.type == ofApp::AIActionStep::STEP_PLAY_CARD) {
-		if (step.cardIdx < 0 || step.cardIdx >= (int)me->hand.size()) return false;
-		Card played = me->hand[step.cardIdx];
+		int playCardIdx = step.cardIdx;
+		if (playCardIdx < 0 || playCardIdx >= (int)me->hand.size()) return false;
+		Card played = me->hand[playCardIdx];
 		if (played.type == CARD_SHOOT_ARROW && me->deck.empty()) return false;
 
 		const int preMeHP = me->health;
@@ -65702,8 +65703,26 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			c2.cardClass = 2;
 			me->deck.push_back(c2);
 		}
-		if (played.type == CARD_SPARK_OF_GENIUS || played.type == CARD_RENEWED_INSPIRATION) {
-			int drawEst = (played.type == CARD_SPARK_OF_GENIUS) ? 3 : std::max(0, ((int)me->hand.size() - 1) * 2);
+		if (played.type == CARD_SPARK_OF_GENIUS) {
+			int drawEst = (played.utilityDiceNum > 0 && played.utilityDiceSides > 0)
+				? (played.utilityDiceNum * (played.utilityDiceSides + 1)) / 2
+				: 3;
+			for (int d = 0; d < drawEst && !me->deck.empty(); ++d) {
+				me->hand.push_back(me->deck.back());
+				me->deck.pop_back();
+			}
+		}
+		if (played.type == CARD_RENEWED_INSPIRATION) {
+			// Real card discards chosen cards from hand (other than itself) and draws 2 per discard
+			int otherCards = 0;
+			for (int hi = (int)me->hand.size() - 1; hi >= 0; --hi) {
+				if (hi == playCardIdx) continue;
+				me->discardPile.push_back(me->hand[hi]);
+				me->hand.erase(me->hand.begin() + hi);
+				if (hi < playCardIdx) playCardIdx--;
+				otherCards++;
+			}
+			int drawEst = otherCards * 2;
 			for (int d = 0; d < drawEst && !me->deck.empty(); ++d) {
 				me->hand.push_back(me->deck.back());
 				me->deck.pop_back();
@@ -65737,7 +65756,10 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			if (played.extraDrawNextTurn > 0) me->nextTurnExtraDraw = true;
 		}
 		if (played.type == CARD_TIME_VORTEX) {
-			me->bonusTurns += 2;
+			int tvTurns = (played.utilityDiceNum > 0 && played.utilityDiceSides > 0)
+				? std::max(1, (played.utilityDiceNum * (played.utilityDiceSides + 1)) / 2)
+				: 2;
+			me->bonusTurns += tvTurns;
 		}
 		if (played.type == CARD_TELEPORT && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT) {
 			if (!st.board[step.tx][step.ty].hasPlayer && (!st.board[step.tx][step.ty].hasWall || me->inGhostForm)) {
@@ -66295,7 +66317,9 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			me->replicateQueued = false;
 		} else {
 			me->discardPile.push_back(played);
-			me->hand.erase(me->hand.begin() + step.cardIdx);
+			if (playCardIdx >= 0 && playCardIdx < (int)me->hand.size()) {
+				me->hand.erase(me->hand.begin() + playCardIdx);
+			}
 		}
 		if (me->strengthenElementsTurnsRemaining > 0
 			&& (played.damageType == DAMAGE_FIRE || played.damageType == DAMAGE_ELECTRIC)
