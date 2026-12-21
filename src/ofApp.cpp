@@ -5,7 +5,6 @@
 #include "SteamManager.h"
 #include "ofAppGLFWWindow.h"
 #include <arpa/inet.h>
-#include <bit>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -22255,6 +22254,7 @@ static void sanitizeLobbyPlayersForMatchStart() {
 //--------------------------------------------------------------
 void ofApp::setupGame() {
 	persistCrashReason("setupGame", "Entered setupGame");
+	if (headless && std::getenv("MAGEFIGHT_FORCE_FOG") != nullptr) g_modifierFogOfWar = true;
 	if (!headless) {
 		ensureModelsLoaded();
 	}
@@ -67604,6 +67604,15 @@ static uint64_t fastSimZobristHash(const FastSimState & st) {
 	const ZobristTable & Z = getZobrist();
 	uint64_t h = 0;
 	auto hashCardZone = [&](int side, const uint8_t * ordered, int len, int capacity, const uint8_t * counts, const auto & table) {
+		auto ctz64 = [](uint64_t value) -> int {
+#if defined(_MSC_VER)
+			unsigned long idx = 0;
+			_BitScanForward64(&idx, value);
+			return (int)idx;
+#else
+			return __builtin_ctzll(value);
+#endif
+		};
 		if (len >= capacity) {
 			for (int c = 0; c < kPolCards; ++c) {
 				if (counts[c]) h ^= table[side][c][std::min(5, (int)counts[c])];
@@ -67618,7 +67627,7 @@ static uint64_t fastSimZobristHash(const FastSimState & st) {
 		for (int half = 0; half < 2; ++half) {
 			uint64_t mask = occupied[half];
 			while (mask) {
-				int c = half * 64 + (int)std::countr_zero(mask);
+				int c = half * 64 + ctz64(mask);
 				if (counts[c]) h ^= table[side][c][std::min(5, (int)counts[c])];
 				mask &= mask - 1;
 			}
@@ -69799,6 +69808,65 @@ static void runRulesParityHarness(
 		for (int x = 0; x < BOARD_WIDTH; ++x)
 			allVis[x][y] = true;
 
+	auto dispelCardIt = std::find_if(allCards.begin(), allCards.end(), [](const Card & card) { return card.type == CARD_DISPEL; });
+	if (dispelCardIt == allCards.end()) {
+		std::cerr << "[FAIL] Dispel card is missing from the FastSim smoke-test card table." << std::endl;
+		std::exit(1);
+	}
+	SimState dispelSim;
+	dispelSim.currentAP = 10;
+	dispelSim.globalTurnCounter = 1;
+	dispelSim.currentPlayerIndex = 0;
+	Player dispelCaster = {};
+	dispelCaster.playerID = 0;
+	dispelCaster.ownerID = 0;
+	dispelCaster.x = 2;
+	dispelCaster.y = 2;
+	dispelCaster.health = 10;
+	dispelCaster.maxHealth = 15;
+	dispelCaster.onFire = true;
+	dispelCaster.hand.push_back(*dispelCardIt);
+	Player dispelAlly = {};
+	dispelAlly.playerID = 100;
+	dispelAlly.ownerID = 0;
+	dispelAlly.isMinion = true;
+	dispelAlly.x = 3;
+	dispelAlly.y = 2;
+	dispelAlly.health = 5;
+	dispelAlly.maxHealth = 5;
+	dispelAlly.onFire = true;
+	dispelSim.board[2][2].hasPlayer = true;
+	dispelSim.board[3][2].hasPlayer = true;
+	dispelSim.players.push_back(dispelCaster);
+	dispelSim.players.push_back(dispelAlly);
+	FastSimState dispelFast;
+	dispelFast.captureFrom(dispelSim);
+	MctsAction dispelAction;
+	dispelAction.kind = MctsAction::ACT_PLAY_CARD;
+	dispelAction.cardIdx = 0;
+	dispelAction.cardType = CARD_DISPEL;
+	dispelAction.tx = 3;
+	dispelAction.ty = 2;
+	FastSimRng dispelRng(0xD15E1u);
+	const bool savedFog = g_modifierFogOfWar;
+	g_modifierFogOfWar = true;
+	bool dispelApplied = fastSimApplyAction(dispelFast, dispelAction, dispelRng, false);
+	if (!dispelApplied || !(dispelFast.units[0].flags & FU_ON_FIRE) || (dispelFast.units[1].flags & FU_ON_FIRE)) {
+		std::cerr << "[FAIL] Fog-of-War Dispel purge did not affect the adjacent ally independently of its caster." << std::endl;
+		std::exit(1);
+	}
+	FastSimState barrierFast;
+	barrierFast.captureFrom(dispelSim);
+	dispelAction.modalChoice = 1;
+	FastSimRng barrierRng(0xBA221E2u);
+	bool barrierApplied = fastSimApplyAction(barrierFast, dispelAction, barrierRng, false);
+	if (!barrierApplied || barrierFast.units[1].barrier < 10 || barrierFast.units[0].barrier != 0) {
+		std::cerr << "[FAIL] Fog-of-War Dispel barrier did not target the adjacent ally independently of its caster." << std::endl;
+		std::exit(1);
+	}
+	g_modifierFogOfWar = savedFog;
+	std::cout << "[PASS] Fog-of-War Dispel ally-target smoke test." << std::endl;
+
 	for (int test = 1; test <= 1000; ++test) {
 		SimState sim;
 		sim.currentAP = rng.randInt(1, 6);
@@ -69871,6 +69939,23 @@ static void runRulesParityHarness(
 		if (simActs.size() != fastActs.size()) {
 			std::cerr << "[FAIL] Legal action count mismatch on test #" << test
 					  << " (Sim=" << simActs.size() << " Fast=" << fastActs.size() << ")" << std::endl;
+			auto sameAction = [](const MctsAction & a, const MctsAction & b) {
+				return a.kind == b.kind && a.policyId == b.policyId && a.cardIdx == b.cardIdx
+					&& a.cardType == b.cardType && a.tx == b.tx && a.ty == b.ty
+					&& a.modalChoice == b.modalChoice && a.apCost == b.apCost;
+			};
+			for (const auto & a : simActs) {
+				if (std::none_of(fastActs.begin(), fastActs.end(), [&](const MctsAction & b) { return sameAction(a, b); })) {
+					std::cerr << "  Sim-only: kind=" << (int)a.kind << " pid=" << a.policyId << " card=" << (int)a.cardType
+							  << " idx=" << a.cardIdx << " xy=" << a.tx << "," << a.ty << " modal=" << (int)a.modalChoice << std::endl;
+				}
+			}
+			for (const auto & a : fastActs) {
+				if (std::none_of(simActs.begin(), simActs.end(), [&](const MctsAction & b) { return sameAction(a, b); })) {
+					std::cerr << "  Fast-only: kind=" << (int)a.kind << " pid=" << a.policyId << " card=" << (int)a.cardType
+							  << " idx=" << a.cardIdx << " xy=" << a.tx << "," << a.ty << " modal=" << (int)a.modalChoice << std::endl;
+				}
+			}
 			std::exit(1);
 		}
 
@@ -71948,6 +72033,11 @@ void ofApp::thinkRuleBasedAI() {
 			recordAlphaZeroSample(rootState, activeID, aiVisible, policyDist, isDeepSearch);
 
 			const MctsAction & chosenAct = rootActions[chosenIdx];
+			if (chosenAct.kind == MctsAction::ACT_PLAY_CARD && chosenAct.cardType == CARD_DISPEL
+				&& std::getenv("MAGEFIGHT_FORCE_FOG") != nullptr) {
+				std::cout << "[Smoke] Fog Dispel chosen at (" << chosenAct.tx << ", " << chosenAct.ty
+						  << ") with mode " << (int)chosenAct.modalChoice << std::endl;
+			}
 
 			if (chosenAct.kind == MctsAction::ACT_DRAW) {
 				int baseDraw = me.isDemon ? 3 : 2;

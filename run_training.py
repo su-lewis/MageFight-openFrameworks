@@ -10,7 +10,7 @@ import time
 
 EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
 NUM_WORKERS = 8               # 1 worker per physical core on 9800X3D (less L3 thrashing & fan noise)
-SELFPLAY_SECONDS = 210        # Fast ~3.5 min self-play collection
+SELFPLAY_SECONDS = int(os.environ.get("MAGEFIGHT_SELFPLAY_SECONDS", "210"))
 ARENA_WORKERS = 4             # Quieter fans during Arena evaluation
 ARENA_GAMES_PER_WAVE = 16     # Still 64 paired games per wave (32 pairs)
 ARENA_MAX_WAVES = 4           # Up to 256 paired games total, early-stops on SPRT
@@ -108,7 +108,7 @@ def run_generation(gen: int):
     promo_idx = get_promotion_count() + 1
     h_weight = get_annealed_heuristic_weight(promo_idx)
     print(f"\n================ [GENERATION {gen}] ================")
-    print(f"Heuristic Weight: {h_weight:.2f} (Neural Net Authority: {(1.0 - h_weight)*100:.1f}%)")
+    print(f"BeamBot fallback heuristic weight: {h_weight:.2f} | 4A-MCTS uses network policy/value when available")
 
     os.makedirs("bin/data/Config", exist_ok=True)
 
@@ -202,6 +202,10 @@ def run_generation(gen: int):
     total_bytes = sum(os.path.getsize(f) for f in data_files)
     total_samples = total_bytes // SAMPLE_BYTES
     print(f"[{time.strftime('%H:%M:%S')}] Pool has ~{total_samples} samples across {len(data_files)} buffer files.")
+
+    if os.environ.get("MAGEFIGHT_COLLECT_ONLY") == "1":
+        print(f"[{time.strftime('%H:%M:%S')}] Collection-only run complete; skipping training and Arena.")
+        return
 
     if total_samples < 200:
         print("Warning: Insufficient samples harvested. Retrying self-play...")
@@ -419,6 +423,8 @@ if __name__ == "__main__":
     try:
         while True:
             run_generation(gen)
+            if os.environ.get("MAGEFIGHT_COLLECT_ONLY") == "1":
+                break
             gen += 1
     except KeyboardInterrupt:
         print("\nPipeline stopped by user. Active champion remains in bin/data/Config/ai_value_net.bin")
