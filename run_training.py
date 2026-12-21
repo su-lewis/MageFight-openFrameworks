@@ -9,17 +9,24 @@ import subprocess
 import time
 
 EXE_PATH = "bin\\MageFight.exe" if os.name == "nt" else "./bin/MageFight"
-NUM_WORKERS = 12              # Overlap memory stalls via SMT on 8C/16T 9800X3D
+NUM_WORKERS = 8               # 1 worker per physical core on 9800X3D (less L3 thrashing & fan noise)
 SELFPLAY_SECONDS = 210        # Fast ~3.5 min self-play collection
-ARENA_WORKERS = 8
-ARENA_GAMES_PER_WAVE = 8      # 64 paired games per wave (32 pairs)
+ARENA_WORKERS = 4             # Quieter fans during Arena evaluation
+ARENA_GAMES_PER_WAVE = 16     # Still 64 paired games per wave (32 pairs)
 ARENA_MAX_WAVES = 4           # Up to 256 paired games total, early-stops on SPRT
 ARENA_EVERY = 2               # Run Arena every 2 generations
 BENCHMARK_EVERY = 6           # Anchor benchmark every 6 generations
-HISTORY_KEEP = 12             # Richer diverse buffer (~120k-180k samples)
+HISTORY_KEEP = 8              # Cap rolling history buffer size
 
-EXPECTED_MFWD_HDR = (13, 9, 48, 947, 32, 4, 256, 128, 16, 70, 4)
-EXPECTED_MFAZ_HDR = (13, 9, 48, 947, 32, 4, 256, 128, 16, 70)
+EXPECTED_MFWD_HDR = (13, 9, 48, 947, 64, 4, 256, 128, 16, 70, 4)
+EXPECTED_MFAZ_HDR = (13, 9, 48, 947, 64, 4, 256, 128, 16, 70)
+
+def _low_prio():
+    if os.name != "nt":
+        try:
+            os.nice(10)
+        except OSError:
+            pass
 
 INPUT_DIM = 6563
 AUX_DIM = 4
@@ -98,7 +105,7 @@ def get_promotion_count() -> int:
 
 
 def run_generation(gen: int):
-    promo_idx = max(gen, get_promotion_count() + 1) if get_promotion_count() == 0 else get_promotion_count()
+    promo_idx = get_promotion_count() + 1
     h_weight = get_annealed_heuristic_weight(promo_idx)
     print(f"\n================ [GENERATION {gen}] ================")
     print(f"Heuristic Weight: {h_weight:.2f} (Neural Net Authority: {(1.0 - h_weight)*100:.1f}%)")
@@ -157,11 +164,18 @@ def run_generation(gen: int):
             env["MAGEFIGHT_WORKER_ID"] = str(wid)
             env["MAGEFIGHT_HEURISTIC_WEIGHT"] = str(h_weight)
 
-            if wid in (7, 8):
-                env["MAGEFIGHT_OPPONENT_BEAM"] = "1"
-            elif wid in (9, 10) and past_checkpoints:
+            # AlphaStar-style League & Population Worker Distribution
+            if wid == 5:
+                # Scripted Aggro Rusher
+                env["MAGEFIGHT_OPPONENT_ARCHETYPE"] = "AGGRO"
+            elif wid == 6:
+                # Scripted Wall Fortress / Stall
+                env["MAGEFIGHT_OPPONENT_ARCHETYPE"] = random.choice(["FORTRESS", "SWARM", "EXHAUST"])
+            elif wid == 7 and past_checkpoints:
+                # Hall of Fame past champion
                 env["MAGEFIGHT_OPPONENT_NET"] = random.choice(past_checkpoints)
-            elif wid in (11, 12):
+            elif wid == 8:
+                # High-entropy exploration worker
                 env["MAGEFIGHT_EXPLORE"] = "1"
 
             out_target = w1_log_f if wid == 1 else subprocess.DEVNULL
@@ -172,6 +186,7 @@ def run_generation(gen: int):
                     env=env,
                     stdout=out_target,
                     stderr=err_target,
+                    preexec_fn=_low_prio if os.name != "nt" else None,
                 )
             )
         time.sleep(SELFPLAY_SECONDS)
@@ -245,6 +260,7 @@ def run_generation(gen: int):
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     text=True,
+                    preexec_fn=_low_prio if os.name != "nt" else None,
                 )
                 arena_procs.append(p)
                 proc_outputs[p] = ""
@@ -288,7 +304,10 @@ def run_generation(gen: int):
             break
 
     total_played = total_cand_wins + total_base_wins + total_draws
-    cand_score = (100.0 * (total_cand_wins + 0.5 * total_draws) / total_played) if total_played > 0 else 0.0
+    if total_played == 0:
+        print(f"[{time.strftime('%H:%M:%S')}] ⚠️ Arena produced 0 games (check champion/candidate header match!). Skipping decision.")
+        return
+    cand_score = 100.0 * (total_cand_wins + 0.5 * total_draws) / total_played
     decisive_played = total_cand_wins + total_base_wins
     decisive_rate = (100.0 * total_cand_wins / decisive_played) if decisive_played > 0 else 0.0
 
@@ -345,7 +364,14 @@ def run_beam_benchmark(gen: int):
             env["MAGEFIGHT_ARENA_GAMES"] = str(games_per_worker)
             env["MAGEFIGHT_ARENA_SEED"] = str((base_seed + pair_idx * 100003) & 0xFFFFFFFF)
             env["MAGEFIGHT_WORKER_ID"] = str(gen * 1000 + wid)
-            p = subprocess.Popen([EXE_PATH], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            p = subprocess.Popen(
+                [EXE_PATH],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                preexec_fn=_low_prio if os.name != "nt" else None,
+            )
             procs.append(p)
             outputs[p] = ""
 

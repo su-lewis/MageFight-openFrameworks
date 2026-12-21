@@ -1362,11 +1362,6 @@ public:
 	ofxAssimpModelLoader staffModel;
 	aiNode * cachedPlayerHandNode = nullptr;
 
-	bool draggingAudioMaster = false;
-	bool draggingAudioMenu = false;
-	bool draggingAudioSfx = false;
-	bool draggingFramerateSlider = false;
-
 	void drawMinionCard(int minionIndex, int ownerIndex);
 	void updateGameLogic();
 	void prepareGameVisualState();
@@ -2278,7 +2273,6 @@ private:
 	float nextHandSfxAt = 0.0f;
 
 	ofRectangle endTurnButtonRect;
-	ofRectangle rerollButtonRect;
 	ofVec2f endTurnButtonCurrentPos;
 	ofVec2f endTurnButtonTargetPos;
 	bool isHoveringEndTurn = false;
