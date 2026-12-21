@@ -11201,7 +11201,7 @@ static constexpr int kGridFlatDim = kGridW * kGridH * kGridChannels; // 5616
 static constexpr int kGlobalDim = 947;
 static constexpr int kValueNetInputDim = kGridFlatDim + kGlobalDim; // 6563
 
-static constexpr int kConvCh = 32;
+static constexpr int kConvCh = 64;
 static constexpr int kReduceCh = 4;
 static constexpr int kMlpInDim = (kGridW * kGridH * kReduceCh) + (kConvCh * 2) + kGlobalDim; // 468 + 64 + 947 = 1479
 static constexpr int kFc1Dim = 256;
@@ -11456,10 +11456,21 @@ static const ZobristTable & getZobrist() {
 //   3. Otherwise (unit inside ray box)   -> fall back to exact simIsLosClear()
 // =============================================================================
 struct LosLookupTable {
-	uint64_t cachedWallHash = 0;
-	bool initialized = false;
-	uint8_t wallClear[kNumTiles][kNumTiles] = {};
+	static constexpr int kMaxSlots = 8;
+	struct Slot {
+		uint64_t hash = 0;
+		bool valid = false;
+		uint8_t wallClear[kNumTiles][kNumTiles] = {};
+	};
+	Slot slots[kMaxSlots];
+	int activeSlot = 0;
+	int nextEvict = 0;
+	bool boxesInit = false;
 	Bitboard128 rayBoxBB[kNumTiles][kNumTiles]; // Bounding box expanded by 1 tile for gap-rule safety
+
+	inline uint8_t isWallClear(int cIdx, int tIdx) const {
+		return slots[activeSlot].wallClear[cIdx][tIdx];
+	}
 
 	static void initStaticBoxes(LosLookupTable & tbl) {
 		for (int c = 0; c < kNumTiles; ++c) {
@@ -11482,10 +11493,23 @@ struct LosLookupTable {
 	void ensureWallCache(const Bitboard128 & wallBB, const Bitboard128 & voidBB) {
 		uint64_t h = wallBB.lo ^ (wallBB.hi * 0x9E3779B97F4A7C15ULL)
 			^ (voidBB.lo * 0xBF58476D1CE4E5B9ULL) ^ (voidBB.hi * 0x94D049BB133111EBULL);
-		if (initialized && h == cachedWallHash) return;
-		if (!initialized) initStaticBoxes(*this);
-		cachedWallHash = h;
-		initialized = true;
+		if (slots[activeSlot].valid && slots[activeSlot].hash == h) return;
+		for (int s = 0; s < kMaxSlots; ++s) {
+			if (slots[s].valid && slots[s].hash == h) {
+				activeSlot = s;
+				return;
+			}
+		}
+		if (!boxesInit) {
+			initStaticBoxes(*this);
+			boxesInit = true;
+		}
+		int s = nextEvict;
+		nextEvict = (nextEvict + 1) % kMaxSlots;
+		slots[s].hash = h;
+		slots[s].valid = true;
+		activeSlot = s;
+		uint8_t (&wallClear)[kNumTiles][kNumTiles] = slots[s].wallClear;
 
 		auto isWallObs = [&](int x, int y, int cx, int cy, int tx, int ty) -> bool {
 			if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT) return true;
@@ -11593,6 +11617,9 @@ static LosLookupTable g_losTable;
 // =============================================================================
 static constexpr int kMaxFastUnits = 24;
 static constexpr int kMaxFastDeck = 48;
+static constexpr int kMaxFastHand = 24;
+static constexpr int kMaxFastDisc = 48;
+static constexpr int kMaxFastPlayed = 16;
 
 enum FastUnitFlags : uint32_t {
 	FU_IS_MINION = 1u << 0,
@@ -11613,40 +11640,126 @@ enum FastUnitFlags : uint32_t {
 	FU_FIRE_LAST = 1u << 15,
 	FU_ROCK_LAST = 1u << 16,
 	FU_FAERIE_USED = 1u << 17,
-	FU_ASSIST_USED = 1u << 18
+	FU_ASSIST_USED = 1u << 18,
+	FU_STRENGTHEN_FIRST = 1u << 19,
+	FU_STRENGTHEN_USED = 1u << 20,
+	FU_NECRO_SHARE_LUCK = 1u << 21,
+	FU_TORT_DOUBLE_PIERCE = 1u << 22,
+	FU_UNDEAD_AP_REPLACE = 1u << 23,
+	FU_GHOST_HALF_PHYS = 1u << 24,
+	FU_BONUS_DICE_MINIONS = 1u << 25
 };
 
 struct FastUnit {
-	int16_t playerID = 0, ownerID = 0, directSummonerID = -1;
+	int16_t playerID = 0, ownerID = 0, directSummonerID = -1, summonOrder = 0;
 	int8_t x = 0, y = 0, health = 0, maxHealth = 0;
 	int8_t species = 0; // 0=Wiz, 1=KK, 2=Kob, 3=Wolf, 4=HH, 5=Dem, 6=Skel, 7=Gol, 8=Ast, 9=Fae, 10=MWall, 11=Wall
 	int8_t block = 0, ward = 0, fortification = 0, barrier = 0, holyBlock = 0;
 	int8_t luck = 0, bonusTurns = 0, ap = 0, nextTurnAPBonus = 0;
 	int8_t sleepTurns = 0, poisonReduction = 0, flurryStacks = 0, freeKickTurns = 0;
-	int8_t elemTurns = 0, necroTurns = 0, minionBonusDmg = 0, basicDiscount = 0;
+	int8_t elemTurns = 0, necroTurns = 0, necroExtraDmg = 0, minionBonusDmg = 0, basicDiscount = 0;
 	int8_t summonedCycle = -1, defenseCycle = -1;
 	int8_t apDiceNum = 1, apDiceSides = 6, apFlat = 0;
+	int8_t shocksPlayed = 0, strengthenCopyCost = -1;
+	int8_t addPoisonTurns = 0, addPoisonFlat = 0, addPoisonDiceN = 0, addPoisonDiceS = 0;
+	int8_t extraAPDiceN = 0, extraAPDiceS = 0;
+	int8_t undeadAPDieS = 6, undeadAPMax = 0, storedDarkShieldDice = 0;
+	int8_t fireHeads = 0, paraHeads = 0, tortoiseDmg = 0, ghostDmg = 0;
+	int8_t extraDrawCycle = -1, extraDrawCount = 0;
+	int8_t golemVariant = 0, endTurnBlock = 0, endTurnBarrier = 0;
+	int8_t koboldKingBaseHP = 1, koboldKingPerKobold = 1;
 	uint32_t flags = 0;
 	uint8_t handCount[kPolCards] = {};
 	uint8_t deckCount[kPolCards] = {};
 	uint8_t discCount[kPolCards] = {};
-	uint8_t orderedDeck[kMaxFastDeck] = {}; // CardType values (1..70)
-	uint8_t orderedDeckLen = 0;
-	uint8_t handLen = 0;
-	uint8_t discLen = 0;
+	uint8_t orderedHand[kMaxFastHand] = {};
+	int8_t handCostOverride[kMaxFastHand] = {};
+	uint8_t orderedDeck[kMaxFastDeck] = {};
+	uint8_t orderedDisc[kMaxFastDisc] = {};
+	uint8_t playedThis[kMaxFastPlayed] = {};
+	uint8_t playedLast[kMaxFastPlayed] = {};
+	uint8_t handLen = 0, orderedDeckLen = 0, orderedDiscLen = 0;
+	uint8_t playedThisLen = 0, playedLastLen = 0;
+
+	inline int totalCards() const { return (int)handLen + (int)orderedDeckLen + (int)orderedDiscLen; }
+	inline void addDeck(CardType ct) {
+		int cid = (int)ct - 1;
+		if (cid < 0 || cid >= kPolCards) return;
+		deckCount[cid]++;
+		if (orderedDeckLen < kMaxFastDeck) orderedDeck[orderedDeckLen++] = (uint8_t)ct;
+	}
+	inline CardType popDeck() {
+		if (orderedDeckLen == 0) return CARD_NONE;
+		CardType ct = (CardType)orderedDeck[--orderedDeckLen];
+		int cid = (int)ct - 1;
+		if (cid >= 0 && cid < kPolCards && deckCount[cid] > 0) deckCount[cid]--;
+		return ct;
+	}
+	inline void addHand(CardType ct, int8_t costOvr = -1) {
+		int cid = (int)ct - 1;
+		if (cid < 0 || cid >= kPolCards || handLen >= kMaxFastHand) return;
+		handCount[cid]++;
+		orderedHand[handLen] = (uint8_t)ct;
+		handCostOverride[handLen] = costOvr;
+		handLen++;
+	}
+	inline CardType eraseHandAt(int idx) {
+		if (idx < 0 || idx >= (int)handLen) return CARD_NONE;
+		CardType ct = (CardType)orderedHand[idx];
+		int cid = (int)ct - 1;
+		if (cid >= 0 && cid < kPolCards && handCount[cid] > 0) handCount[cid]--;
+		for (int i = idx; i + 1 < (int)handLen; ++i) {
+			orderedHand[i] = orderedHand[i + 1];
+			handCostOverride[i] = handCostOverride[i + 1];
+		}
+		handLen--;
+		return ct;
+	}
+	inline void addDisc(CardType ct) {
+		int cid = (int)ct - 1;
+		if (cid < 0 || cid >= kPolCards) return;
+		discCount[cid]++;
+		if (orderedDiscLen < kMaxFastDisc) orderedDisc[orderedDiscLen++] = (uint8_t)ct;
+	}
+	inline void addPlayedThis(CardType ct) {
+		if (playedThisLen < kMaxFastPlayed) playedThis[playedThisLen++] = (uint8_t)ct;
+	}
+	inline bool playedThisTurnHas(CardType ct) const {
+		for (uint8_t i = 0; i < playedThisLen; ++i)
+			if ((CardType)playedThis[i] == ct) return true;
+		return false;
+	}
 };
 
 struct FastSimState {
-	Bitboard128 wallBB, magicWallBB, voidBB, occBB;
+	Bitboard128 wallBB, magicWallBB, voidBB, occBB, graveBB;
 	Bitboard128 keyBB[3]; // 0=Gold(set 1), 1=Silver(set 2), 2=Bronze(set 3)
-	FastUnit units[kMaxFastUnits];
+	int16_t graveCount = 0;
 	int8_t numUnits = 0;
 	int8_t currentIdx = 0;
 	int16_t currentAP = 0;
 	int16_t turnCounter = 0;
+	FastUnit units[kMaxFastUnits];
+
+	// Copy only the active header + numUnits (1.7 KB for a 4-unit board instead of 10 KB!)
+	inline void copyFrom(const FastSimState & src) {
+		const size_t bytes = offsetof(FastSimState, units) + (size_t)src.numUnits * sizeof(FastUnit);
+		std::memcpy(this, &src, bytes);
+	}
+
+	inline int totalKeys() const {
+		auto pc = [](uint64_t x) -> int {
+#if defined(_MSC_VER)
+			return (int)__popcnt64(x);
+#else
+			return __builtin_popcountll(x);
+#endif
+		};
+		return pc(keyBB[0].lo) + pc(keyBB[0].hi) + pc(keyBB[1].lo) + pc(keyBB[1].hi) + pc(keyBB[2].lo) + pc(keyBB[2].hi);
+	}
 
 	void captureFrom(const SimState & st) {
-		wallBB = magicWallBB = voidBB = occBB = {};
+		wallBB = magicWallBB = voidBB = occBB = graveBB = {};
 		keyBB[0] = keyBB[1] = keyBB[2] = {};
 		for (int y = 0; y < BOARD_HEIGHT; ++y) {
 			for (int x = 0; x < BOARD_WIDTH; ++x) {
@@ -11660,6 +11773,13 @@ struct FastSimState {
 		for (const auto & k : st.floatingKeys) {
 			if (k.set >= 1 && k.set <= 3) keyBB[k.set - 1].set(k.pos.x, k.pos.y);
 		}
+		graveCount = (int16_t)st.graveyard.size();
+		for (const auto & g : st.graveyard) {
+			if (g.turnDied >= st.globalTurnCounter - 1 && !g.deck.empty()
+				&& g.x >= 0 && g.x < BOARD_WIDTH && g.y >= 0 && g.y < BOARD_HEIGHT) {
+				graveBB.set(g.x, g.y);
+			}
+		}
 		numUnits = 0;
 		currentIdx = (int8_t)st.currentPlayerIndex;
 		currentAP = (int16_t)st.currentAP;
@@ -11672,6 +11792,7 @@ struct FastSimState {
 			u.playerID = (int16_t)p.playerID;
 			u.ownerID = (int16_t)(p.isMinion ? p.ownerID : p.playerID);
 			u.directSummonerID = (int16_t)p.directSummonerID;
+			u.summonOrder = (int16_t)p.summonOrder;
 			u.x = (int8_t)p.x;
 			u.y = (int8_t)p.y;
 			u.health = (int8_t)p.health;
@@ -11717,6 +11838,7 @@ struct FastSimState {
 			u.freeKickTurns = (int8_t)p.freeKickTurns;
 			u.elemTurns = (int8_t)p.strengthenElementsTurnsRemaining;
 			u.necroTurns = (int8_t)p.necroSkeletonBuffTurns;
+			u.necroExtraDmg = (int8_t)p.necroSkeletonExtraDmg;
 			u.minionBonusDmg = (int8_t)p.minionBonusDamage;
 			u.basicDiscount = (int8_t)p.nextBasicAttackDiscount;
 			u.summonedCycle = (int8_t)p.summonedOnTurnCycle;
@@ -11724,6 +11846,27 @@ struct FastSimState {
 			u.apDiceNum = (int8_t)(p.minionAPDiceNum > 0 ? p.minionAPDiceNum : 1);
 			u.apDiceSides = (int8_t)(p.minionAPDiceSides > 0 ? p.minionAPDiceSides : 6);
 			u.apFlat = (int8_t)p.minionAPFlatBonus;
+			u.shocksPlayed = (int8_t)p.shocksPlayedThisTurn;
+			u.strengthenCopyCost = (int8_t)p.strengthenCopyCost;
+			u.addPoisonTurns = (int8_t)p.addPoisonTurnsRemaining;
+			u.addPoisonFlat = (int8_t)p.addPoisonFlatDmg;
+			u.addPoisonDiceN = (int8_t)p.addPoisonDiceNum;
+			u.addPoisonDiceS = (int8_t)p.addPoisonDiceSides;
+			u.extraAPDiceN = (int8_t)p.extraAPDiceNum;
+			u.extraAPDiceS = (int8_t)p.extraAPDiceSides;
+			u.undeadAPDieS = (int8_t)(p.undeadAPDieSides > 0 ? p.undeadAPDieSides : 6);
+			u.undeadAPMax = (int8_t)p.undeadAPMaxDice;
+			u.storedDarkShieldDice = (int8_t)p.storedDarkShieldDice;
+			u.fireHeads = (int8_t)p.fireHeadsCount;
+			u.paraHeads = (int8_t)p.paralysisHeadsCount;
+			u.tortoiseDmg = (int8_t)p.tortoiseDamageTaken;
+			u.ghostDmg = (int8_t)p.ghostDamageTaken;
+			u.extraDrawCycle = (int8_t)(p.nextTurnExtraDrawSetOnCycle & 0xFFFF);
+			u.extraDrawCount = (int8_t)((p.nextTurnExtraDrawSetOnCycle >> 16) & 0xFFFF);
+			u.endTurnBlock = (int8_t)p.endTurnSummonerBlock;
+			u.endTurnBarrier = (int8_t)p.endTurnSummonerBarrier;
+			u.koboldKingBaseHP = (int8_t)p.koboldKingBaseHP;
+			u.koboldKingPerKobold = (int8_t)p.koboldKingPerKoboldHP;
 
 			uint32_t f = 0;
 			if (p.isMinion) f |= FU_IS_MINION;
@@ -11745,35 +11888,36 @@ struct FastSimState {
 			if (p.rockCrushPlayedLastTurn) f |= FU_ROCK_LAST;
 			if (p.faerieUsedRevive) f |= FU_FAERIE_USED;
 			if (p.assistantRerollUsedThisTurn) f |= FU_ASSIST_USED;
+			if (p.strengthenFirstOnly) f |= FU_STRENGTHEN_FIRST;
+			if (p.strengthenElementsUsedThisTurn) f |= FU_STRENGTHEN_USED;
+			if (p.necroSharesLuck) f |= FU_NECRO_SHARE_LUCK;
+			if (p.tortoiseDoublePiercing) f |= FU_TORT_DOUBLE_PIERCE;
+			if (p.undeadAPReplacesBase) f |= FU_UNDEAD_AP_REPLACE;
+			if (p.ghostFormCard.formHalfPhysInsteadOfImmune) f |= FU_GHOST_HALF_PHYS;
+			if (p.nextTurnBonusDiceFromMinions) f |= FU_BONUS_DICE_MINIONS;
 			u.flags = f;
 
-			for (const auto & c : p.hand) {
-				int cid = (int)c.type - 1;
-				if (cid >= 0 && cid < kPolCards) {
-					u.handCount[cid]++;
-					u.handLen++;
-				}
+			for (const auto & c : p.hand)
+				u.addHand(c.type, (int8_t)c.cost);
+			for (const auto & c : p.deck)
+				u.addDeck(c.type);
+			for (const auto & c : p.discardPile)
+				u.addDisc(c.type);
+			for (const auto & c : p.playedCardsPile)
+				u.addDisc(c.type);
+			for (CardType ct : p.cardsPlayedThisTurn)
+				u.addPlayedThis(ct);
+			for (CardType ct : p.cardsPlayedLastTurn) {
+				if (u.playedLastLen < kMaxFastPlayed) u.playedLast[u.playedLastLen++] = (uint8_t)ct;
 			}
-			for (const auto & c : p.deck) {
-				int cid = (int)c.type - 1;
-				if (cid >= 0 && cid < kPolCards) {
-					u.deckCount[cid]++;
-					if (u.orderedDeckLen < kMaxFastDeck) u.orderedDeck[u.orderedDeckLen++] = (uint8_t)c.type;
-				}
-			}
-			for (const auto & c : p.discardPile) {
-				int cid = (int)c.type - 1;
-				if (cid >= 0 && cid < kPolCards) {
-					u.discCount[cid]++;
-					u.discLen++;
-				}
-			}
-			for (const auto & c : p.playedCardsPile) {
-				int cid = (int)c.type - 1;
-				if (cid >= 0 && cid < kPolCards) {
-					u.discCount[cid]++;
-					u.discLen++;
-				}
+			if (u.species == 7) {
+				if (u.deckCount[CARD_SHOCK - 1] || u.handCount[CARD_SHOCK - 1] || u.discCount[CARD_SHOCK - 1])
+					u.golemVariant = 3;
+				else if (u.deckCount[CARD_FIREBALL - 1] || u.handCount[CARD_FIREBALL - 1] || u.discCount[CARD_FIREBALL - 1]
+					|| u.deckCount[CARD_FLAME_HIT - 1] || u.handCount[CARD_FLAME_HIT - 1] || u.discCount[CARD_FLAME_HIT - 1])
+					u.golemVariant = 2;
+				else if (u.deckCount[CARD_ROCK_CRUSH - 1] || u.handCount[CARD_ROCK_CRUSH - 1] || u.discCount[CARD_ROCK_CRUSH - 1])
+					u.golemVariant = 1;
 			}
 		}
 		g_losTable.ensureWallCache(wallBB, voidBB);
@@ -11891,6 +12035,7 @@ struct MageFightNNUE {
 				addFeature(acc, kOffKey + k * kNumTiles + t, kOffKey + k * kNumTiles + tf);
 			});
 		}
+		int minionCnt[2] = { 0, 0 };
 		for (int ui = 0; ui < st.numUnits; ++ui) {
 			const FastUnit & u = st.units[ui];
 			if (u.health <= 0) continue;
@@ -11900,6 +12045,30 @@ struct MageFightNNUE {
 			int s1 = 1 - s0;
 			addFeature(acc, kOffUnit + (s0 * 12 + u.species) * kNumTiles + t,
 				kOffUnit + (s1 * 12 + u.species) * kNumTiles + tf);
+			if (u.flags & FU_IS_MINION) {
+				minionCnt[s0]++;
+			} else {
+				// Populate the 48 per-wizard HP / Defence / Status / Luck stat slots
+				int hpB = std::clamp((int)u.health / 2, 0, 15);
+				int defTot = u.block + u.ward + u.fortification + u.barrier + u.holyBlock;
+				int defB = std::clamp(defTot / 2, 0, 7);
+				int lkB = std::clamp((int)u.luck, 0, 5);
+				addFeature(acc, kOffStat + s0 * 48 + hpB, kOffStat + s1 * 48 + hpB);
+				addFeature(acc, kOffStat + s0 * 48 + 16 + defB, kOffStat + s1 * 48 + 16 + defB);
+				addFeature(acc, kOffStat + s0 * 48 + 36 + lkB, kOffStat + s1 * 48 + 36 + lkB);
+				if (u.flags & FU_ON_FIRE) addFeature(acc, kOffStat + s0 * 48 + 24, kOffStat + s1 * 48 + 24);
+				if (u.flags & FU_POISONED) addFeature(acc, kOffStat + s0 * 48 + 25, kOffStat + s1 * 48 + 25);
+				if (u.flags & FU_PARALYZED) addFeature(acc, kOffStat + s0 * 48 + 26, kOffStat + s1 * 48 + 26);
+				if (u.sleepTurns > 0) addFeature(acc, kOffStat + s0 * 48 + 27, kOffStat + s1 * 48 + 27);
+				if (u.flags & FU_GHOST) addFeature(acc, kOffStat + s0 * 48 + 28, kOffStat + s1 * 48 + 28);
+				if (u.flags & FU_TORTOISE) addFeature(acc, kOffStat + s0 * 48 + 29, kOffStat + s1 * 48 + 29);
+				if (u.flags & FU_REPLICATE) addFeature(acc, kOffStat + s0 * 48 + 30, kOffStat + s1 * 48 + 30);
+				if (u.flags & FU_ADD_POISON) addFeature(acc, kOffStat + s0 * 48 + 31, kOffStat + s1 * 48 + 31);
+				if (u.flags & FU_NEXT_D10_AP) addFeature(acc, kOffStat + s0 * 48 + 32, kOffStat + s1 * 48 + 32);
+				if (u.flags & FU_EXTRA_DRAW) addFeature(acc, kOffStat + s0 * 48 + 33, kOffStat + s1 * 48 + 33);
+				if (u.elemTurns > 0) addFeature(acc, kOffStat + s0 * 48 + 34, kOffStat + s1 * 48 + 34);
+				if (u.flurryStacks > 0) addFeature(acc, kOffStat + s0 * 48 + 35, kOffStat + s1 * 48 + 35);
+			}
 			for (int c = 0; c < kPolCards; ++c) {
 				if (u.handCount[c]) {
 					int b = std::min(3, (int)u.handCount[c] - 1);
@@ -11918,13 +12087,17 @@ struct MageFightNNUE {
 				}
 			}
 		}
+		for (int s0 = 0; s0 < 2; ++s0) {
+			int mb = std::clamp(minionCnt[s0], 0, 5);
+			addFeature(acc, kOffStat + s0 * 48 + 42 + mb, kOffStat + (1 - s0) * 48 + 42 + mb);
+		}
 		int apB = std::clamp((int)st.currentAP, 0, 15);
 		int tB = std::clamp((int)st.turnCounter / 3, 0, 15);
 		addFeature(acc, kOffStat + 96 + apB, kOffStat + 96 + apB);
 		addFeature(acc, kOffStat + 112 + tB, kOffStat + 112 + tB);
 	}
 
-	// Returns win-score in [-1, 1] from perspective (0 or 1) using SCReLU activation
+	// Returns win-score in [-1, 1] from perspective (0 or 1) using exact QAT SCReLU scaling
 	float evaluate(const Accumulator & acc, int perspective) const {
 		if (!loaded) return 0.0f;
 		const int16_t * stm = acc.v[perspective & 1];
@@ -11934,7 +12107,7 @@ struct MageFightNNUE {
 		for (int i = 0; i < kHidden; ++i) {
 			int32_t s = std::clamp((int32_t)stm[i], 0, kQA);
 			int32_t o = std::clamp((int32_t)opp[i], 0, kQA);
-			inAct[i] = (uint8_t)((s * s) / kQA); // SCReLU (Stockfish-style)
+			inAct[i] = (uint8_t)((s * s) / kQA);
 			inAct[kHidden + i] = (uint8_t)((o * o) / kQA);
 		}
 
@@ -11944,7 +12117,7 @@ struct MageFightNNUE {
 			const int8_t * w = &l1W[o * (kHidden * 2)];
 			for (int i = 0; i < kHidden * 2; ++i)
 				sum += (int32_t)w[i] * (int32_t)inAct[i];
-			h1[o] = std::clamp(sum >> 6, 0, 127);
+			h1[o] = std::clamp(sum >> 7, 0, 127); // Exact [0, 1] scale matching train_nnue.py
 		}
 
 		alignas(32) int32_t h2[kFc2];
@@ -11959,7 +12132,7 @@ struct MageFightNNUE {
 		int32_t out = outB;
 		for (int i = 0; i < kFc2; ++i)
 			out += (int32_t)outW[i] * h2[i];
-		return std::tanh((float)out / (float)(kQA * kQB));
+		return std::tanh((float)out / (float)(127 * kQB));
 	}
 };
 struct ValueNetwork {
@@ -13420,7 +13593,7 @@ static void extractCompactFeatures(const SimState & st, int perspectiveOwnerID, 
 		if (st.board[tx][ty].hasWall) return false;
 		int cIdx = cy * BOARD_WIDTH + cx;
 		int tIdx = ty * BOARD_WIDTH + tx;
-		if (!g_losTable.wallClear[cIdx][tIdx]) return false;
+		if (!g_losTable.isWallClear(cIdx, tIdx)) return false;
 		Bitboard128 otherOcc = featOccBB;
 		if (cy * BOARD_WIDTH + cx < 64)
 			otherOcc.lo &= ~(1ULL << cIdx);
@@ -65092,12 +65265,19 @@ static bool simIsLosClear(const SimState & st, int cx, int cy, int tx, int ty, b
 	if (cx == tx && cy == ty) return true;
 	if (simIsTileWall(st, tx, ty)) return false;
 
-	// Fast-path: 1ns wall-cache check + 2-instruction empty-ray-box check
-	if (g_losTable.initialized) {
+	// Fast-path: 8-slot wall cache lookup (never thrashes on hypothetical wall breaks!)
+	{
+		Bitboard128 wBB, vBB, occ;
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
+			for (int x = 0; x < BOARD_WIDTH; ++x) {
+				if (g_voidTiles[x][y]) vBB.set(x, y);
+				if (st.board[x][y].hasWall) wBB.set(x, y);
+			}
+		}
+		g_losTable.ensureWallCache(wBB, vBB);
 		int cIdx = cy * BOARD_WIDTH + cx;
 		int tIdx = ty * BOARD_WIDTH + tx;
-		if (!g_losTable.wallClear[cIdx][tIdx]) return false;
-		Bitboard128 occ;
+		if (!g_losTable.isWallClear(cIdx, tIdx)) return false;
 		for (const auto & p : st.players) {
 			if (p.health <= 0 || (p.x == cx && p.y == cy) || (p.x == tx && p.y == ty)) continue;
 			occ.set(p.x, p.y);
@@ -65363,6 +65543,7 @@ static const ValueNetwork * getActiveValueNetForOwner(int aiOwnerID) {
 // =============================================================================
 
 static std::unordered_map<int, Card> s_simCardByType;
+static const Card * s_simCardTable[kPolCards + 2] = {};
 static std::vector<Card> s_simClassPools[4];
 static bool s_simCacheBalanced = false;
 
@@ -65846,7 +66027,6 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			&& step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT) {
 			if (st.board[step.tx][step.ty].hasWall) {
 				st.board[step.tx][step.ty].hasWall = false;
-				g_losTable.initialized = false;
 			}
 			for (auto & p : st.players) {
 				if (p.health > 0 && p.isWallUnit && p.x == step.tx && p.y == step.ty && (p.isMinion ? p.ownerID : p.playerID) != aiOwnerID) {
@@ -65859,12 +66039,10 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 		if ((played.createsWall || played.createsMagicWall) && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT) {
 			st.board[step.tx][step.ty].hasWall = true;
 			st.board[step.tx][step.ty].isMagicWall = played.createsMagicWall;
-			g_losTable.initialized = false;
 		}
 		if (played.type == CARD_TRANSFORM_WALL && step.tx >= 0 && step.tx < BOARD_WIDTH && step.ty >= 0 && step.ty < BOARD_HEIGHT && st.board[step.tx][step.ty].hasWall) {
 			bool isMag = st.board[step.tx][step.ty].isMagicWall;
 			st.board[step.tx][step.ty].hasWall = false;
-			g_losTable.initialized = false;
 			Player m = {};
 			m.isMinion = true;
 			m.ownerID = aiOwnerID;
@@ -65899,7 +66077,6 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 			if (canPush && (enemyBehind || !canPull)) {
 				st.board[step.tx][step.ty].hasWall = false;
 				st.board[pushX][pushY].hasWall = true;
-				g_losTable.initialized = false;
 				st.board[me->x][me->y].hasPlayer = false;
 				me->x = step.tx;
 				me->y = step.ty;
@@ -65915,7 +66092,6 @@ static bool simApplyStep(SimState & st, const ofApp::AIActionStep & step, ofApp 
 				int oldMeX = me->x, oldMeY = me->y;
 				st.board[step.tx][step.ty].hasWall = false;
 				st.board[oldMeX][oldMeY].hasWall = true;
-				g_losTable.initialized = false;
 				st.board[oldMeX][oldMeY].hasPlayer = false;
 				me->x = pullX;
 				me->y = pullY;
@@ -67380,6 +67556,1323 @@ static void simCollectLegalMctsActions(const SimState & st, int activeOwner, con
 		outActions.push_back(ea);
 	}
 }
+// =============================================================================
+// ZERO-ALLOCATION FastSimState MCTS ENGINE (Single memcpy per simulation)
+// =============================================================================
+static inline bool fastIsLosClear(const FastSimState & st, int cx, int cy, int tx, int ty, bool throughWalls) {
+	if (throughWalls) return true;
+	if (cx == tx && cy == ty) return true;
+	if (tx < 0 || tx >= BOARD_WIDTH || ty < 0 || ty >= BOARD_HEIGHT || st.voidBB.test(tx, ty) || st.wallBB.test(tx, ty)) return false;
+
+	g_losTable.ensureWallCache(st.wallBB, st.voidBB);
+	int cIdx = cy * BOARD_WIDTH + cx;
+	int tIdx = ty * BOARD_WIDTH + tx;
+	if (!g_losTable.isWallClear(cIdx, tIdx)) return false;
+
+	Bitboard128 otherOcc = st.occBB;
+	if (cIdx < 64)
+		otherOcc.lo &= ~(1ULL << cIdx);
+	else
+		otherOcc.hi &= ~(1ULL << (cIdx - 64));
+	if (tIdx < 64)
+		otherOcc.lo &= ~(1ULL << tIdx);
+	else
+		otherOcc.hi &= ~(1ULL << (tIdx - 64));
+	if ((g_losTable.rayBoxBB[cIdx][tIdx] & otherOcc).empty()) return true;
+
+	auto isObs = [&](int x, int y) -> bool {
+		if (x < 0 || x >= BOARD_WIDTH || y < 0 || y >= BOARD_HEIGHT || st.voidBB.test(x, y)) return true;
+		if ((x == cx && y == cy) || (x == tx && y == ty)) return false;
+		return st.wallBB.test(x, y) || st.occBB.test(x, y);
+	};
+	int dxD = std::abs(tx - cx), dyD = std::abs(ty - cy);
+	if (dxD <= 1 && dyD <= 1) {
+		if (dxD == 1 && dyD == 1 && isObs(cx + (tx - cx), cy) && isObs(cx, cy + (ty - cy))) return false;
+		return true;
+	}
+	struct F {
+		long long x, y;
+		int nx, ny;
+	};
+	F tF[4] = {
+		{ tx * 1000LL + 500LL, ty * 1000LL, 0, -1 }, { tx * 1000LL + 500LL, ty * 1000LL + 1000LL, 0, 1 },
+		{ tx * 1000LL, ty * 1000LL + 500LL, -1, 0 }, { tx * 1000LL + 1000LL, ty * 1000LL + 500LL, 1, 0 }
+	};
+	long long cCX = cx * 1000LL + 500LL, cCY = cy * 1000LL + 500LL, minD2 = LLONG_MAX;
+	for (int i = 0; i < 4; ++i) {
+		long long dx = tF[i].x - cCX, dy = tF[i].y - cCY;
+		minD2 = std::min(minD2, dx * dx + dy * dy);
+	}
+	F cF[4] = {
+		{ cx * 1000LL + 500LL, cy * 1000LL, 0, -1 }, { cx * 1000LL + 500LL, cy * 1000LL + 1000LL, 0, 1 },
+		{ cx * 1000LL, cy * 1000LL + 500LL, -1, 0 }, { cx * 1000LL + 1000LL, cy * 1000LL + 500LL, 1, 0 }
+	};
+	for (int ti = 0; ti < 4; ++ti) {
+		long long dx = tF[ti].x - cCX, dy = tF[ti].y - cCY;
+		if (dx * dx + dy * dy != minD2 || isObs(tx + tF[ti].nx, ty + tF[ti].ny)) continue;
+		for (int ci = 0; ci < 4; ++ci) {
+			if (isObs(cx + cF[ci].nx, cy + cF[ci].ny)) continue;
+			long long rx = tF[ti].x - cF[ci].x, ry = tF[ti].y - cF[ci].y;
+			if ((rx == 0 && ry == 0) || (rx * cF[ci].nx + ry * cF[ci].ny < 0)) continue;
+			int ox = cx + cF[ci].nx, oy = cy + cF[ci].ny;
+			long long steps = std::max(16LL, (std::max(std::abs(rx), std::abs(ry)) * 20LL) / 1000LL);
+			bool blocked = false;
+			int lx = -1, ly = -1;
+			for (long long s = 1; s < steps; ++s) {
+				int gx = (int)((cF[ci].x + (rx * s) / steps) / 1000LL);
+				int gy = (int)((cF[ci].y + (ry * s) / steps) / 1000LL);
+				if (gx == lx && gy == ly) continue;
+				if (lx != -1 && ly != -1 && gx != lx && gy != ly && isObs(lx, gy) && isObs(gx, ly)) {
+					blocked = true;
+					break;
+				}
+				lx = gx;
+				ly = gy;
+				if ((gx == cx && gy == cy) || (gx == tx && gy == ty)) continue;
+				if (isObs(gx, gy)) {
+					blocked = true;
+					break;
+				}
+				bool hGap = isObs(gx, gy - 1) && isObs(gx, gy + 1);
+				bool vGap = isObs(gx - 1, gy) && isObs(gx + 1, gy);
+				if ((hGap && (ty != gy || oy != gy)) || (vGap && (tx != gx || ox != gx))) {
+					blocked = true;
+					break;
+				}
+			}
+			if (!blocked) return true;
+		}
+	}
+	return false;
+}
+
+static inline int fastReqRollDist(const FastSimState & st, int cx, int cy, int tx, int ty) {
+	if (cx == tx && cy == ty) return 1;
+	int cx2 = cx * 2 + 1, cy2 = cy * 2 + 1, tx2 = tx * 2 + 1, ty2 = ty * 2 + 1;
+	const int fd[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+	auto openFace = [&](int x, int y, int dx, int dy) {
+		int nx = x + dx, ny = y + dy;
+		if (nx < 0 || nx >= BOARD_WIDTH || ny < 0 || ny >= BOARD_HEIGHT) return false;
+		if ((nx == cx && ny == cy) || (nx == tx && ny == ty)) return true;
+		return !(st.wallBB.test(nx, ny) || st.occBB.test(nx, ny));
+	};
+	std::pair<int, int> cF[4], tF[4];
+	int nc = 0, nt = 0;
+	for (int i = 0; i < 4; ++i) {
+		if (openFace(cx, cy, fd[i][0], fd[i][1])) cF[nc++] = { cx2 + fd[i][0], cy2 + fd[i][1] };
+		if (openFace(tx, ty, fd[i][0], fd[i][1])) tF[nt++] = { tx2 + fd[i][0], ty2 + fd[i][1] };
+	}
+	if (!nc) cF[nc++] = { cx2, cy2 };
+	if (!nt) tF[nt++] = { tx2, ty2 };
+	long long best = LLONG_MAX;
+	for (int i = 0; i < nc; ++i)
+		for (int j = 0; j < nt; ++j) {
+			long long dx = cF[i].first - tF[j].first, dy = cF[i].second - tF[j].second;
+			best = std::min(best, dx * dx + dy * dy);
+		}
+	return best <= 0 ? 1 : (int)std::max(1LL, (long long)std::ceil(std::sqrt((long double)best) * 2.5L - 0.1L));
+}
+
+static inline float fastRangeHitChance(const FastSimState & st, int cx, int cy, int tx, int ty, int numDice, int sides, int luck) {
+	if (numDice <= 0 || sides <= 0) return 1.0f;
+	int req = std::max(numDice, fastReqRollDist(st, cx, cy, tx, ty)) - (numDice * luck);
+	if (req <= numDice) return 1.0f;
+	if (req > numDice * sides) return 0.0f;
+	if (numDice == 1) return (float)(sides - req + 1) / (float)sides;
+	if (numDice == 2) {
+		int wins = 0;
+		for (int a = 1; a <= sides; ++a)
+			for (int b = 1; b <= sides; ++b)
+				if (a + b >= req) wins++;
+		return (float)wins / (float)(sides * sides);
+	}
+	float mean = numDice * (sides + 1) * 0.5f;
+	float sd = std::sqrt(numDice * (sides * sides - 1) / 12.0f);
+	return std::clamp(0.5f - (((float)req - 0.5f - mean) / std::max(0.01f, sd)) * 0.16f, 0.0f, 1.0f);
+}
+
+static inline void fastComputeReachableDist(const FastSimState & st, int sx, int sy, bool isGhost, int outDist[BOARD_WIDTH][BOARD_HEIGHT], int maxDist = 32) {
+	for (int x = 0; x < BOARD_WIDTH; ++x)
+		for (int y = 0; y < BOARD_HEIGHT; ++y)
+			outDist[x][y] = 9999;
+	if (sx < 0 || sx >= BOARD_WIDTH || sy < 0 || sy >= BOARD_HEIGHT) return;
+	outDist[sx][sy] = 0;
+	if (maxDist <= 0) return;
+	Bitboard128 passable = ~st.voidBB;
+	if (!isGhost) passable = passable & ~(st.wallBB | st.occBB);
+	Bitboard128 frontier;
+	frontier.set(sx, sy);
+	Bitboard128 visited = frontier;
+	for (int d = 1; d <= maxDist; ++d) {
+		frontier = (frontier.dilate4() & passable) & ~visited;
+		if (frontier.empty()) break;
+		visited = visited | frontier;
+		frontier.forEach([&](int x, int y) { outDist[x][y] = d; });
+	}
+}
+
+static inline void fastRebuildOccBB(FastSimState & st) {
+	st.occBB = {};
+	for (int i = 0; i < st.numUnits; ++i) {
+		const FastUnit & u = st.units[i];
+		if (u.health > 0 && u.x >= 0 && u.x < BOARD_WIDTH && u.y >= 0 && u.y < BOARD_HEIGHT) st.occBB.set(u.x, u.y);
+	}
+}
+
+static inline int fastUnitCardCost(const FastUnit & u, int handIdx, const Card & tmpl) {
+	if (tmpl.type == CARD_KICK && u.freeKickTurns > 0) return 0;
+	int base = (handIdx >= 0 && handIdx < (int)u.handLen && u.handCostOverride[handIdx] >= 0) ? (int)u.handCostOverride[handIdx] : tmpl.cost;
+	if (u.basicDiscount > 0 && (tmpl.type == CARD_PUNCH || tmpl.type == CARD_KICK || tmpl.type == CARD_SLASH || tmpl.type == CARD_STAB)) {
+		return std::max(0, base - u.basicDiscount);
+	}
+	return base;
+}
+
+static inline int fastComputePassiveLuck(const FastSimState & st, int uIdx) {
+	if (uIdx < 0 || uIdx >= st.numUnits) return 0;
+	const FastUnit & u = st.units[uIdx];
+	int count = (int)u.deckCount[CARD_FOUR_LEAF_CLOVER - 1];
+	if (u.species == 6) {
+		for (int i = 0; i < st.numUnits; ++i) {
+			const FastUnit & o = st.units[i];
+			if (!(o.flags & FU_IS_MINION) && o.playerID == u.ownerID && o.necroTurns > 0 && (o.flags & FU_NECRO_SHARE_LUCK)) {
+				count += o.luck + fastComputePassiveLuck(st, i);
+				break;
+			}
+		}
+	}
+	for (int i = 0; i < st.numUnits; ++i) {
+		const FastUnit & a = st.units[i];
+		if (a.species != 8 || a.health <= 0) continue;
+		if (((a.directSummonerID != -1) ? a.directSummonerID : a.ownerID) != u.playerID) continue;
+		for (int j = 0; j < st.numUnits; ++j) {
+			if (i == j) continue;
+			const FastUnit & b = st.units[j];
+			if (b.species == 8 && b.health > 0 && b.ownerID == a.ownerID && std::abs(a.x - b.x) + std::abs(a.y - b.y) == 1) count++;
+		}
+	}
+	return count;
+}
+
+static uint64_t fastSimZobristHash(const FastSimState & st) {
+	const ZobristTable & Z = getZobrist();
+	uint64_t h = 0;
+	st.wallBB.forEach([&](int x, int y) {
+		int ti = y * BOARD_WIDTH + x;
+		h ^= Z.wall[ti];
+		if (st.magicWallBB.test(x, y)) h ^= Z.magicWall[ti];
+	});
+	for (int k = 0; k < 3; ++k)
+		st.keyBB[k].forEach([&](int x, int y) { h ^= Z.key[k][y * BOARD_WIDTH + x]; });
+	int activeOwner = 0;
+	if (st.currentIdx >= 0 && st.currentIdx < st.numUnits) {
+		const FastUnit & act = st.units[st.currentIdx];
+		activeOwner = std::clamp((int)act.ownerID, 0, 3);
+		h ^= Z.activeOwner[activeOwner];
+		if (act.flags & FU_IS_MINION) h ^= Z.activeIsMinion;
+		if (act.flags & FU_DRAWN) h ^= Z.drawnFlag;
+	}
+	h ^= Z.ap[std::clamp((int)st.currentAP, 0, 31)];
+	h ^= Z.turn[std::clamp((int)st.turnCounter, 0, 63)];
+	for (int i = 0; i < st.numUnits; ++i) {
+		const FastUnit & u = st.units[i];
+		if (u.health <= 0 || u.x < 0 || u.x >= BOARD_WIDTH || u.y < 0 || u.y >= BOARD_HEIGHT) continue;
+		int o = std::clamp((int)u.ownerID, 0, 3);
+		int sp = std::clamp((int)u.species, 0, 11);
+		h ^= Z.unitTile[o][sp][u.y * BOARD_WIDTH + u.x];
+		h ^= Z.unitHp[o][std::clamp((int)u.health, 0, 39)];
+		int defTot = u.block + u.ward + u.fortification + u.barrier + u.holyBlock;
+		h ^= Z.unitDef[o][std::clamp(defTot, 0, 23)];
+		int fMask = ((u.flags & FU_ON_FIRE) ? 1 : 0) | ((u.flags & FU_POISONED) ? 2 : 0) | ((u.flags & FU_PARALYZED) ? 4 : 0) | ((u.flags & FU_GHOST) ? 8 : 0);
+		h ^= Z.unitFlags[o][fMask];
+		if (u.flags & FU_TORTOISE) h ^= Z.unitExtraFlags[o][0];
+		if (u.flags & FU_REPLICATE) h ^= Z.unitExtraFlags[o][1];
+		if (u.flags & FU_ADD_POISON) h ^= Z.unitExtraFlags[o][2];
+		if (u.flags & FU_NEXT_D10_AP) h ^= Z.unitExtraFlags[o][3];
+		if (u.flags & FU_EXTRA_DRAW) h ^= Z.unitExtraFlags[o][4];
+		if (u.flags & FU_REGEN) h ^= Z.unitExtraFlags[o][5];
+		if (u.elemTurns > 0) h ^= Z.unitExtraFlags[o][6];
+		if (u.freeKickTurns > 0) h ^= Z.unitExtraFlags[o][7];
+		if (u.necroTurns > 0) h ^= Z.unitExtraFlags[o][8];
+		if ((u.flags & FU_IS_MINION) && u.summonedCycle >= st.turnCounter) h ^= Z.unitExtraFlags[o][9];
+		if (u.flags & FU_ELEC_THIS) h ^= Z.unitExtraFlags[o][10];
+		if (u.flags & FU_FIRE_THIS) h ^= Z.unitExtraFlags[o][11];
+		h ^= Z.unitBonusAP[o][std::clamp((int)u.nextTurnAPBonus, 0, 15)];
+		h ^= Z.unitLuck[o][std::clamp((int)u.luck, 0, 15)];
+		h ^= Z.unitFlurry[o][std::clamp((int)u.flurryStacks, 0, 5)];
+		h ^= Z.unitBonusTurns[o][std::clamp((int)u.bonusTurns, 0, 5)];
+		int side = (o == activeOwner) ? 0 : 1;
+		for (int c = 0; c < kPolCards; ++c) {
+			if (u.handCount[c]) h ^= Z.handCard[side][c][std::min(5, (int)u.handCount[c])];
+			if (u.deckCount[c]) h ^= Z.deckCard[side][c][std::min(5, (int)u.deckCount[c])];
+			if (u.discCount[c]) h ^= Z.discCard[side][c][std::min(5, (int)u.discCount[c])];
+		}
+	}
+	return h;
+}
+
+static inline bool fastSimCheckTerminal(const FastSimState & st, int perspectiveOwnerID, float & outValue) {
+	bool myAlive = false, enAlive = false;
+	int myCards = 0, enCards = 0;
+	for (int i = 0; i < st.numUnits; ++i) {
+		const FastUnit & u = st.units[i];
+		if ((u.flags & FU_IS_MINION) || u.health <= 0) continue;
+		int c = u.totalCards();
+		if (u.flags & (FU_TORTOISE | FU_GHOST)) c = std::max(1, c);
+		if (u.playerID == perspectiveOwnerID) {
+			myAlive = true;
+			myCards = c;
+		} else {
+			enAlive = true;
+			enCards = c;
+		}
+	}
+	if (!myAlive && !enAlive) {
+		outValue = 0.0f;
+		return true;
+	}
+	if (!enAlive) {
+		outValue = 1.0f;
+		return true;
+	}
+	if (!myAlive) {
+		outValue = -1.0f;
+		return true;
+	}
+	if (myCards == 0 && enCards == 0) {
+		outValue = 0.0f;
+		return true;
+	}
+	if (enCards == 0) {
+		outValue = 1.0f;
+		return true;
+	}
+	if (myCards == 0) {
+		outValue = -1.0f;
+		return true;
+	}
+	if (st.turnCounter >= kMaxGameTurns) {
+		outValue = 0.0f;
+		return true;
+	}
+	return false;
+}
+
+static void fastSimExtractFeatures(const FastSimState & st, int perspectiveOwnerID, const bool visibleTiles[BOARD_WIDTH][BOARD_HEIGHT], std::array<float, kValueNetInputDim> & out) {
+	out.fill(0.0f);
+	const bool flip = (perspectiveOwnerID == 1 || perspectiveOwnerID == 2);
+	auto setG = [&](int bx, int by, int ch, float v) {
+		if (bx < 0 || bx >= BOARD_WIDTH || by < 0 || by >= BOARD_HEIGHT) return;
+		int gx = flip ? (BOARD_WIDTH - 1 - bx) : bx;
+		int gy = flip ? (BOARD_HEIGHT - 1 - by) : by;
+		out[(gy * kGridW + gx) * kGridChannels + ch] = v;
+	};
+	auto addG = [&](int bx, int by, int ch, float v) {
+		if (bx < 0 || bx >= BOARD_WIDTH || by < 0 || by >= BOARD_HEIGHT) return;
+		int gx = flip ? (BOARD_WIDTH - 1 - bx) : bx;
+		int gy = flip ? (BOARD_HEIGHT - 1 - by) : by;
+		out[(gy * kGridW + gx) * kGridChannels + ch] += v;
+	};
+
+	const FastUnit * myWiz = nullptr;
+	const FastUnit * enWiz = nullptr;
+	int myWizIdx = -1, enWizIdx = -1;
+	for (int i = 0; i < st.numUnits; ++i) {
+		const FastUnit & u = st.units[i];
+		if ((u.flags & FU_IS_MINION) || u.health <= 0) continue;
+		if (u.playerID == perspectiveOwnerID) {
+			myWiz = &u;
+			myWizIdx = i;
+		} else if (!enWiz) {
+			enWiz = &u;
+			enWizIdx = i;
+		}
+	}
+	bool enVis = (enWiz && (!g_modifierFogOfWar || visibleTiles[enWiz->x][enWiz->y]));
+
+	bool hasUnit[BOARD_WIDTH][BOARD_HEIGHT] = {};
+	for (int y = 0; y < BOARD_HEIGHT; ++y)
+		for (int x = 0; x < BOARD_WIDTH; ++x)
+			setG(x, y, 6, (!g_modifierFogOfWar || visibleTiles[x][y]) ? 1.0f : 0.0f);
+
+	st.wallBB.forEach([&](int x, int y) {
+		setG(x, y, 0, 1.0f);
+		if (st.magicWallBB.test(x, y)) {
+			setG(x, y, 1, 1.0f);
+			for (int dy = -1; dy <= 1; ++dy)
+				for (int dx = -1; dx <= 1; ++dx)
+					setG(x + dx, y + dy, 36, 1.0f);
+		}
+	});
+	int keyCnt[3] = { 0, 0, 0 };
+	for (int k = 0; k < 3; ++k) {
+		int ch = (k == 0) ? 5 : (k == 1 ? 4 : 3);
+		st.keyBB[k].forEach([&](int x, int y) { keyCnt[k]++; setG(x, y, ch, 1.0f); });
+	}
+	st.graveBB.forEach([&](int x, int y) {
+		if (!g_modifierFogOfWar || visibleTiles[x][y]) setG(x, y, 42, 1.0f);
+	});
+
+	const int totalUnits = std::max(1, (int)st.numUnits);
+	int myM[14] = {}, enM[14] = {};
+	for (int i = 0; i < st.numUnits; ++i) {
+		const FastUnit & u = st.units[i];
+		if (u.health <= 0 || u.x < 0 || u.x >= BOARD_WIDTH || u.y < 0 || u.y >= BOARD_HEIGHT) continue;
+		bool isMine = (u.ownerID == perspectiveOwnerID);
+		if (!isMine && g_modifierFogOfWar && !visibleTiles[u.x][u.y]) continue;
+		hasUnit[u.x][u.y] = true;
+		bool isMin = (u.flags & FU_IS_MINION) != 0;
+		if (isMine && !isMin) addG(u.x, u.y, 7, 1.0f);
+		if (!isMine && !isMin) addG(u.x, u.y, 8, 1.0f);
+		if (isMine && isMin) addG(u.x, u.y, 9, 1.0f);
+		if (!isMine && isMin) addG(u.x, u.y, 10, 1.0f);
+		if (i == st.currentIdx) setG(u.x, u.y, 11, 1.0f);
+
+		if (isMin) {
+			int * m = isMine ? myM : enM;
+			m[0]++;
+			m[1] += u.health;
+			if (u.summonedCycle < st.turnCounter) m[13]++;
+			if (u.species == 2) {
+				addG(u.x, u.y, 12, 1.0f);
+				m[7]++;
+			} else if (u.species == 1) {
+				addG(u.x, u.y, 13, 1.0f);
+				m[8]++;
+			} else if (u.species == 3) {
+				addG(u.x, u.y, 14, 1.0f);
+				m[9]++;
+			} else if (u.species == 4) {
+				addG(u.x, u.y, 15, 1.0f);
+				m[10]++;
+			} else if (u.species == 5) {
+				addG(u.x, u.y, 16, 1.0f);
+				m[11]++;
+			} else if (u.species == 6) {
+				addG(u.x, u.y, 17, 1.0f);
+				m[4]++;
+			} else if (u.species == 7) {
+				addG(u.x, u.y, 18, 1.0f);
+				m[12]++;
+				setG(u.x, u.y, 43, u.golemVariant == 3 ? 1.0f : (u.golemVariant == 2 ? 0.75f : (u.golemVariant == 1 ? 0.50f : 0.25f)));
+			} else if (u.species == 8) {
+				addG(u.x, u.y, 19, 1.0f);
+				m[2]++;
+				if (isMine) {
+					const int adx[5] = { 0, 1, -1, 0, 0 }, ady[5] = { 0, 0, 0, 1, -1 };
+					for (int d = 0; d < 5; ++d)
+						setG(u.x + adx[d], u.y + ady[d], 37, 1.0f);
+				}
+			} else if (u.species == 9) {
+				addG(u.x, u.y, 20, 1.0f);
+				m[3]++;
+			} else if (u.species == 11) {
+				addG(u.x, u.y, 21, 1.0f);
+				m[5]++;
+			} else if (u.species == 10) {
+				addG(u.x, u.y, 21, 1.0f);
+				setG(u.x, u.y, 1, 1.0f);
+				m[6]++;
+				for (int dy = -1; dy <= 1; ++dy)
+					for (int dx = -1; dx <= 1; ++dx)
+						setG(u.x + dx, u.y + dy, 36, 1.0f);
+			}
+		}
+
+		addG(u.x, u.y, 22, (float)u.health / 30.0f);
+		addG(u.x, u.y, 23, (float)u.maxHealth / 30.0f);
+		addG(u.x, u.y, 24, (float)u.block / 15.0f);
+		addG(u.x, u.y, 25, (float)u.ward / 15.0f);
+		addG(u.x, u.y, 26, (float)u.fortification / 15.0f);
+		addG(u.x, u.y, 27, (float)u.barrier / 15.0f);
+		addG(u.x, u.y, 28, (float)u.holyBlock / 15.0f);
+
+		if (u.flags & FU_ON_FIRE) setG(u.x, u.y, 29, 1.0f);
+		if (u.flags & FU_POISONED) setG(u.x, u.y, 30, 1.0f);
+		if (u.flags & FU_PARALYZED) setG(u.x, u.y, 31, 1.0f);
+		if (u.sleepTurns > 0) addG(u.x, u.y, 32, (float)u.sleepTurns / 4.0f);
+		if (u.flags & FU_TORTOISE) setG(u.x, u.y, 33, 1.0f);
+		if (u.flags & FU_GHOST) setG(u.x, u.y, 34, 1.0f);
+		if (!isMin || u.summonedCycle < st.turnCounter) setG(u.x, u.y, 35, 1.0f);
+
+		addG(u.x, u.y, 40, std::min(1.5f, (float)u.totalCards() / 15.0f));
+		addG(u.x, u.y, 41, std::min(1.5f, (float)u.orderedDeckLen / 15.0f));
+		if (u.flags & FU_REGEN) setG(u.x, u.y, 44, 1.0f);
+		if ((u.flags & FU_FAERIE_USED) || (u.flags & FU_ASSIST_USED)) setG(u.x, u.y, 45, 1.0f);
+		if (u.minionBonusDmg > 0) addG(u.x, u.y, 46, (float)u.minionBonusDmg / 5.0f);
+
+		int stepsAway = (i - st.currentIdx + totalUnits) % totalUnits;
+		setG(u.x, u.y, 47, 1.0f - ((float)stepsAway / (float)totalUnits));
+	}
+
+	for (int y = 0; y < BOARD_HEIGHT; ++y) {
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			if (st.voidBB.test(x, y)) {
+				setG(x, y, 0, 1.0f);
+			} else if (!st.wallBB.test(x, y) && !hasUnit[x][y]) {
+				setG(x, y, 2, 1.0f);
+			}
+			if (!st.voidBB.test(x, y) && !st.wallBB.test(x, y)) {
+				if (myWiz && fastIsLosClear(st, myWiz->x, myWiz->y, x, y, false)) setG(x, y, 38, 1.0f);
+				if (enVis && fastIsLosClear(st, enWiz->x, enWiz->y, x, y, false)) setG(x, y, 39, 1.0f);
+			}
+		}
+	}
+
+	// Global Features (indices 5616..6562)
+	int idx = kGridFlatDim;
+	int activeOwner = perspectiveOwnerID;
+	bool actorIsMinion = false;
+	const FastUnit * actU = (st.currentIdx >= 0 && st.currentIdx < st.numUnits) ? &st.units[st.currentIdx] : nullptr;
+	if (actU) {
+		activeOwner = actU->ownerID;
+		actorIsMinion = (actU->flags & FU_IS_MINION) != 0;
+	}
+
+	float bestKeyProx = 0.0f;
+	if (myWiz && st.totalKeys() > 0) {
+		Bitboard128 keyPassable = ~st.voidBB;
+		if (!(myWiz->flags & FU_GHOST)) keyPassable = keyPassable & ~(st.wallBB | st.occBB);
+		Bitboard128 kFrontier;
+		kFrontier.set(myWiz->x, myWiz->y);
+		Bitboard128 kVisited = kFrontier;
+		const float tierBoosts[3] = { 1.0f, 0.85f, 0.70f };
+		for (int d = 0; d < 20; ++d) {
+			for (int t = 0; t < 3; ++t) {
+				if (!(kFrontier & st.keyBB[t]).empty()) {
+					bestKeyProx = std::max(bestKeyProx, tierBoosts[t] * (1.0f - (float)d / 20.0f));
+				}
+			}
+			kFrontier = (kFrontier.dilate4() & keyPassable) & ~kVisited;
+			if (kFrontier.empty()) break;
+			kVisited = kVisited | kFrontier;
+		}
+	}
+
+	int unitsRemaining = 0, friendlyRemaining = 0, enemyRemaining = 0;
+	for (int i = st.currentIdx + 1; i < st.numUnits; ++i) {
+		const FastUnit & u = st.units[i];
+		if (u.health <= 0) continue;
+		unitsRemaining++;
+		if (u.ownerID == perspectiveOwnerID)
+			friendlyRemaining++;
+		else if (!g_modifierFogOfWar || visibleTiles[u.x][u.y])
+			enemyRemaining++;
+	}
+
+	out[idx++] = std::min(1.0f, (float)st.turnCounter / 60.0f);
+	out[idx++] = std::min(1.0f, (float)st.currentAP / 12.0f);
+	out[idx++] = (activeOwner == perspectiveOwnerID) ? 1.0f : 0.0f;
+	out[idx++] = actorIsMinion ? 1.0f : 0.0f;
+	out[idx++] = (float)st.totalKeys() / 17.0f;
+	out[idx++] = (float)keyCnt[0] / 3.0f;
+	out[idx++] = (float)keyCnt[1] / 6.0f;
+	out[idx++] = (float)keyCnt[2] / 8.0f;
+	out[idx++] = std::min(1.0f, (float)unitsRemaining / 10.0f);
+	out[idx++] = bestKeyProx;
+
+	auto writeWiz = [&](const FastUnit * w, bool vis) {
+		if (!w || !vis) {
+			idx += 24;
+			return;
+		}
+		out[idx++] = (float)w->health / 30.0f;
+		out[idx++] = (float)w->maxHealth / 30.0f;
+		out[idx++] = (w->maxHealth > 0) ? ((float)w->health / (float)w->maxHealth) : 0.0f;
+		out[idx++] = (float)w->block / 15.0f;
+		out[idx++] = (float)w->ward / 15.0f;
+		out[idx++] = (float)w->fortification / 15.0f;
+		out[idx++] = (float)w->barrier / 15.0f;
+		out[idx++] = (float)w->holyBlock / 15.0f;
+		out[idx++] = (float)w->luck / 10.0f;
+		out[idx++] = (float)w->nextTurnAPBonus / 10.0f;
+		out[idx++] = (w->flags & FU_ON_FIRE) ? 1.0f : 0.0f;
+		out[idx++] = (w->flags & FU_POISONED) ? 1.0f : 0.0f;
+		out[idx++] = (w->flags & FU_PARALYZED) ? 1.0f : 0.0f;
+		out[idx++] = (float)w->sleepTurns / 4.0f;
+		out[idx++] = (w->flags & FU_TORTOISE) ? 1.0f : 0.0f;
+		out[idx++] = (w->flags & FU_GHOST) ? 1.0f : 0.0f;
+		out[idx++] = (w->flags & FU_REPLICATE) ? 1.0f : 0.0f;
+		out[idx++] = (w->flags & FU_NEXT_D10_AP) ? 1.0f : 0.0f;
+		out[idx++] = (w->flags & FU_EXTRA_DRAW) ? 1.0f : 0.0f;
+		out[idx++] = (w->flags & FU_ADD_POISON) ? 1.0f : 0.0f;
+		out[idx++] = std::min(1.0f, (float)w->flurryStacks / 3.0f);
+		out[idx++] = std::min(1.0f, (float)w->elemTurns / 3.0f);
+		out[idx++] = std::min(1.0f, (float)w->freeKickTurns / 2.0f);
+		out[idx++] = std::min(1.0f, (float)w->necroTurns / 3.0f);
+	};
+	writeWiz(myWiz, true);
+	writeWiz(enWiz, enVis);
+
+	auto writeCombo = [&](const FastUnit * w, bool vis) {
+		if (!w || !vis) {
+			idx += 4;
+			return;
+		}
+		out[idx++] = (w->flags & FU_ELEC_THIS) ? 1.0f : 0.0f;
+		out[idx++] = (w->flags & FU_FIRE_THIS) ? 1.0f : 0.0f;
+		out[idx++] = std::min(1.0f, (float)w->shocksPlayed / 3.0f);
+		out[idx++] = (w->flags & FU_ROCK_LAST) ? 1.0f : 0.0f;
+	};
+	writeCombo(myWiz, true);
+	writeCombo(enWiz, enVis);
+
+	out[idx++] = myWiz ? ((float)myWiz->totalCards() / 30.0f) : 0.0f;
+	out[idx++] = myWiz ? ((float)myWiz->handLen / 10.0f) : 0.0f;
+	out[idx++] = myWiz ? ((float)myWiz->orderedDeckLen / 25.0f) : 0.0f;
+	out[idx++] = enWiz ? ((float)enWiz->totalCards() / 30.0f) : 0.0f;
+	out[idx++] = enWiz ? ((float)enWiz->handLen / 10.0f) : 0.0f;
+	out[idx++] = enWiz ? ((float)enWiz->orderedDeckLen / 25.0f) : 0.0f;
+
+	auto writeMSum = [&](const int m[14]) {
+		out[idx++] = (float)m[0] / 8.0f;
+		out[idx++] = (float)m[1] / 40.0f;
+		out[idx++] = (float)m[2] / 3.0f;
+		out[idx++] = (float)m[3] / 3.0f;
+		out[idx++] = (float)m[4] / 6.0f;
+		out[idx++] = (float)m[5] / 4.0f;
+		out[idx++] = (float)m[6] / 4.0f;
+		out[idx++] = (float)m[7] / 6.0f;
+		out[idx++] = (float)m[8] / 2.0f;
+		out[idx++] = (float)m[9] / 4.0f;
+		out[idx++] = (float)m[10] / 3.0f;
+		out[idx++] = (float)m[11] / 2.0f;
+		out[idx++] = (float)m[12] / 2.0f;
+		out[idx++] = (float)m[13] / 8.0f;
+	};
+	writeMSum(myM);
+	writeMSum(enM);
+
+	auto writeCardHist = [&](const uint8_t counts[kPolCards]) {
+		for (int c = 0; c < kPolCards; ++c)
+			out[idx++] = (float)counts[c] * 0.25f;
+	};
+	auto writeDiscardPlayedHist = [&](const FastUnit * u) {
+		if (u) {
+			for (int c = 0; c < kPolCards; ++c)
+				out[idx + c] = (float)u->discCount[c] * 0.25f;
+		}
+		idx += kPolCards;
+	};
+	uint8_t zeroCounts[kPolCards] = {};
+	writeCardHist(myWiz ? myWiz->handCount : zeroCounts);
+	writeCardHist(myWiz ? myWiz->deckCount : zeroCounts);
+	writeDiscardPlayedHist(myWiz);
+	writeCardHist((enWiz && !g_modifierFogOfWar) ? enWiz->handCount : zeroCounts);
+	writeCardHist(enWiz ? enWiz->deckCount : zeroCounts);
+	writeDiscardPlayedHist(enWiz);
+
+	bool encodeActorMinionHand = (actU && actorIsMinion && (activeOwner == perspectiveOwnerID || !g_modifierFogOfWar));
+	writeCardHist(encodeActorMinionHand ? actU->handCount : zeroCounts);
+
+	// Appended Full-Info Features (indices 5616 + 590 = 6206 onwards)
+	out[idx++] = std::min(1.0f, (float)friendlyRemaining / 10.0f);
+	out[idx++] = std::min(1.0f, (float)enemyRemaining / 10.0f);
+	out[idx++] = g_modifierFogOfWar ? 1.0f : 0.0f;
+	out[idx++] = g_modifierExperimentalBalancing ? 1.0f : 0.0f;
+	out[idx++] = std::min(1.0f, (float)st.graveCount / 10.0f);
+
+	auto writeExtra = [&](const FastUnit * w, int uIdx, bool vis) {
+		if (!w || !vis) {
+			idx += 14;
+			return;
+		}
+		out[idx++] = (float)fastComputePassiveLuck(st, uIdx) / 5.0f;
+		out[idx++] = (w->flags & FU_REGEN) ? 1.0f : 0.0f;
+		out[idx++] = (w->flags & FU_DRAWN) ? 1.0f : 0.0f;
+		out[idx++] = std::min(1.0f, (float)w->bonusTurns / 3.0f);
+		out[idx++] = (w->defenseCycle > st.turnCounter) ? std::min(1.0f, (float)(w->defenseCycle - st.turnCounter) / 2.0f) : 0.0f;
+		out[idx++] = (float)w->poisonReduction / 6.0f;
+		out[idx++] = (float)w->paraHeads / 2.0f;
+		out[idx++] = (float)w->fireHeads / 2.0f;
+		out[idx++] = (float)w->tortoiseDmg / 5.0f;
+		out[idx++] = (float)w->ghostDmg / 4.0f;
+		out[idx++] = (float)w->storedDarkShieldDice / 4.0f;
+		out[idx++] = (w->basicDiscount > 0) ? 1.0f : 0.0f;
+		out[idx++] = std::min(1.0f, (float)w->extraAPDiceN / 2.0f);
+		out[idx++] = (float)w->necroExtraDmg / 5.0f;
+	};
+	writeExtra(myWiz, myWizIdx, true);
+	writeExtra(enWiz, enWizIdx, enVis);
+
+	out[idx++] = myWiz ? std::min(1.0f, (float)((myWiz->orderedDeckLen + 1) / 2) / 10.0f) : 0.0f;
+	out[idx++] = enWiz ? std::min(1.0f, (float)((enWiz->orderedDeckLen + 1) / 2) / 10.0f) : 0.0f;
+
+	static const CardType trackedSpells[6] = {
+		CARD_FIREBALL, CARD_DEATH, CARD_MAGIC_BOLT, CARD_CHAIN_LIGHTNING, CARD_AMNESIA, CARD_FULL_RESTORE
+	};
+	auto writeForecasts = [&](const FastUnit * u) {
+		if (!u) {
+			for (int k = 0; k < 18; ++k)
+				out[idx++] = 0.0f;
+			return;
+		}
+		int dSize = (int)u->orderedDeckLen;
+		int discSize = (int)u->orderedDiscLen;
+		for (int s = 0; s < 6; ++s) {
+			int cid = (int)trackedSpells[s] - 1;
+			int cDeck = (cid >= 0 && cid < kPolCards) ? (int)u->deckCount[cid] : 0;
+			int cDisc = (cid >= 0 && cid < kPolCards) ? (int)u->discCount[cid] : 0;
+			auto getP = [&](int draws) -> float {
+				if (draws <= 0 || (cDeck == 0 && cDisc == 0)) return 0.0f;
+				if (draws <= dSize) {
+					if (cDeck == 0) return 0.0f;
+					if (draws >= dSize) return 1.0f;
+					float pm = 1.0f;
+					for (int i = 0; i < draws; ++i)
+						pm *= (float)(dSize - cDeck - i) / (float)(dSize - i);
+					return std::clamp(1.0f - pm, 0.0f, 1.0f);
+				}
+				if (cDeck > 0) return 1.0f;
+				int remD = draws - dSize;
+				if (discSize <= 0 || cDisc <= 0) return 0.0f;
+				if (remD >= discSize) return 1.0f;
+				float pm2 = 1.0f;
+				for (int i = 0; i < remD; ++i)
+					pm2 *= (float)(discSize - cDisc - i) / (float)(discSize - i);
+				return std::clamp(1.0f - pm2, 0.0f, 1.0f);
+			};
+			out[idx++] = getP(2);
+			out[idx++] = getP(4);
+			out[idx++] = getP(6);
+		}
+	};
+	writeForecasts(myWiz);
+	writeForecasts(enWiz);
+
+	if (actU && (activeOwner == perspectiveOwnerID || !g_modifierFogOfWar || visibleTiles[actU->x][actU->y])) {
+		int aDef = actU->block + actU->ward + actU->fortification + actU->barrier + actU->holyBlock;
+		out[idx++] = (float)actU->health / 30.0f;
+		out[idx++] = (float)actU->maxHealth / 30.0f;
+		out[idx++] = (float)aDef / 15.0f;
+		out[idx++] = (float)actU->orderedDeckLen / 15.0f;
+		out[idx++] = (float)actU->orderedDiscLen / 15.0f;
+		out[idx++] = (actU->flags & FU_DRAWN) ? 1.0f : 0.0f;
+	} else {
+		for (int k = 0; k < 6; ++k)
+			out[idx++] = 0.0f;
+	}
+
+	auto writeMinionsCombined = [&](bool friendly, bool discZone) {
+		uint8_t sumCounts[kPolCards] = {};
+		for (int i = 0; i < st.numUnits; ++i) {
+			const FastUnit & u = st.units[i];
+			if (!(u.flags & FU_IS_MINION) || u.health <= 0) continue;
+			if (friendly && u.ownerID != perspectiveOwnerID) continue;
+			if (!friendly && u.ownerID == perspectiveOwnerID) continue;
+			const uint8_t * srcC = discZone ? u.discCount : u.deckCount;
+			for (int c = 0; c < kPolCards; ++c)
+				sumCounts[c] += srcC[c];
+			if (!discZone && (friendly || !g_modifierFogOfWar)) {
+				for (int c = 0; c < kPolCards; ++c)
+					sumCounts[c] += u.handCount[c];
+			}
+		}
+		writeCardHist(sumCounts);
+	};
+	writeMinionsCombined(true, false);
+	writeMinionsCombined(true, true);
+	writeMinionsCombined(false, false);
+	writeMinionsCombined(false, true);
+}
+
+static void fastSimAdvanceTurn(FastSimState & st, FastSimRng & rng, bool balancedMode) {
+	if (st.numUnits == 0) return;
+	if (st.currentIdx >= 0 && st.currentIdx < st.numUnits) {
+		FastUnit & endU = st.units[st.currentIdx];
+		if (endU.species == 10 || endU.species == 11) {
+			int wBlk = balancedMode ? (endU.species == 11 ? 0 : 3) : (int)endU.endTurnBlock;
+			int wBar = balancedMode ? (endU.species == 11 ? 5 : 0) : (int)endU.endTurnBarrier;
+			if (wBlk > 0 || wBar > 0) {
+				int targetOwner = (endU.directSummonerID != -1) ? (int)endU.directSummonerID : (int)endU.ownerID;
+				for (int i = 0; i < st.numUnits; ++i) {
+					FastUnit & sp = st.units[i];
+					if (sp.playerID == targetOwner && sp.health > 0 && std::abs(sp.x - endU.x) + std::abs(sp.y - endU.y) == 1) {
+						if (endU.species == 11)
+							sp.barrier += wBar;
+						else
+							sp.block += wBlk;
+						break;
+					}
+				}
+			}
+		}
+		for (uint8_t h = 0; h < endU.handLen; ++h)
+			endU.addDisc((CardType)endU.orderedHand[h]);
+		endU.handLen = 0;
+		std::memset(endU.handCount, 0, sizeof(endU.handCount));
+		std::memcpy(endU.playedLast, endU.playedThis, endU.playedThisLen);
+		endU.playedLastLen = endU.playedThisLen;
+		endU.playedThisLen = 0;
+		endU.shocksPlayed = 0;
+		endU.flurryStacks = 0;
+		endU.basicDiscount = 0;
+		if (endU.flags & FU_ELEC_THIS)
+			endU.flags |= FU_ELEC_LAST;
+		else
+			endU.flags &= ~FU_ELEC_LAST;
+		endU.flags &= ~FU_ELEC_THIS;
+		if (endU.flags & FU_FIRE_THIS)
+			endU.flags |= FU_FIRE_LAST;
+		else
+			endU.flags &= ~FU_FIRE_LAST;
+		endU.flags &= ~FU_FIRE_THIS;
+		if (endU.elemTurns > 0) endU.elemTurns--;
+		if (endU.freeKickTurns > 0) endU.freeKickTurns--;
+		if (endU.orderedDeckLen == 0 && endU.orderedDiscLen > 0) {
+			std::memcpy(endU.orderedDeck, endU.orderedDisc, endU.orderedDiscLen);
+			endU.orderedDeckLen = endU.orderedDiscLen;
+			std::memcpy(endU.deckCount, endU.discCount, sizeof(endU.deckCount));
+			endU.orderedDiscLen = 0;
+			std::memset(endU.discCount, 0, sizeof(endU.discCount));
+			for (int i = (int)endU.orderedDeckLen - 1; i > 0; --i) {
+				int j = (int)(rng.nextU64() % (uint64_t)(i + 1));
+				std::swap(endU.orderedDeck[i], endU.orderedDeck[j]);
+			}
+		}
+	}
+
+	int total = st.numUnits;
+	for (int step = 1; step <= total * 2; ++step) {
+		if (st.currentIdx >= 0 && st.currentIdx < st.numUnits && st.units[st.currentIdx].bonusTurns > 0) {
+			st.units[st.currentIdx].bonusTurns--;
+		} else {
+			int endingID = (st.currentIdx >= 0 && st.currentIdx < st.numUnits) ? (int)st.units[st.currentIdx].playerID : -1;
+			std::sort(st.units, st.units + st.numUnits, [](const FastUnit & a, const FastUnit & b) {
+				if (a.ownerID != b.ownerID) return a.ownerID < b.ownerID;
+				bool aMin = (a.flags & FU_IS_MINION) != 0, bMin = (b.flags & FU_IS_MINION) != 0;
+				if (aMin != bMin) return !aMin;
+				return a.summonOrder < b.summonOrder;
+			});
+			if (endingID != -1) {
+				for (int i = 0; i < st.numUnits; ++i) {
+					if (st.units[i].playerID == endingID) {
+						st.currentIdx = (int8_t)i;
+						break;
+					}
+				}
+			}
+			st.currentIdx = (st.currentIdx + 1) % st.numUnits;
+			if (st.currentIdx == 0) st.turnCounter++;
+		}
+
+		FastUnit & u = st.units[st.currentIdx];
+		if (u.health <= 0 || u.summonedCycle == st.turnCounter) continue;
+
+		if (!(u.flags & FU_TORTOISE) && u.defenseCycle != -1 && st.turnCounter >= u.defenseCycle) {
+			u.block = u.ward = u.fortification = u.barrier = u.holyBlock = 0;
+			u.defenseCycle = -1;
+		}
+		if ((u.flags & FU_REGEN) && u.health < u.maxHealth) {
+			u.health = std::min(u.maxHealth, (int8_t)(u.health + 1));
+		}
+		if (u.flags & FU_ON_FIRE) {
+			int fdmg = balancedMode ? 2 : rng.randInt(1, 6);
+			int absF = std::min(fdmg, u.barrier + u.ward);
+			u.health = std::max(0, u.health - (fdmg - absF));
+			if (!balancedMode && fdmg <= 2) u.flags &= ~FU_ON_FIRE;
+			if (u.health <= 0) {
+				fastRebuildOccBB(st);
+				continue;
+			}
+		}
+		if (u.flags & FU_POISONED) {
+			int pdmg = std::max(0, rng.randInt(1, 6) - (int)u.poisonReduction);
+			int absP = std::min(pdmg, u.barrier + u.ward);
+			u.health = std::max(0, u.health - (pdmg - absP));
+			u.poisonReduction++;
+			if (u.poisonReduction >= 6) {
+				u.flags &= ~FU_POISONED;
+				u.poisonReduction = 0;
+			}
+			if (u.health <= 0) {
+				fastRebuildOccBB(st);
+				continue;
+			}
+		}
+		if (u.sleepTurns > 0) {
+			u.sleepTurns--;
+			continue;
+		}
+		bool halfAP = false;
+		if ((u.flags & FU_PARALYZED) && rng.randInt(1, 2) == 1) {
+			if (!balancedMode) continue;
+			halfAP = true;
+		}
+
+		u.flags &= ~FU_DRAWN;
+		int ap = 0;
+		if (u.flags & FU_NEXT_D10_AP) {
+			ap = rng.randInt(1, 10);
+			u.flags &= ~FU_NEXT_D10_AP;
+		} else if (u.flags & FU_IS_MINION) {
+			int n = (u.apDiceNum > 0) ? u.apDiceNum : 1;
+			int s = (u.apDiceSides > 0) ? u.apDiceSides : 6;
+			for (int d = 0; d < n; ++d)
+				ap += rng.randInt(1, s);
+			ap += u.apFlat;
+		} else if (balancedMode) {
+			ap = 2 + rng.randInt(1, 4);
+		} else {
+			ap = rng.randInt(1, 6);
+		}
+		ap += u.luck + u.nextTurnAPBonus;
+		if (halfAP) ap /= 2;
+		u.nextTurnAPBonus = 0;
+		st.currentAP = (int16_t)std::max(0, ap);
+		u.ap = (int8_t)st.currentAP;
+
+		for (int i = 0; i < st.numUnits; ++i) {
+			if (st.units[i].species == 8 && st.units[i].directSummonerID == u.playerID) {
+				st.units[i].flags &= ~FU_ASSIST_USED;
+			}
+		}
+		return;
+	}
+}
+
+static bool fastSimApplyAction(FastSimState & st, const MctsAction & act, FastSimRng & rng, bool balancedMode) {
+	if (st.currentIdx < 0 || st.currentIdx >= st.numUnits) return false;
+	FastUnit & me = st.units[st.currentIdx];
+
+	if (act.kind == MctsAction::ACT_END_TURN) {
+		fastSimAdvanceTurn(st, rng, balancedMode);
+		return true;
+	}
+	if (act.kind == MctsAction::ACT_DRAW) {
+		int bDraw = (me.species == 5) ? 3 : 2;
+		if ((me.flags & FU_EXTRA_DRAW) && st.turnCounter > me.extraDrawCycle) {
+			bDraw += (me.extraDrawCount > 0 ? me.extraDrawCount : 1);
+			me.flags &= ~FU_EXTRA_DRAW;
+			me.extraDrawCycle = -1;
+		}
+		for (int d = 0; d < bDraw; ++d) {
+			if (me.orderedDeckLen == 0 && me.orderedDiscLen > 0) {
+				std::memcpy(me.orderedDeck, me.orderedDisc, me.orderedDiscLen);
+				me.orderedDeckLen = me.orderedDiscLen;
+				std::memcpy(me.deckCount, me.discCount, sizeof(me.deckCount));
+				me.orderedDiscLen = 0;
+				std::memset(me.discCount, 0, sizeof(me.discCount));
+				for (int i = (int)me.orderedDeckLen - 1; i > 0; --i) {
+					int j = (int)(rng.nextU64() % (uint64_t)(i + 1));
+					std::swap(me.orderedDeck[i], me.orderedDeck[j]);
+				}
+			}
+			CardType ct = me.popDeck();
+			if (ct != CARD_NONE) me.addHand(ct, -1);
+		}
+		me.flags |= FU_DRAWN;
+		return true;
+	}
+	if (act.kind == MctsAction::ACT_REROLL) {
+		if (act.tx >= 0 && act.tx < st.numUnits) {
+			st.units[act.tx].flags |= FU_ASSIST_USED;
+			st.currentAP += (int16_t)rng.randInt(1, 4);
+			me.ap = (int8_t)st.currentAP;
+		}
+		return true;
+	}
+	if (act.kind == MctsAction::ACT_MOVE) {
+		if (st.currentAP < act.apCost) return false;
+		if (act.tx < 0 || act.tx >= BOARD_WIDTH || act.ty < 0 || act.ty >= BOARD_HEIGHT) return false;
+		if (!(me.flags & FU_GHOST) && (st.wallBB.test(act.tx, act.ty) || st.occBB.test(act.tx, act.ty))) return false;
+
+		st.occBB.set(me.x, me.y);
+		int oldIdx = me.y * BOARD_WIDTH + me.x;
+		if (oldIdx < 64)
+			st.occBB.lo &= ~(1ULL << oldIdx);
+		else
+			st.occBB.hi &= ~(1ULL << (oldIdx - 64));
+		me.x = (int8_t)act.tx;
+		me.y = (int8_t)act.ty;
+		st.occBB.set(me.x, me.y);
+		st.currentAP -= (int16_t)act.apCost;
+		me.ap = (int8_t)st.currentAP;
+
+		for (int k = 0; k < 3; ++k) {
+			if (st.keyBB[k].test(me.x, me.y)) {
+				int kIdx = me.y * BOARD_WIDTH + me.x;
+				if (kIdx < 64)
+					st.keyBB[k].lo &= ~(1ULL << kIdx);
+				else
+					st.keyBB[k].hi &= ~(1ULL << (kIdx - 64));
+				int tier = (k == 2) ? 1 : (k == 1 ? 2 : 3);
+				if (!s_simClassPools[tier].empty()) {
+					size_t rIdx = (size_t)(st.turnCounter + me.x * 7 + me.y * 13) % s_simClassPools[tier].size();
+					me.addDeck(s_simClassPools[tier][rIdx].type);
+				} else {
+					me.addDeck((tier == 1) ? CARD_PUNCH : ((tier == 2) ? CARD_FIREBALL : CARD_DEATH));
+				}
+				break;
+			}
+		}
+		return true;
+	}
+	if (act.kind == MctsAction::ACT_PLAY_CARD) {
+		if (act.cardIdx < 0 || act.cardIdx >= (int)me.handLen) return false;
+		CardType ctype = (CardType)me.orderedHand[act.cardIdx];
+		const Card * tmpl = (ctype >= 0 && ctype <= kPolCards) ? s_simCardTable[(int)ctype] : nullptr;
+		if (!tmpl) return false;
+		int cost = fastUnitCardCost(me, act.cardIdx, *tmpl);
+		if (st.currentAP < cost) return false;
+
+		st.currentAP -= (int16_t)cost;
+		st.currentAP += (int16_t)tmpl->apGain;
+		me.ap = (int8_t)st.currentAP;
+		me.luck += (int8_t)tmpl->luckGain;
+		me.maxHealth += (int8_t)tmpl->maxHealthGain;
+		me.health = (int8_t)std::min((int)me.maxHealth, me.health + tmpl->maxHealthGain);
+		me.nextTurnAPBonus += (int8_t)tmpl->apGainNextTurn;
+		if (tmpl->extraDrawNextTurn > 0) me.flags |= FU_EXTRA_DRAW;
+		if (tmpl->nextTurnD10AP) me.flags |= FU_NEXT_D10_AP;
+		if (ctype == CARD_REPLICATE) me.flags |= FU_REPLICATE;
+		if (ctype == CARD_ADD_POISON) me.flags |= FU_ADD_POISON;
+		if (ctype == CARD_FLURRY_OF_FISTS) me.flurryStacks++;
+		if (ctype == CARD_FORM_OF_TORTOISE) {
+			me.flags |= FU_TORTOISE;
+			me.tortoiseDmg = 0;
+		}
+		if (ctype == CARD_FORM_OF_GHOST) {
+			me.flags |= (FU_GHOST | FU_REGEN);
+			me.ghostDmg = 0;
+		}
+		if (ctype == CARD_STRENGTHEN_ELEMENTS) me.elemTurns = 3;
+
+		int blk = tmpl->blockAmount;
+		if (tmpl->isHandRelated && me.flurryStacks > 0) blk *= (1 + me.flurryStacks);
+		me.block += (int8_t)blk;
+		me.ward += (int8_t)tmpl->wardAmount;
+		me.barrier += (int8_t)tmpl->barrierAmount;
+		me.holyBlock += (int8_t)tmpl->holyBlockAmount;
+		me.fortification += (int8_t)tmpl->fortifyAmount;
+
+		if (ctype == CARD_DISPEL) {
+			if ((me.flags & (FU_ON_FIRE | FU_POISONED | FU_PARALYZED)) || me.sleepTurns > 0) {
+				me.flags &= ~(FU_ON_FIRE | FU_POISONED | FU_PARALYZED);
+				me.sleepTurns = 0;
+			} else {
+				me.barrier += 10;
+			}
+		}
+		if (ctype == CARD_WISDOM_BOON && act.tx == me.x && act.ty == me.y) me.block += (int8_t)me.orderedDeckLen;
+		if (ctype == CARD_TRAIN) me.nextTurnAPBonus += 3;
+		if (ctype == CARD_STUDY) me.addDeck(CARD_HASTEN);
+		if (ctype == CARD_SPARK_OF_GENIUS || ctype == CARD_RENEWED_INSPIRATION) {
+			int drawEst = (ctype == CARD_SPARK_OF_GENIUS) ? 3 : std::max(0, ((int)me.handLen - 1) * 2);
+			for (int d = 0; d < drawEst && (me.orderedDeckLen > 0 || me.orderedDiscLen > 0); ++d) {
+				if (me.orderedDeckLen == 0 && me.orderedDiscLen > 0) {
+					std::memcpy(me.orderedDeck, me.orderedDisc, me.orderedDiscLen);
+					me.orderedDeckLen = me.orderedDiscLen;
+					std::memcpy(me.deckCount, me.discCount, sizeof(me.deckCount));
+					me.orderedDiscLen = 0;
+					std::memset(me.discCount, 0, sizeof(me.discCount));
+				}
+				CardType popped = me.popDeck();
+				if (popped != CARD_NONE) me.addHand(popped, -1);
+			}
+		}
+		if (ctype == CARD_SPRINT) {
+			me.freeKickTurns = 2;
+			me.basicDiscount = 1;
+		}
+		if (ctype == CARD_HASTEN) {
+			me.nextTurnAPBonus += 5;
+			me.flags |= FU_NEXT_D10_AP;
+		}
+		if (ctype == CARD_TIME_VORTEX) me.bonusTurns += 2;
+		if (ctype == CARD_TELEPORT && act.tx >= 0 && act.tx < BOARD_WIDTH && act.ty >= 0 && act.ty < BOARD_HEIGHT) {
+			if (!st.occBB.test(act.tx, act.ty) && (!st.wallBB.test(act.tx, act.ty) || (me.flags & FU_GHOST))) {
+				int oldIdx = me.y * BOARD_WIDTH + me.x;
+				if (oldIdx < 64)
+					st.occBB.lo &= ~(1ULL << oldIdx);
+				else
+					st.occBB.hi &= ~(1ULL << (oldIdx - 64));
+				me.x = (int8_t)act.tx;
+				me.y = (int8_t)act.ty;
+				st.occBB.set(me.x, me.y);
+				for (int k = 0; k < 3; ++k) {
+					if (st.keyBB[k].test(me.x, me.y)) {
+						int kIdx = me.y * BOARD_WIDTH + me.x;
+						if (kIdx < 64)
+							st.keyBB[k].lo &= ~(1ULL << kIdx);
+						else
+							st.keyBB[k].hi &= ~(1ULL << (kIdx - 64));
+						int tier = (k == 2) ? 1 : (k == 1 ? 2 : 3);
+						me.addDeck((tier == 1) ? CARD_PUNCH : ((tier == 2) ? CARD_FIREBALL : CARD_DEATH));
+						break;
+					}
+				}
+			}
+		}
+		if ((ctype == CARD_DEMOLITION || ctype == CARD_ROCK_CRUSH) && act.tx >= 0 && act.tx < BOARD_WIDTH && act.ty >= 0 && act.ty < BOARD_HEIGHT) {
+			if (st.wallBB.test(act.tx, act.ty)) {
+				int ti = act.ty * BOARD_WIDTH + act.tx;
+				if (ti < 64) {
+					st.wallBB.lo &= ~(1ULL << ti);
+					st.magicWallBB.lo &= ~(1ULL << ti);
+				} else {
+					st.wallBB.hi &= ~(1ULL << (ti - 64));
+					st.magicWallBB.hi &= ~(1ULL << (ti - 64));
+				}
+			}
+			for (int i = 0; i < st.numUnits; ++i) {
+				FastUnit & p = st.units[i];
+				if (p.health > 0 && (p.species == 10 || p.species == 11) && p.x == act.tx && p.y == act.ty && p.ownerID != me.ownerID) {
+					p.health = 0;
+					int ti = p.y * BOARD_WIDTH + p.x;
+					if (ti < 64)
+						st.occBB.lo &= ~(1ULL << ti);
+					else
+						st.occBB.hi &= ~(1ULL << (ti - 64));
+				}
+			}
+		}
+		if ((tmpl->createsWall || tmpl->createsMagicWall) && act.tx >= 0 && act.tx < BOARD_WIDTH && act.ty >= 0 && act.ty < BOARD_HEIGHT) {
+			st.wallBB.set(act.tx, act.ty);
+			if (tmpl->createsMagicWall) st.magicWallBB.set(act.tx, act.ty);
+		}
+		if (ctype == CARD_TRANSFORM_WALL && act.tx >= 0 && act.tx < BOARD_WIDTH && act.ty >= 0 && act.ty < BOARD_HEIGHT && st.wallBB.test(act.tx, act.ty)) {
+			bool isMag = st.magicWallBB.test(act.tx, act.ty);
+			int ti = act.ty * BOARD_WIDTH + act.tx;
+			if (ti < 64) {
+				st.wallBB.lo &= ~(1ULL << ti);
+				st.magicWallBB.lo &= ~(1ULL << ti);
+			} else {
+				st.wallBB.hi &= ~(1ULL << (ti - 64));
+				st.magicWallBB.hi &= ~(1ULL << (ti - 64));
+			}
+			if (st.numUnits < kMaxFastUnits) {
+				FastUnit & m = st.units[st.numUnits++];
+				m = FastUnit();
+				m.flags = FU_IS_MINION;
+				m.ownerID = me.ownerID;
+				m.playerID = 200 + st.numUnits;
+				m.x = (int8_t)act.tx;
+				m.y = (int8_t)act.ty;
+				m.species = isMag ? 10 : 11;
+				m.maxHealth = m.health = balancedMode ? 6 : (isMag ? 7 : 5);
+				st.occBB.set(m.x, m.y);
+			}
+		}
+
+		// Summons
+		if ((tmpl->summonKind > 0 || ctype == CARD_CALL_FOR_WOLVES || ctype == CARD_CALL_FOR_KOBOLDS)
+			&& act.tx >= 0 && act.tx < BOARD_WIDTH && act.ty >= 0 && act.ty < BOARD_HEIGHT
+			&& !st.wallBB.test(act.tx, act.ty) && !st.occBB.test(act.tx, act.ty)) {
+			int kind = tmpl->summonKind;
+			if (ctype == CARD_CALL_FOR_WOLVES) kind = 2;
+			if (ctype == CARD_CALL_FOR_KOBOLDS) kind = 1;
+			if (st.numUnits < kMaxFastUnits) {
+				FastUnit & m = st.units[st.numUnits++];
+				m = FastUnit();
+				m.flags = FU_IS_MINION;
+				m.ownerID = me.ownerID;
+				m.playerID = 200 + st.numUnits;
+				m.x = (int8_t)act.tx;
+				m.y = (int8_t)act.ty;
+				m.species = (int8_t)kind;
+				int hp = tmpl->summonFlatHP + (tmpl->summonDiceCount * (tmpl->summonDieType + 1)) / 2;
+				if (kind == 2) hp = 4;
+				m.maxHealth = m.health = (int8_t)std::max(1, hp);
+				m.summonedCycle = (int8_t)st.turnCounter;
+				st.occBB.set(m.x, m.y);
+			}
+		}
+
+		// Damage Application
+		for (int ti = 0; ti < st.numUnits; ++ti) {
+			FastUnit & tgt = st.units[ti];
+			if (tgt.health <= 0 || tgt.ownerID == me.ownerID) continue;
+			bool hit = (tgt.x == act.tx && tgt.y == act.ty);
+			if (!hit && (tmpl->isAoe || tmpl->aoeRadiusDiceNum > 0 || ctype == CARD_CHAIN_LIGHTNING || ctype == CARD_FLAIL)) {
+				if (std::abs(tgt.x - act.tx) <= 1 && std::abs(tgt.y - act.ty) <= 1 && !st.wallBB.test(tgt.x, tgt.y)) hit = true;
+			}
+			if (hit) {
+				int dmg = tmpl->baseDamage + (tmpl->damageDiceNum * (tmpl->damageDiceSides + 1)) / 2;
+				if (me.flags & FU_ADD_POISON) dmg += 3;
+				int abs = std::min(dmg, tgt.block + tgt.barrier + tgt.ward + tgt.fortification + tgt.holyBlock);
+				tgt.health = (int8_t)std::max(0, tgt.health - (dmg - abs));
+				if (tgt.health <= 0) {
+					int tIdx = tgt.y * BOARD_WIDTH + tgt.x;
+					if (tIdx < 64)
+						st.occBB.lo &= ~(1ULL << tIdx);
+					else
+						st.occBB.hi &= ~(1ULL << (tIdx - 64));
+				}
+			}
+		}
+
+		CardType poppedCard = me.eraseHandAt(act.cardIdx);
+		if (me.flags & FU_REPLICATE) {
+			me.flags &= ~FU_REPLICATE;
+			me.addHand(poppedCard, -1);
+		} else {
+			me.addDisc(poppedCard);
+		}
+		me.addPlayedThis(poppedCard);
+		return true;
+	}
+	return false;
+}
+
+static void fastSimCollectActions(const FastSimState & st, int activeOwner, const bool visibleTiles[BOARD_WIDTH][BOARD_HEIGHT], const std::set<int> * failedFilter, std::vector<MctsAction> & outActions, bool allowMove, int forbidX, int forbidY) {
+	outActions.clear();
+	if (st.currentIdx < 0 || st.currentIdx >= st.numUnits) return;
+	const FastUnit & me = st.units[st.currentIdx];
+
+	if (!(me.flags & FU_DRAWN) && (me.orderedDeckLen > 0 || me.orderedDiscLen > 0)) {
+		MctsAction da;
+		da.kind = MctsAction::ACT_DRAW;
+		da.policyId = kActDraw;
+		outActions.push_back(da);
+	}
+	bool hasFreeReroll = false;
+	if (g_modifierExperimentalBalancing && st.currentAP == 0) {
+		for (int i = 0; i < st.numUnits; ++i) {
+			const FastUnit & a = st.units[i];
+			if (a.species == 8 && a.health > 0 && a.playerID != me.playerID && a.directSummonerID == me.playerID && !(a.flags & FU_ASSIST_USED)) {
+				if (std::abs(a.x - me.x) + std::abs(a.y - me.y) <= 1) {
+					MctsAction ra;
+					ra.kind = MctsAction::ACT_REROLL;
+					ra.tx = i;
+					ra.policyId = kActReroll;
+					outActions.push_back(ra);
+					hasFreeReroll = true;
+					break;
+				}
+			}
+		}
+	}
+
+	bool seenCard[kPolCards + 2] = {};
+	for (int ci = 0; ci < (int)me.handLen; ++ci) {
+		if (failedFilter && failedFilter->count(ci)) continue;
+		CardType ct = (CardType)me.orderedHand[ci];
+		int cIdx = (int)ct;
+		if (cIdx < 0 || cIdx > kPolCards || seenCard[cIdx]) continue;
+		seenCard[cIdx] = true;
+
+		const Card * tmpl = (ct >= 0 && ct <= kPolCards) ? s_simCardTable[(int)ct] : nullptr;
+		if (!tmpl) continue;
+		int cost = fastUnitCardCost(me, ci, *tmpl);
+		if (cost > st.currentAP) continue;
+
+		std::vector<glm::ivec2> targets;
+		if (ct == CARD_TELEPORT) {
+			for (int k = 0; k < 3; ++k) {
+				st.keyBB[k].forEach([&](int kx, int ky) {
+					if (!st.occBB.test(kx, ky) && !st.wallBB.test(kx, ky) && simDistFeet(me.x, me.y, kx, ky) <= 18.0f) targets.push_back({ kx, ky });
+				});
+			}
+			for (int i = 0; i < st.numUnits; ++i) {
+				const FastUnit & p = st.units[i];
+				if (p.health <= 0 || p.ownerID == activeOwner) continue;
+				if (g_modifierFogOfWar && !visibleTiles[p.x][p.y]) continue;
+				const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
+				for (int d = 0; d < 4; ++d) {
+					int nx = p.x + dx[d], ny = p.y + dy[d];
+					if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !st.wallBB.test(nx, ny) && !st.occBB.test(nx, ny) && simDistFeet(me.x, me.y, nx, ny) <= 18.0f) {
+						targets.push_back({ nx, ny });
+					}
+				}
+			}
+		} else if (tmpl->targeting == TARGET_SELF || tmpl->targeting == TARGET_NONE || tmpl->transformForm != FORM_NONE) {
+			targets.push_back({ me.x, me.y });
+		} else if (tmpl->targeting == TARGET_EMPTY_ADJACENT || ct == CARD_CALL_FOR_WOLVES || ct == CARD_CALL_FOR_KOBOLDS) {
+			const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
+			for (int d = 0; d < 4; ++d) {
+				int nx = me.x + dx[d], ny = me.y + dy[d];
+				if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && !st.wallBB.test(nx, ny) && !st.occBB.test(nx, ny)) targets.push_back({ nx, ny });
+			}
+		} else if (tmpl->targeting == TARGET_ADJACENT_WALL) {
+			const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
+			for (int d = 0; d < 4; ++d) {
+				int nx = me.x + dx[d], ny = me.y + dy[d];
+				if (nx >= 0 && nx < BOARD_WIDTH && ny >= 0 && ny < BOARD_HEIGHT && st.wallBB.test(nx, ny)) targets.push_back({ nx, ny });
+			}
+		} else {
+			bool isHeal = (tmpl->baseHeal > 0 || tmpl->healAmount > 0 || tmpl->healDiceNum > 0 || ct == CARD_BURST_OF_LIGHT);
+			int rN = tmpl->rangeDiceNum > 0 ? tmpl->rangeDiceNum : tmpl->numDice;
+			int rS = tmpl->rangeDiceSides > 0 ? tmpl->rangeDiceSides : tmpl->diceSides;
+			float maxR = (rN > 0 && rS > 0) ? (float)(rN * rS) : 999.0f;
+			if (ct == CARD_MAGIC_BOLT) maxR += 20.0f;
+
+			for (int i = 0; i < st.numUnits; ++i) {
+				const FastUnit & p = st.units[i];
+				if (p.health <= 0) continue;
+				if (p.ownerID == activeOwner && !isHeal && !tmpl->canTargetSelf) continue;
+				if (p.ownerID != activeOwner && g_modifierFogOfWar && !visibleTiles[p.x][p.y]) continue;
+				bool valid = false;
+				if (tmpl->targeting == TARGET_ADJACENT_UNIT || tmpl->targeting == TARGET_ADJACENT_OR_SELF_UNIT || tmpl->targeting == TARGET_ADJACENT_UNIT_OR_WALL) {
+					valid = (std::abs(p.x - me.x) + std::abs(p.y - me.y) <= 1) && !st.wallBB.test(p.x, p.y);
+				} else {
+					int req = (rN > 0 && rS > 0) ? fastReqRollDist(st, me.x, me.y, p.x, p.y) : 0;
+					valid = ((float)req <= maxR) && fastIsLosClear(st, me.x, me.y, p.x, p.y, tmpl->canTargetThroughWalls);
+				}
+				if (valid) targets.push_back({ p.x, p.y });
+			}
+		}
+
+		if (targets.size() > 1) {
+			std::sort(targets.begin(), targets.end(), [](const glm::ivec2 & a, const glm::ivec2 & b) { return (a.y != b.y) ? (a.y < b.y) : (a.x < b.x); });
+			targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+		}
+		for (const auto & t : targets) {
+			MctsAction pa;
+			pa.kind = MctsAction::ACT_PLAY_CARD;
+			pa.cardIdx = ci;
+			pa.tx = t.x;
+			pa.ty = t.y;
+			pa.apCost = cost;
+			const bool flip = (activeOwner == 1 || activeOwner == 2);
+			int px = flip ? (BOARD_WIDTH - 1 - t.x) : t.x;
+			int py = flip ? (BOARD_HEIGHT - 1 - t.y) : t.y;
+			int cid = std::clamp((int)ct - 1, 0, kPolCards - 1);
+			pa.policyId = kActPlayBase + cid * kNumTiles + (py * BOARD_WIDTH + px);
+			outActions.push_back(pa);
+		}
+	}
+
+	if (allowMove && st.currentAP >= 1) {
+		int distGrid[BOARD_WIDTH][BOARD_HEIGHT];
+		fastComputeReachableDist(st, me.x, me.y, (me.flags & FU_GHOST) != 0, distGrid, st.currentAP);
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
+			for (int x = 0; x < BOARD_WIDTH; ++x) {
+				int d = distGrid[x][y];
+				if (d <= 0 || d > st.currentAP || st.wallBB.test(x, y) || st.occBB.test(x, y) || (x == forbidX && y == forbidY)) continue;
+				MctsAction ma;
+				ma.kind = MctsAction::ACT_MOVE;
+				ma.tx = x;
+				ma.ty = y;
+				ma.apCost = d;
+				const bool flip = (activeOwner == 1 || activeOwner == 2);
+				int px = flip ? (BOARD_WIDTH - 1 - x) : x;
+				int py = flip ? (BOARD_HEIGHT - 1 - y) : y;
+				ma.policyId = kActMoveBase + (py * BOARD_WIDTH + px);
+				outActions.push_back(ma);
+			}
+		}
+	}
+
+	if (!hasFreeReroll) {
+		MctsAction ea;
+		ea.kind = MctsAction::ACT_END_TURN;
+		ea.policyId = kActEndTurn;
+		outActions.push_back(ea);
+	}
+}
+
+// Subtree reuse persistent store (survives Move -> Card -> Card within a turn)
+struct MctsTreeStore {
+	uint32_t turnNumber = 0;
+	int ownerID = -1;
+	uint64_t lastExecutedHash = 0;
+	int lastChosenActionIdx = -1;
+	std::vector<int> savedVisits;
+	std::vector<float> savedValues;
+};
+static MctsTreeStore s_mctsTreeStore;
+
 // Exact Danihelka et al. (ICLR 2022) Gumbel Sequential Halving helper
 struct GumbelPlan {
 	std::vector<int> candidates; // Indices into rootActions
@@ -67515,8 +69008,12 @@ void ofApp::thinkRuleBasedAI() {
 	if (s_simCardByType.empty() || s_simCacheBalanced != activeCardSetIsBalanced) {
 		s_simCacheBalanced = activeCardSetIsBalanced;
 		s_simCardByType.clear();
-		for (const auto & c : allCards)
+		std::memset(s_simCardTable, 0, sizeof(s_simCardTable));
+		for (const auto & c : allCards) {
 			s_simCardByType[(int)c.type] = c;
+			int tid = (int)c.type;
+			if (tid >= 0 && tid <= kPolCards) s_simCardTable[tid] = &s_simCardByType[tid];
+		}
 		s_simClassPools[1] = class1Cards;
 		s_simClassPools[2] = class2Cards;
 		s_simClassPools[3] = class3Cards;
@@ -69149,34 +70646,55 @@ void ofApp::thinkRuleBasedAI() {
 		if (!rootActions.empty()) {
 			const bool singleForcedAction = (rootActions.size() <= 1);
 			const bool isVsBeam = (g_fspOpponentUseBeam && std::getenv("MAGEFIGHT_ARENA_VS_BEAM") != nullptr);
-			// KataGo Playout-Cap Randomization in self-play: 30% deep searches train policy+value, 70% fast searches train value
 			const bool isDeepSearch = !isSelfPlay || (std::uniform_real_distribution<float>(0.0f, 1.0f)(s_aiExploreRng) < 0.30f);
 			const int numTrees = singleForcedAction ? 0 : (headless ? (isDeepSearch ? 2 : 1) : 4);
 			const int simsPerTree = singleForcedAction ? 0
 													   : (isVsBeam ? 400
 																   : (isArenaMatch ? 280
 																				   : (isSelfPlay ? (isDeepSearch ? 280 : 64) : 480)));
-			const int maxPlies = 64; // Deeper horizon now that AVX2 + DAG-TT + Bitboard128 speed up each ply
+			const int maxPlies = 64;
 			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.35f : 1.25f);
+			const float drawContempt = getDrawContempt();
+
+			// Initialise FastSimState from rootState (single conversion, zero heap allocations from here on)
+			FastSimState fastRoot;
+			fastRoot.captureFrom(rootState);
 
 			std::vector<int> totalRootVisits(rootActions.size(), 0);
 			std::vector<float> totalRootValueSums(rootActions.size(), 0.0f);
-			int grandTotalVisits = 0;
+
+			// Subtree reuse: warm-start root statistics if transitioning within the same turn
+			uint64_t currentFastRootHash = fastSimZobristHash(fastRoot);
+			if (s_mctsTreeStore.turnNumber == (uint32_t)globalTurnCounter
+				&& s_mctsTreeStore.ownerID == activeID
+				&& s_mctsTreeStore.lastExecutedHash == currentFastRootHash
+				&& s_mctsTreeStore.savedVisits.size() == rootActions.size()) {
+				for (size_t i = 0; i < rootActions.size(); ++i) {
+					totalRootVisits[i] += s_mctsTreeStore.savedVisits[i];
+					totalRootValueSums[i] += s_mctsTreeStore.savedValues[i];
+				}
+			} else {
+				s_mctsTreeStore.turnNumber = (uint32_t)globalTurnCounter;
+				s_mctsTreeStore.ownerID = activeID;
+			}
+
+			alignas(64) std::array<float, kValueNetInputDim> leafFeats;
 
 			for (int treeIdx = 0; treeIdx < numTrees; ++treeIdx) {
-				uint32_t treeSeed = s_aiExploreRng();
-				// Determinize (shuffle decks) ONCE per tree instead of every single simulation
-				SimState detRootState = rootState;
-				{
-					FastSimRng detRng(treeSeed);
-					for (auto & p : detRootState.players) {
-						if (!p.deck.empty()) detRng.shuffleVec(p.deck);
+				uint64_t treeSeed = s_aiExploreRng();
+				FastSimState detRoot = fastRoot;
+				FastSimRng detRng(treeSeed);
+				for (int u = 0; u < detRoot.numUnits; ++u) {
+					FastUnit & fu = detRoot.units[u];
+					for (int i = (int)fu.orderedDeckLen - 1; i > 0; --i) {
+						int j = (int)(detRng.nextU64() % (uint64_t)(i + 1));
+						std::swap(fu.orderedDeck[i], fu.orderedDeck[j]);
 					}
 				}
 
 				std::vector<MctsNode> nodes;
 				nodes.reserve(simsPerTree + 4);
-				std::unordered_map<uint64_t, int> stateToNode; // DAG transposition table
+				std::unordered_map<uint64_t, int> stateToNode;
 				stateToNode.reserve(simsPerTree * 2 + 16);
 				std::unordered_map<uint64_t, float> leafValueTT;
 				leafValueTT.reserve(simsPerTree + 16);
@@ -69190,10 +70708,9 @@ void ofApp::thinkRuleBasedAI() {
 				nodes[0].visits.assign(rootActions.size(), 0);
 				nodes[0].valueSums.assign(rootActions.size(), 0.0f);
 				nodes[0].children.assign(rootActions.size(), -1);
-				const uint64_t rootHash = simZobristHash(detRootState);
+				const uint64_t rootHash = fastSimZobristHash(detRoot);
 				stateToNode[rootHash] = 0;
 
-				// Gumbel AlphaZero Sequential Halving + DAG Transposition Table (single unified pass)
 				GumbelPlan gPlan = buildGumbelPlan(rootPriors, simsPerTree, std::min(16, (int)rootActions.size()), s_aiExploreRng);
 				std::vector<std::pair<int, float>> alive;
 				alive.reserve(gPlan.candidates.size());
@@ -69201,69 +70718,16 @@ void ofApp::thinkRuleBasedAI() {
 					alive.push_back({ gPlan.candidates[ci], gPlan.gumbelNoise[ci] });
 				}
 
-				auto applyMctsAction = [&](SimState & simSt, const MctsAction & act, int ownerID, bool & outNextLastWasMove) -> bool {
-					outNextLastWasMove = false;
-					if (act.kind == MctsAction::ACT_END_TURN) {
-						uint64_t turnSeed = (uint64_t)treeSeed ^ ((uint64_t)simSt.globalTurnCounter * 2654435761u) ^ ((uint64_t)simSt.currentPlayerIndex * 1103515245u);
-						FastSimRng turnRng(turnSeed);
-						simAdvanceTurn(simSt, turnRng, g_modifierExperimentalBalancing);
-						return true;
-					}
-					if (act.kind == MctsAction::ACT_DRAW) {
-						if (simSt.currentPlayerIndex >= 0 && simSt.currentPlayerIndex < (int)simSt.players.size()) {
-							Player & dp = simSt.players[simSt.currentPlayerIndex];
-							int bDraw = dp.isDemon ? 3 : 2;
-							int extraCycle = dp.nextTurnExtraDrawSetOnCycle & 0xFFFF;
-							int extraCnt = (dp.nextTurnExtraDrawSetOnCycle >> 16) & 0xFFFF;
-							if (dp.nextTurnExtraDraw && simSt.globalTurnCounter > extraCycle) {
-								bDraw += (extraCnt > 0 ? extraCnt : 1);
-								dp.nextTurnExtraDraw = false;
-								dp.nextTurnExtraDrawSetOnCycle = -1;
-							}
-							for (int d = 0; d < bDraw; ++d) {
-								if (dp.deck.empty() && !dp.discardPile.empty()) {
-									dp.deck = dp.discardPile;
-									dp.discardPile.clear();
-									FastSimRng drawRng((uint64_t)treeSeed ^ ((uint64_t)simSt.globalTurnCounter * 0x85EBCA6Bu) ^ (uint64_t)dp.playerID);
-									drawRng.shuffleVec(dp.deck);
-								}
-								if (!dp.deck.empty()) {
-									dp.hand.push_back(dp.deck.back());
-									dp.deck.pop_back();
-								}
-							}
-							dp.hasDrawnThisTurn = true;
-						}
-						return true;
-					}
-					if (act.kind == MctsAction::ACT_REROLL) {
-						if (act.tx >= 0 && act.tx < (int)simSt.players.size()) {
-							simSt.players[act.tx].assistantRerollUsedThisTurn = true;
-							FastSimRng rerollRng((uint64_t)treeSeed ^ ((uint64_t)simSt.globalTurnCounter * 2654435761u) ^ 0x517cc1b7u);
-							simSt.currentAP += rerollRng.randInt(1, 4);
-						}
-						return true;
-					}
-					AIActionStep step;
-					step.type = (act.kind == MctsAction::ACT_MOVE) ? AIActionStep::STEP_MOVE : AIActionStep::STEP_PLAY_CARD;
-					step.cardIdx = act.cardIdx;
-					step.tx = act.tx;
-					step.ty = act.ty;
-					step.apCost = act.apCost;
-					int estD = 0;
-					bool ok = simApplyStep(simSt, step, this, ownerID, estD);
-					outNextLastWasMove = (act.kind == MctsAction::ACT_MOVE);
-					return ok;
-				};
-
-				const float drawContempt = getDrawContempt();
 				uint64_t pathHashes[66];
 
 				for (int budget : gPlan.phaseBudgets) {
 					for (const auto & alivePair : alive) {
 						const int candIdx = alivePair.first;
 						for (int step = 0; step < budget; ++step) {
-							SimState simSt = detRootState;
+							FastSimState simSt;
+							simSt.copyFrom(detRoot); // Single L1-cache memcpy (1.7 KB)!
+							FastSimRng simRng(treeSeed ^ ((uint64_t)step * 0x9E3779B97F4A7C15ULL));
+
 							std::vector<std::pair<int, int>> path;
 							path.reserve(maxPlies);
 							int pathHashLen = 0;
@@ -69277,8 +70741,11 @@ void ofApp::thinkRuleBasedAI() {
 							for (int ply = 0; ply < maxPlies; ++ply) {
 								MctsNode & nd = nodes[curNode];
 								if (nd.actions.empty()) {
-									terminated = simCheckTerminalValue(simSt, nd.ownerID, leafVal);
-									if (!terminated) leafVal = activeNet->evaluateState(simSt, nd.ownerID, aiVisible);
+									terminated = fastSimCheckTerminal(simSt, nd.ownerID, leafVal);
+									if (!terminated) {
+										fastSimExtractFeatures(simSt, nd.ownerID, aiVisible, leafFeats);
+										leafVal = activeNet->evaluateStateRaw(leafFeats);
+									}
 									leafOwner = nd.ownerID;
 									break;
 								}
@@ -69310,33 +70777,24 @@ void ofApp::thinkRuleBasedAI() {
 
 								path.push_back({ curNode, bestEdge });
 								const MctsAction & act = nd.actions[bestEdge];
-								bool nextLastWasMove = false;
-								if (!applyMctsAction(simSt, act, nd.ownerID, nextLastWasMove)) {
+								if (!fastSimApplyAction(simSt, act, simRng, g_modifierExperimentalBalancing)) {
 									leafOwner = nd.ownerID;
 									leafVal = -0.5f;
 									break;
 								}
 
-								if (act.kind != MctsAction::ACT_END_TURN && !hasZeroCostActionLeft(simSt)) {
-									uint64_t turnSeed = (uint64_t)treeSeed ^ ((uint64_t)simSt.globalTurnCounter * 2654435761u) ^ ((uint64_t)simSt.currentPlayerIndex * 1103515245u);
-									FastSimRng turnRng(turnSeed);
-									simAdvanceTurn(simSt, turnRng, g_modifierExperimentalBalancing);
-									nextLastWasMove = false;
-								}
-
 								int childOwner = nd.ownerID;
-								if (simSt.currentPlayerIndex >= 0 && simSt.currentPlayerIndex < (int)simSt.players.size()) {
-									const Player & cp = simSt.players[simSt.currentPlayerIndex];
-									childOwner = cp.isMinion ? cp.ownerID : cp.playerID;
+								if (simSt.currentIdx >= 0 && simSt.currentIdx < simSt.numUnits) {
+									childOwner = simSt.units[simSt.currentIdx].ownerID;
 								}
 								leafOwner = childOwner;
 
-								if (simCheckTerminalValue(simSt, leafOwner, leafVal)) {
+								if (fastSimCheckTerminal(simSt, leafOwner, leafVal)) {
 									terminated = true;
 									break;
 								}
 
-								const uint64_t childHash = simZobristHash(simSt);
+								const uint64_t childHash = fastSimZobristHash(simSt);
 								bool isCycle = false;
 								for (int hi = 0; hi < pathHashLen; ++hi) {
 									if (pathHashes[hi] == childHash) {
@@ -69357,19 +70815,32 @@ void ofApp::thinkRuleBasedAI() {
 									if (ttNodeIt != stateToNode.end()) {
 										nextNode = ttNodeIt->second;
 										nd.children[bestEdge] = nextNode;
-										// Continue descending through the transposition node instead of stopping at a stale leaf value
 									} else {
 										nextNode = (int)nodes.size();
 										nd.children[bestEdge] = nextNode;
 										stateToNode[childHash] = nextNode;
 										nodes.emplace_back();
-										nodes[nextNode].lastWasMove = nextLastWasMove;
-										buildActionsAndPriors(simSt, nullptr, !nextLastWasMove, -1, -1, false,
-											nodes[nextNode].actions, nodes[nextNode].priors, nodes[nextNode].ownerID, leafVal, terminated);
-										nodes[nextNode].visits.assign(nodes[nextNode].actions.size(), 0);
-										nodes[nextNode].valueSums.assign(nodes[nextNode].actions.size(), 0.0f);
-										nodes[nextNode].children.assign(nodes[nextNode].actions.size(), -1);
-										nodes[nextNode].expanded = true;
+										MctsNode & childNd = nodes[nextNode];
+										childNd.ownerID = childOwner;
+										childNd.lastWasMove = (act.kind == MctsAction::ACT_MOVE);
+
+										std::vector<MctsAction> rawActs;
+										fastSimCollectActions(simSt, childOwner, aiVisible, nullptr, rawActs, !childNd.lastWasMove, -1, -1);
+										std::vector<int> aidList;
+										aidList.reserve(rawActs.size());
+										for (const auto & a : rawActs)
+											aidList.push_back(a.policyId);
+
+										std::vector<float> rawPriors;
+										fastSimExtractFeatures(simSt, childOwner, aiVisible, leafFeats);
+										leafVal = activeNet->evaluateForwardWithPolicy(leafFeats, aidList, rawPriors);
+
+										childNd.actions = std::move(rawActs);
+										childNd.priors = std::move(rawPriors);
+										childNd.visits.assign(childNd.actions.size(), 0);
+										childNd.valueSums.assign(childNd.actions.size(), 0.0f);
+										childNd.children.assign(childNd.actions.size(), -1);
+										childNd.expanded = true;
 										leafValueTT[childHash] = leafVal;
 										break;
 									}
@@ -69380,7 +70851,8 @@ void ofApp::thinkRuleBasedAI() {
 									if (ttIt != leafValueTT.end()) {
 										leafVal = ttIt->second;
 									} else {
-										leafVal = activeNet->evaluateState(simSt, leafOwner, aiVisible);
+										fastSimExtractFeatures(simSt, leafOwner, aiVisible, leafFeats);
+										leafVal = activeNet->evaluateStateRaw(leafFeats);
 										leafValueTT[childHash] = leafVal;
 									}
 								}
@@ -69400,7 +70872,7 @@ void ofApp::thinkRuleBasedAI() {
 						}
 					}
 
-					// Sequential Halving (preserves each candidate's original Gumbel noise!)
+					// Sequential Halving
 					int maxVis = 0;
 					for (int v : nodes[0].visits)
 						maxVis = std::max(maxVis, v);
@@ -69429,11 +70901,10 @@ void ofApp::thinkRuleBasedAI() {
 				for (size_t i = 0; i < rootActions.size(); ++i) {
 					totalRootVisits[i] += nodes[0].visits[i];
 					totalRootValueSums[i] += nodes[0].valueSums[i];
-					grandTotalVisits += nodes[0].visits[i];
 				}
 			}
 
-			// Build Completed-Q target policy (guaranteed monotonic improvement over prior)
+			// Build Completed-Q target policy
 			std::vector<float> completedQProbs;
 			buildGumbelPolicyTarget(rootPriors, totalRootVisits, totalRootValueSums, rootNetVal, completedQProbs);
 
@@ -69460,6 +70931,24 @@ void ofApp::thinkRuleBasedAI() {
 			recordAlphaZeroSample(rootState, activeID, aiVisible, policyDist, isDeepSearch);
 
 			const MctsAction & chosenAct = rootActions[chosenIdx];
+
+			// Prepare subtree reuse for next step in this turn
+			if (chosenAct.kind != MctsAction::ACT_END_TURN) {
+				FastSimState executedNextState;
+				executedNextState.copyFrom(fastRoot);
+				FastSimRng execRng(s_aiExploreRng());
+				if (fastSimApplyAction(executedNextState, chosenAct, execRng, g_modifierExperimentalBalancing)) {
+					s_mctsTreeStore.lastExecutedHash = fastSimZobristHash(executedNextState);
+					s_mctsTreeStore.lastChosenActionIdx = chosenIdx;
+					s_mctsTreeStore.savedVisits = totalRootVisits;
+					s_mctsTreeStore.savedValues = totalRootValueSums;
+				}
+			} else {
+				s_mctsTreeStore.lastExecutedHash = 0;
+				s_mctsTreeStore.savedVisits.clear();
+				s_mctsTreeStore.savedValues.clear();
+			}
+
 			if (chosenAct.kind == MctsAction::ACT_DRAW) {
 				int baseDraw = me.isDemon ? 3 : 2;
 				int cycle = me.nextTurnExtraDrawSetOnCycle & 0xFFFF;
