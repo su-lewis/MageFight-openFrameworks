@@ -16,7 +16,7 @@ ARENA_GAMES_PER_WAVE = 16     # Still 64 paired games per wave (32 pairs)
 ARENA_MAX_WAVES = 4           # Up to 256 paired games total, early-stops on SPRT
 ARENA_EVERY = 2               # Run Arena every 2 generations
 BENCHMARK_EVERY = 6           # Anchor benchmark every 6 generations
-HISTORY_KEEP = 8              # Cap rolling history buffer size
+HISTORY_KEEP = 6              # Limit stale policy-target reuse while retaining replay diversity
 
 EXPECTED_MFWD_HDR = (13, 9, 48, 947, 64, 4, 256, 128, 16, 70, 4)
 EXPECTED_MFAZ_HDR = (13, 9, 48, 947, 64, 4, 256, 128, 16, 70)

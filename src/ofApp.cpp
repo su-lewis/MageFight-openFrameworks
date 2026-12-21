@@ -5,6 +5,7 @@
 #include "SteamManager.h"
 #include "ofAppGLFWWindow.h"
 #include <arpa/inet.h>
+#include <bit>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -39130,7 +39131,7 @@ void ofApp::mouseReleased(int x, int y, int button) {
 		s_midMousePanning = false;
 		return;
 	}
-	if (!isMyTurn()) return;	// Recompute hover state immediately so cursor stays correct while stationary
+	if (!isMyTurn()) return; // Recompute hover state immediately so cursor stays correct while stationary
 	mouseMoved(x, y);
 
 	if (currentState != STATE_GAMEPLAY) return;
@@ -43590,8 +43591,7 @@ void ofApp::simulationTick() {
 			if (wallBroken) s_minWalls = wallCount;
 
 			// Match self-play, Arena, and MCTS terminal turn cap (kMaxGameTurns)
-			float realTimeElapsed = (s_headlessGameStartTime > 0.0f) ? (ofGetElapsedTimef() - s_headlessGameStartTime) : 0.0f;
-			if (globalTurnCounter >= kMaxGameTurns || realTimeElapsed > 180.0f) {
+			if (globalTurnCounter >= kMaxGameTurns) {
 				g_isDraw = true;
 				g_isGameOver = true;
 				g_winnerID = 2; // Stalemate = Draw (penalized at -0.35f in training)
@@ -67375,21 +67375,23 @@ static void simCollectLegalMctsActions(const SimState & st, int activeOwner, con
 // =============================================================================
 // ZERO-ALLOCATION FastSimState MCTS ENGINE (Single memcpy per simulation)
 // =============================================================================
-static inline bool fastIsLosClear(const FastSimState & st, int cx, int cy, int tx, int ty, bool throughWalls) {
+static inline bool fastIsLosClear(const FastSimState & st, int cx, int cy, int tx, int ty, bool throughWalls, bool wallCacheReady = false, const Bitboard128 * otherOccWithoutCaster = nullptr) {
 	if (throughWalls) return true;
 	if (cx == tx && cy == ty) return true;
 	if (tx < 0 || tx >= BOARD_WIDTH || ty < 0 || ty >= BOARD_HEIGHT || st.voidBB.test(tx, ty) || st.wallBB.test(tx, ty)) return false;
 
-	g_losTable.ensureWallCache(st.wallBB, st.voidBB);
+	if (!wallCacheReady) g_losTable.ensureWallCache(st.wallBB, st.voidBB);
 	int cIdx = cy * BOARD_WIDTH + cx;
 	int tIdx = ty * BOARD_WIDTH + tx;
 	if (!g_losTable.isWallClear(cIdx, tIdx)) return false;
 
-	Bitboard128 otherOcc = st.occBB;
-	if (cIdx < 64)
-		otherOcc.lo &= ~(1ULL << cIdx);
-	else
-		otherOcc.hi &= ~(1ULL << (cIdx - 64));
+	Bitboard128 otherOcc = otherOccWithoutCaster ? *otherOccWithoutCaster : st.occBB;
+	if (!otherOccWithoutCaster) {
+		if (cIdx < 64)
+			otherOcc.lo &= ~(1ULL << cIdx);
+		else
+			otherOcc.hi &= ~(1ULL << (cIdx - 64));
+	}
 	if (tIdx < 64)
 		otherOcc.lo &= ~(1ULL << tIdx);
 	else
@@ -67460,6 +67462,30 @@ static inline bool fastIsLosClear(const FastSimState & st, int cx, int cy, int t
 		}
 	}
 	return false;
+}
+
+static void fastSimBuildVisibility(const FastSimState & st, int perspectiveOwnerID, bool outVisible[BOARD_WIDTH][BOARD_HEIGHT]) {
+	for (int x = 0; x < BOARD_WIDTH; ++x) {
+		for (int y = 0; y < BOARD_HEIGHT; ++y) {
+			outVisible[x][y] = !g_modifierFogOfWar;
+		}
+	}
+	if (!g_modifierFogOfWar) return;
+
+	g_losTable.ensureWallCache(st.wallBB, st.voidBB);
+	for (int i = 0; i < st.numUnits; ++i) {
+		const FastUnit & u = st.units[i];
+		if (u.health <= 0 || u.ownerID != perspectiveOwnerID) continue;
+		for (int x = 0; x < BOARD_WIDTH; ++x) {
+			for (int y = 0; y < BOARD_HEIGHT; ++y) {
+				if (outVisible[x][y]) continue;
+				if ((std::abs(x - u.x) <= 1 && std::abs(y - u.y) <= 1)
+					|| fastIsLosClear(st, u.x, u.y, x, y, false, true)) {
+					outVisible[x][y] = true;
+				}
+			}
+		}
+	}
 }
 
 static inline int fastReqRollDist(const FastSimState & st, int cx, int cy, int tx, int ty) {
@@ -67577,6 +67603,27 @@ static inline int fastComputePassiveLuck(const FastSimState & st, int uIdx) {
 static uint64_t fastSimZobristHash(const FastSimState & st) {
 	const ZobristTable & Z = getZobrist();
 	uint64_t h = 0;
+	auto hashCardZone = [&](int side, const uint8_t * ordered, int len, int capacity, const uint8_t * counts, const auto & table) {
+		if (len >= capacity) {
+			for (int c = 0; c < kPolCards; ++c) {
+				if (counts[c]) h ^= table[side][c][std::min(5, (int)counts[c])];
+			}
+			return;
+		}
+		uint64_t occupied[2] = {};
+		for (int i = 0; i < len; ++i) {
+			int c = (int)ordered[i] - 1;
+			if (c >= 0 && c < kPolCards) occupied[c >> 6] |= 1ULL << (c & 63);
+		}
+		for (int half = 0; half < 2; ++half) {
+			uint64_t mask = occupied[half];
+			while (mask) {
+				int c = half * 64 + (int)std::countr_zero(mask);
+				if (counts[c]) h ^= table[side][c][std::min(5, (int)counts[c])];
+				mask &= mask - 1;
+			}
+		}
+	};
 	st.wallBB.forEach([&](int x, int y) {
 		int ti = y * BOARD_WIDTH + x;
 		h ^= Z.wall[ti];
@@ -67622,11 +67669,9 @@ static uint64_t fastSimZobristHash(const FastSimState & st) {
 		h ^= Z.unitFlurry[o][std::clamp((int)u.flurryStacks, 0, 5)];
 		h ^= Z.unitBonusTurns[o][std::clamp((int)u.bonusTurns, 0, 5)];
 		int side = (o == activeOwner) ? 0 : 1;
-		for (int c = 0; c < kPolCards; ++c) {
-			if (u.handCount[c]) h ^= Z.handCard[side][c][std::min(5, (int)u.handCount[c])];
-			if (u.deckCount[c]) h ^= Z.deckCard[side][c][std::min(5, (int)u.deckCount[c])];
-			if (u.discCount[c]) h ^= Z.discCard[side][c][std::min(5, (int)u.discCount[c])];
-		}
+		hashCardZone(side, u.orderedHand, u.handLen, kMaxFastHand, u.handCount, Z.handCard);
+		hashCardZone(side, u.orderedDeck, u.orderedDeckLen, kMaxFastDeck, u.deckCount, Z.deckCard);
+		hashCardZone(side, u.orderedDisc, u.orderedDiscLen, kMaxFastDisc, u.discCount, Z.discCard);
 	}
 	return h;
 }
@@ -67825,6 +67870,20 @@ static void fastSimExtractFeatures(const FastSimState & st, int perspectiveOwner
 		setG(u.x, u.y, 47, 1.0f - ((float)stepsAway / (float)totalUnits));
 	}
 
+	g_losTable.ensureWallCache(st.wallBB, st.voidBB);
+	auto occupancyWithout = [&](const FastUnit * unit) {
+		Bitboard128 occupancy = st.occBB;
+		if (unit) {
+			int tile = (int)unit->y * BOARD_WIDTH + (int)unit->x;
+			if (tile < 64)
+				occupancy.lo &= ~(1ULL << tile);
+			else
+				occupancy.hi &= ~(1ULL << (tile - 64));
+		}
+		return occupancy;
+	};
+	const Bitboard128 myOccWithoutWiz = occupancyWithout(myWiz);
+	const Bitboard128 enOccWithoutWiz = occupancyWithout(enWiz);
 	for (int y = 0; y < BOARD_HEIGHT; ++y) {
 		for (int x = 0; x < BOARD_WIDTH; ++x) {
 			if (st.voidBB.test(x, y)) {
@@ -67833,8 +67892,8 @@ static void fastSimExtractFeatures(const FastSimState & st, int perspectiveOwner
 				setG(x, y, 2, 1.0f);
 			}
 			if (!st.voidBB.test(x, y) && !st.wallBB.test(x, y)) {
-				if (myWiz && fastIsLosClear(st, myWiz->x, myWiz->y, x, y, false)) setG(x, y, 38, 1.0f);
-				if (enVis && fastIsLosClear(st, enWiz->x, enWiz->y, x, y, false)) setG(x, y, 39, 1.0f);
+				if (myWiz && fastIsLosClear(st, myWiz->x, myWiz->y, x, y, false, true, &myOccWithoutWiz)) setG(x, y, 38, 1.0f);
+				if (enVis && fastIsLosClear(st, enWiz->x, enWiz->y, x, y, false, true, &enOccWithoutWiz)) setG(x, y, 39, 1.0f);
 			}
 		}
 	}
@@ -67978,7 +68037,21 @@ static void fastSimExtractFeatures(const FastSimState & st, int perspectiveOwner
 	writeCardHist(myWiz ? myWiz->handCount : zeroCounts);
 	writeCardHist(myWiz ? myWiz->deckCount : zeroCounts);
 	writeDiscardPlayedHist(myWiz);
-	writeCardHist((enWiz && !g_modifierFogOfWar) ? enWiz->handCount : zeroCounts);
+	uint8_t knownEnemyHandCounts[kPolCards] = {};
+	if (enWiz) {
+		if (g_modifierFogOfWar) {
+			const std::set<std::string> & knownCards = g_seenOpponentCards[enWiz->playerID];
+			for (int c = 0; c < kPolCards; ++c) {
+				const Card * card = s_simCardTable[c + 1];
+				if (card && knownCards.count(card->name) > 0) knownEnemyHandCounts[c] = enWiz->handCount[c];
+			}
+			writeCardHist(knownEnemyHandCounts);
+		} else {
+			writeCardHist(enWiz->handCount);
+		}
+	} else {
+		writeCardHist(zeroCounts);
+	}
 	writeCardHist(enWiz ? enWiz->deckCount : zeroCounts);
 	writeDiscardPlayedHist(enWiz);
 
@@ -68614,13 +68687,21 @@ static bool fastSimApplyAction(FastSimState & st, const MctsAction & act, FastSi
 		me.fortification += (int8_t)tmpl->fortifyAmount;
 
 		if (ctype == CARD_DISPEL) {
-			bool hasDebuff = ((me.flags & (FU_ON_FIRE | FU_POISONED | FU_PARALYZED)) != 0) || me.sleepTurns > 0;
+			FastUnit * target = &me;
+			for (int i = 0; i < st.numUnits; ++i) {
+				FastUnit & candidate = st.units[i];
+				if (candidate.health > 0 && candidate.ownerID == me.ownerID && candidate.x == act.tx && candidate.y == act.ty) {
+					target = &candidate;
+					break;
+				}
+			}
+			bool hasDebuff = ((target->flags & (FU_ON_FIRE | FU_POISONED | FU_PARALYZED)) != 0) || target->sleepTurns > 0;
 			bool doPurge = (act.modalChoice == 2) ? hasDebuff : ((act.modalChoice == 1) ? false : hasDebuff);
 			if (doPurge) {
-				me.flags &= ~(FU_ON_FIRE | FU_POISONED | FU_PARALYZED);
-				me.sleepTurns = 0;
+				target->flags &= ~(FU_ON_FIRE | FU_POISONED | FU_PARALYZED);
+				target->sleepTurns = 0;
 			} else {
-				me.barrier += (int8_t)(minRollOnly ? 1 : 10);
+				target->barrier += (int8_t)(minRollOnly ? 1 : 10);
 			}
 		}
 		if (ctype == CARD_CONSTITUTION_BOON) {
@@ -68717,6 +68798,10 @@ static bool fastSimApplyAction(FastSimState & st, const MctsAction & act, FastSi
 					std::memcpy(me.deckCount, me.discCount, sizeof(me.deckCount));
 					me.orderedDiscLen = 0;
 					std::memset(me.discCount, 0, sizeof(me.discCount));
+					for (int i = (int)me.orderedDeckLen - 1; i > 0; --i) {
+						int j = (int)(rng.nextU64() % (uint64_t)(i + 1));
+						std::swap(me.orderedDeck[i], me.orderedDeck[j]);
+					}
 				}
 				CardType popped = me.popDeck();
 				if (popped != CARD_NONE) me.addHand(popped, -1);
@@ -69509,15 +69594,6 @@ static void fastSimCollectActions(const FastSimState & st, int activeOwner, cons
 	}
 }
 
-// Subtree reuse persistent store (survives Move -> Card -> Card within a turn)
-struct MctsTreeStore {
-	uint32_t turnNumber = 0;
-	int ownerID = -1;
-	uint64_t lastExecutedHash = 0;
-	std::unordered_map<int, std::pair<int, float>> childStatsByPolicyId; // policyId -> (visits, valueSum)
-};
-static MctsTreeStore s_mctsTreeStore;
-
 // Exact Danihelka et al. (ICLR 2022) Gumbel Sequential Halving helper
 struct GumbelPlan {
 	std::vector<int> candidates; // Indices into rootActions
@@ -69583,7 +69659,7 @@ static void buildGumbelPolicyTarget(
 	}
 	float vMix = (wSumP > 1e-6f) ? (wSumQ / wSumP) : rootNetVal;
 	constexpr float cVisit = 50.0f;
-	constexpr float cScale = 1.0f;
+	constexpr float cScale = 0.5f;
 	float mult = (cVisit + (float)maxVis) * cScale;
 
 	float maxLogit = -1e9f;
@@ -71215,6 +71291,7 @@ void ofApp::thinkRuleBasedAI() {
 	if (!forceBeamForThisOwner && !isScriptedArchetypeActor && g_aiDifficulty >= 2 && activeNet && activeNet->loaded && activeNet->hasPolicy) {
 		const bool isSelfPlay = (std::getenv("MAGEFIGHT_SELFPLAY") != nullptr && std::getenv("MAGEFIGHT_ARENA") == nullptr);
 		const bool isExplorer = isSelfPlay && g_isExplorerWorker;
+		const bool isExplorerOpening = isExplorer && globalTurnCounter < 8;
 		const bool isArenaMatch = (std::getenv("MAGEFIGHT_ARENA") != nullptr);
 
 		SimState rootState;
@@ -71227,7 +71304,7 @@ void ofApp::thinkRuleBasedAI() {
 		if (solveTacticalLethal(fastLethalCheck, activeID, aiVisible, exactLethalSeq) && !exactLethalSeq.empty()) {
 			const MctsAction & lAct = exactLethalSeq.front();
 			auto recordLethalPolicy = [&](int chosenPid) {
-				if (!isSelfPlay) return;
+				if (!isSelfPlay || (isExplorer && globalTurnCounter >= 8)) return;
 				std::vector<MctsAction> lLegal;
 				simCollectLegalMctsActions(rootState, activeID, aiVisible, &s_aiFailedCards, lLegal, true, aiLastMovedFromTile.x, aiLastMovedFromTile.y);
 				std::vector<std::pair<int, float>> lPol;
@@ -71291,6 +71368,7 @@ void ofApp::thinkRuleBasedAI() {
 			int ownerID = 0;
 			bool lastWasMove = false;
 			bool expanded = false;
+			bool visibleTiles[BOARD_WIDTH][BOARD_HEIGHT] = {};
 			int totalVisits = 0;
 			std::vector<MctsAction> actions;
 			std::vector<float> priors;
@@ -71442,7 +71520,7 @@ void ofApp::thinkRuleBasedAI() {
 			}
 			if (isRoot && isSelfPlay && outPriors.size() > 1) {
 				const float uni = 1.0f / (float)outPriors.size();
-				const float uniMix = isExplorer ? 0.15f : 0.06f;
+				const float uniMix = isExplorerOpening ? 0.15f : 0.06f;
 				for (float & p : outPriors)
 					p = (1.0f - uniMix) * p + uniMix * uni;
 			}
@@ -71521,7 +71599,7 @@ void ofApp::thinkRuleBasedAI() {
 																   : (isArenaMatch ? 280
 																				   : (isSelfPlay ? (isDeepSearch ? 280 : 64) : 480)));
 			const int maxPlies = 64;
-			const float cPuct = isExplorer ? 2.40f : (isSelfPlay ? 1.35f : 1.25f);
+			const float cPuct = isExplorerOpening ? 2.40f : (isSelfPlay ? 1.35f : 1.25f);
 			const float drawContempt = getDrawContempt();
 
 			// Initialise FastSimState from rootState (single conversion, zero heap allocations from here on)
@@ -71531,28 +71609,7 @@ void ofApp::thinkRuleBasedAI() {
 			std::vector<int> totalRootVisits(rootActions.size(), 0);
 			std::vector<float> totalRootValueSums(rootActions.size(), 0.0f);
 
-			// Subtree reuse: warm-start root statistics from the ACTUAL previous child node matched by policyId
-			uint64_t currentFastRootHash = fastSimZobristHash(fastRoot);
-			if (s_mctsTreeStore.turnNumber == (uint32_t)globalTurnCounter
-				&& s_mctsTreeStore.ownerID == activeID
-				&& s_mctsTreeStore.lastExecutedHash == currentFastRootHash
-				&& !s_mctsTreeStore.childStatsByPolicyId.empty()) {
-				for (size_t i = 0; i < rootActions.size(); ++i) {
-					int edgeKey = (rootActions[i].policyId << 2) | (rootActions[i].modalChoice & 3);
-					auto itStat = s_mctsTreeStore.childStatsByPolicyId.find(edgeKey);
-					if (itStat != s_mctsTreeStore.childStatsByPolicyId.end()) {
-						totalRootVisits[i] += itStat->second.first;
-						totalRootValueSums[i] += itStat->second.second;
-					}
-				}
-			} else {
-				s_mctsTreeStore.turnNumber = (uint32_t)globalTurnCounter;
-				s_mctsTreeStore.ownerID = activeID;
-				s_mctsTreeStore.childStatsByPolicyId.clear();
-			}
-
-			// Aggregated child-node stats per root action index across determinized trees
-			std::vector<std::unordered_map<int, std::pair<int, float>>> childStatsPerRootEdge(rootActions.size());
+			// Gumbel roots start with fresh visit statistics for every determinization.
 
 			alignas(64) std::array<float, kValueNetInputDim> leafFeats;
 
@@ -71624,6 +71681,7 @@ void ofApp::thinkRuleBasedAI() {
 				nodes[0].ownerID = rootOwner;
 				nodes[0].lastWasMove = false;
 				nodes[0].expanded = true;
+				std::memcpy(nodes[0].visibleTiles, aiVisible, sizeof(nodes[0].visibleTiles));
 				nodes[0].actions = rootActions;
 				nodes[0].priors = rootPriors;
 				nodes[0].visits.assign(rootActions.size(), 0);
@@ -71666,7 +71724,7 @@ void ofApp::thinkRuleBasedAI() {
 								if (nd.actions.empty()) {
 									terminated = fastSimCheckTerminal(simSt, nd.ownerID, leafVal);
 									if (!terminated) {
-										fastSimExtractFeatures(simSt, nd.ownerID, aiVisible, leafFeats);
+										fastSimExtractFeatures(simSt, nd.ownerID, nd.visibleTiles, leafFeats);
 										leafVal = activeNet->evaluateStateRaw(leafFeats);
 									}
 									leafOwner = nd.ownerID;
@@ -71718,9 +71776,10 @@ void ofApp::thinkRuleBasedAI() {
 								}
 
 								const uint64_t childHash = fastSimZobristHash(simSt);
+								const uint64_t childNodeKey = childHash ^ ((act.kind == MctsAction::ACT_MOVE) ? 0xD6E8FEB86659FD93ULL : 0ULL);
 								bool isCycle = false;
 								for (int hi = 0; hi < pathHashLen; ++hi) {
-									if (pathHashes[hi] == childHash) {
+									if (pathHashes[hi] == childNodeKey) {
 										isCycle = true;
 										break;
 									}
@@ -71730,14 +71789,14 @@ void ofApp::thinkRuleBasedAI() {
 									leafVal = 0.0f;
 									break;
 								}
-								pathHashes[pathHashLen++] = childHash;
+								pathHashes[pathHashLen++] = childNodeKey;
 
 								int nextNode = -1;
 								if (act.kind != MctsAction::ACT_END_TURN) {
 									nextNode = nd.children[bestEdge];
 								}
 								if (nextNode < 0) {
-									auto ttNodeIt = stateToNode.find(childHash);
+									auto ttNodeIt = stateToNode.find(childNodeKey);
 									if (ttNodeIt != stateToNode.end()) {
 										nextNode = ttNodeIt->second;
 										if (act.kind != MctsAction::ACT_END_TURN) {
@@ -71748,14 +71807,15 @@ void ofApp::thinkRuleBasedAI() {
 										if (act.kind != MctsAction::ACT_END_TURN) {
 											nd.children[bestEdge] = nextNode;
 										}
-										stateToNode[childHash] = nextNode;
+										stateToNode[childNodeKey] = nextNode;
 										nodes.emplace_back();
 										MctsNode & childNd = nodes[nextNode];
 										childNd.ownerID = childOwner;
 										childNd.lastWasMove = (act.kind == MctsAction::ACT_MOVE);
+										fastSimBuildVisibility(simSt, rootOwner, childNd.visibleTiles);
 
 										std::vector<MctsAction> rawActs;
-										fastSimCollectActions(simSt, childOwner, aiVisible, nullptr, rawActs, !childNd.lastWasMove, -1, -1, true);
+										fastSimCollectActions(simSt, childOwner, childNd.visibleTiles, nullptr, rawActs, !childNd.lastWasMove, -1, -1, true);
 										std::vector<int> aidList;
 										aidList.reserve(rawActs.size());
 										std::unordered_map<int, int> pidMult;
@@ -71765,7 +71825,7 @@ void ofApp::thinkRuleBasedAI() {
 										}
 
 										std::vector<float> rawPriors;
-										fastSimExtractFeatures(simSt, childOwner, aiVisible, leafFeats);
+										fastSimExtractFeatures(simSt, childOwner, childNd.visibleTiles, leafFeats);
 										leafVal = activeNet->evaluateForwardWithPolicy(leafFeats, aidList, rawPriors);
 										float normSum = 0.0f;
 										for (size_t i = 0; i < rawActs.size(); ++i) {
@@ -71803,7 +71863,7 @@ void ofApp::thinkRuleBasedAI() {
 									if (ttIt != leafValueTT.end()) {
 										leafVal = ttIt->second;
 									} else {
-										fastSimExtractFeatures(simSt, leafOwner, aiVisible, leafFeats);
+										fastSimExtractFeatures(simSt, leafOwner, nodes[curNode].visibleTiles, leafFeats);
 										leafVal = activeNet->evaluateStateRaw(leafFeats);
 										leafValueTT[childHash] = leafVal;
 									}
@@ -71829,7 +71889,7 @@ void ofApp::thinkRuleBasedAI() {
 					for (int v : nodes[0].visits)
 						maxVis = std::max(maxVis, v);
 					constexpr float cVisit = 50.0f;
-					constexpr float cScale = 1.0f;
+					constexpr float cScale = 0.5f;
 					const float scoreMult = (cVisit + (float)maxVis) * cScale;
 
 					std::vector<std::tuple<float, int, float>> ranked;
@@ -71853,21 +71913,6 @@ void ofApp::thinkRuleBasedAI() {
 				for (size_t i = 0; i < rootActions.size(); ++i) {
 					totalRootVisits[i] += nodes[0].visits[i];
 					totalRootValueSums[i] += nodes[0].valueSums[i];
-					int childNodeIdx = nodes[0].children[i];
-					if (childNodeIdx >= 0 && childNodeIdx < (int)nodes.size()) {
-						const MctsNode & ch = nodes[childNodeIdx];
-						if (ch.ownerID == rootOwner) {
-							auto & dstMap = childStatsPerRootEdge[i];
-							for (size_t e = 0; e < ch.actions.size(); ++e) {
-								if (ch.visits[e] > 0) {
-									int edgeKey = (ch.actions[e].policyId << 2) | (ch.actions[e].modalChoice & 3);
-									auto & slot = dstMap[edgeKey];
-									slot.first += ch.visits[e];
-									slot.second += ch.valueSums[e];
-								}
-							}
-						}
-					}
 				}
 			}
 
@@ -71895,7 +71940,7 @@ void ofApp::thinkRuleBasedAI() {
 			for (const auto & kv : polSumByPid) {
 				policyDist.push_back(kv);
 			}
-			if (isSelfPlay && !isArenaMatch && rootActions.size() > 1 && (globalTurnCounter < 4 || isExplorer)) {
+			if (isSelfPlay && !isArenaMatch && rootActions.size() > 1 && (globalTurnCounter < 4 || isExplorerOpening)) {
 				std::discrete_distribution<int> moveDist(completedQProbs.begin(), completedQProbs.end());
 				chosenIdx = moveDist(s_aiExploreRng);
 			}
@@ -71903,23 +71948,6 @@ void ofApp::thinkRuleBasedAI() {
 			recordAlphaZeroSample(rootState, activeID, aiVisible, policyDist, isDeepSearch);
 
 			const MctsAction & chosenAct = rootActions[chosenIdx];
-
-			// Save ACTUAL child node stats matched by policyId for reuse on the next step of this turn
-			if (chosenAct.kind != MctsAction::ACT_END_TURN) {
-				FastSimState executedNextState;
-				executedNextState.copyFrom(fastRoot);
-				FastSimRng execRng(s_aiExploreRng());
-				if (fastSimApplyAction(executedNextState, chosenAct, execRng, g_modifierExperimentalBalancing)) {
-					s_mctsTreeStore.lastExecutedHash = fastSimZobristHash(executedNextState);
-					s_mctsTreeStore.childStatsByPolicyId = std::move(childStatsPerRootEdge[chosenIdx]);
-				} else {
-					s_mctsTreeStore.lastExecutedHash = 0;
-					s_mctsTreeStore.childStatsByPolicyId.clear();
-				}
-			} else {
-				s_mctsTreeStore.lastExecutedHash = 0;
-				s_mctsTreeStore.childStatsByPolicyId.clear();
-			}
 
 			if (chosenAct.kind == MctsAction::ACT_DRAW) {
 				int baseDraw = me.isDemon ? 3 : 2;

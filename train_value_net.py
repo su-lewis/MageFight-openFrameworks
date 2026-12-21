@@ -391,19 +391,19 @@ def main():
         off_pids = off_npol + 1
         off_pprobs = off_pids + MAX_POL_STORED
 
-        X = torch.from_numpy(np.ascontiguousarray(arr[:, :INPUT_DIM])).to(device)
-        y = torch.from_numpy(np.ascontiguousarray(arr[:, off_y : off_aux])).to(device)
-        y_aux = torch.from_numpy(np.ascontiguousarray(arr[:, off_aux : off_npol])).clamp(-1.0, 1.0).to(device)
-        n_pol = torch.from_numpy(np.ascontiguousarray(arr[:, off_npol], dtype=np.int64)).to(device)
-        p_ids = torch.from_numpy(np.ascontiguousarray(arr[:, off_pids : off_pprobs], dtype=np.int64)).clamp(0, 8379).to(device)
-        p_probs = torch.from_numpy(np.ascontiguousarray(arr[:, off_pprobs : STRIDE_FLOATS])).to(device)
+        X = torch.from_numpy(np.ascontiguousarray(arr[:, :INPUT_DIM]))
+        y = torch.from_numpy(np.ascontiguousarray(arr[:, off_y : off_aux]))
+        y_aux = torch.from_numpy(np.ascontiguousarray(arr[:, off_aux : off_npol])).clamp(-1.0, 1.0)
+        n_pol = torch.from_numpy(np.ascontiguousarray(arr[:, off_npol], dtype=np.int64))
+        p_ids = torch.from_numpy(np.ascontiguousarray(arr[:, off_pids : off_pprobs], dtype=np.int64)).clamp(0, 8379)
+        p_probs = torch.from_numpy(np.ascontiguousarray(arr[:, off_pprobs : STRIDE_FLOATS]))
         y_cls = torch.where(y.squeeze(1) >= 0.5, 0, torch.where(y.squeeze(1) <= -0.5, 2, 1)).long()
         return X, y, y_cls, y_aux, n_pol, p_ids, p_probs
 
     X_train, y_train, ycls_train, yaux_train, npol_train, pids_train, pprobs_train = unpack_split(train_data)
     X_val, y_val, ycls_val, yaux_val, npol_val, pids_val, pprobs_val = unpack_split(val_data)
 
-    yc_np = ycls_train.cpu().numpy()
+    yc_np = ycls_train.numpy()
     dev_name = torch.cuda.get_device_name(0) if device.type == "cuda" else "CPU"
     print(
         f"Loaded {n_total} MFWD samples ({len(valid_files)} file(s), {fresh_count} fresh) on {dev_name} | "
@@ -459,7 +459,7 @@ def main():
         {"params": pol_params, "lr": lr_pol, "weight_decay": 1e-2},
     ])
 
-    epochs = 4 if resumed else 7
+    epochs = 3 if resumed else 7
     batch_size = 512 if device.type == "cuda" else 256
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(2, epochs), eta_min=1.0e-5)
 
@@ -472,7 +472,7 @@ def main():
 
     for epoch in range(epochs):
         model.train()
-        perm = torch.randperm(n_train, device=device)
+        perm = torch.randperm(n_train)
         train_wdl_loss = 0.0
         train_aux_loss = 0.0
         train_p_loss = 0.0
@@ -481,9 +481,14 @@ def main():
 
         for start in range(0, n_train, batch_size):
             idx = perm[start : start + batch_size]
-            bx, by_cls, by_aux = X_train[idx], ycls_train[idx], yaux_train[idx]
-            bw, bpw = w_train[idx], pw_train[idx]
-            bn, bi, bp = npol_train[idx], pids_train[idx], pprobs_train[idx]
+            bx = X_train[idx].to(device, non_blocking=True)
+            by_cls = ycls_train[idx].to(device, non_blocking=True)
+            by_aux = yaux_train[idx].to(device, non_blocking=True)
+            bw = w_train[idx].to(device, non_blocking=True)
+            bpw = pw_train[idx].to(device, non_blocking=True)
+            bn = npol_train[idx].to(device, non_blocking=True)
+            bi = pids_train[idx].to(device, non_blocking=True)
+            bp = pprobs_train[idx].to(device, non_blocking=True)
 
             # Vectorized D2 symmetry batch augmentation on GPU
             modes = torch.randint(0, 4, (len(bx),), device=device)
@@ -531,15 +536,15 @@ def main():
 
             for start in range(0, len(X_val), batch_size):
                 end = min(len(X_val), start + batch_size)
-                v_bx = X_val[start:end]
-                v_by = y_val[start:end]
-                v_by_cls = ycls_val[start:end]
-                v_by_aux = yaux_val[start:end]
-                v_bw = w_val[start:end]
-                v_bpw = pw_val[start:end]
-                v_bn = npol_val[start:end]
-                v_bi = pids_val[start:end]
-                v_bp = pprobs_val[start:end]
+                v_bx = X_val[start:end].to(device, non_blocking=True)
+                v_by = y_val[start:end].to(device, non_blocking=True)
+                v_by_cls = ycls_val[start:end].to(device, non_blocking=True)
+                v_by_aux = yaux_val[start:end].to(device, non_blocking=True)
+                v_bw = w_val[start:end].to(device, non_blocking=True)
+                v_bpw = pw_val[start:end].to(device, non_blocking=True)
+                v_bn = npol_val[start:end].to(device, non_blocking=True)
+                v_bi = pids_val[start:end].to(device, non_blocking=True)
+                v_bp = pprobs_val[start:end].to(device, non_blocking=True)
 
                 wdl_l, aux_p, p_l = ema_model(v_bx)
                 w_l = F.cross_entropy(wdl_l.float(), v_by_cls, reduction="none") * v_bw.squeeze(1)
