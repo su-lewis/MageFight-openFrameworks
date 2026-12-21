@@ -12379,7 +12379,7 @@ struct ValueNetwork {
 			}
 		}
 
-		ofLogNotice("ValueNet") << "Loaded " << (isAZ ? "AlphaZero Policy+Value (MFAZ)" : "Spatial Value (MFSV)") << " from " << path;
+		ofLogNotice("ValueNet") << "Loaded " << (isWDL ? "WDL+Aux Policy+Value (MFWD)" : (isAZ ? "AlphaZero Policy+Value (MFAZ)" : "Spatial Value (MFSV)")) << " from " << path;
 		return true;
 	}
 
@@ -13328,7 +13328,7 @@ static void extractLegacy434Features(const SimState & st, int perspectiveOwnerID
 		}
 		for (const auto & p : st.players) {
 			if (p.health <= 0) continue;
-			int d = std::abs(myWiz->x - p.x) + std::abs(p.y - p.y);
+			int d = std::abs(myWiz->x - p.x) + std::abs(myWiz->y - p.y);
 			if (d == 0) continue;
 			int pOwn = p.isMinion ? p.ownerID : p.playerID;
 			if (pOwn == perspectiveOwnerID) {
@@ -14155,8 +14155,9 @@ static void recordAlphaZeroSample(const SimState & st, int ownerID, const bool v
 }
 
 static void flushSelfPlayEpisode(int winnerID, const EpisodeEndStats & endStats) {
-	if (g_fspOpponentOwner >= 0) {
-		g_fspOpponentOwner = 1 - g_fspOpponentOwner; // Swap P0/P1 seats every game for FSP
+	// Only swap FSP seats in self-play; Arena pairs seats via separate normal/swapped workers.
+	if (g_fspOpponentOwner >= 0 && std::getenv("MAGEFIGHT_ARENA") == nullptr) {
+		g_fspOpponentOwner = 1 - g_fspOpponentOwner;
 	}
 	if (s_selfPlayBuffer.empty()) return;
 	if (winnerID < 0) {
@@ -14170,8 +14171,11 @@ static void flushSelfPlayEpisode(int winnerID, const EpisodeEndStats & endStats)
 	std::string outPath = ofToDataPath(fileName, true);
 	std::filesystem::create_directories(std::filesystem::path(outPath).parent_path());
 
-	// Hard disk cap per worker (~670 MB / ~25k samples per worker -> ~200k across 8 workers)
-	static constexpr size_t kMaxSamplesPerGame = 64;
+	// Lower per-game cap increases unique games in replay pool and reduces value-head overfitting.
+	static const size_t kMaxSamplesPerGame = []() -> size_t {
+		const char * e = std::getenv("MAGEFIGHT_MAX_SAMPLES_PER_GAME");
+		return e ? (size_t)std::clamp(std::atoi(e), 8, 64) : 24u;
+	}();
 	static constexpr uintmax_t kSampleBytes = (size_t)(kValueNetInputDim + 1 + kAuxDim + 1 + kPolicyMaxStored * 2) * sizeof(float);
 	static constexpr uintmax_t kMaxWorkerBytes = 25000ULL * kSampleBytes;
 	std::error_code ec;
@@ -14212,10 +14216,13 @@ static void flushSelfPlayEpisode(int winnerID, const EpisodeEndStats & endStats)
 	if (ofs.is_open()) {
 		if (workerEnv && std::strcmp(workerEnv, "1") == 0) {
 			static int s_w1Games = 0;
+			static int s_w1Wins[3] = { 0, 0, 0 }; // P0, P1, Draw
+			if (winnerID >= 0 && winnerID <= 2) s_w1Wins[winnerID]++;
 			std::cout << "[Worker 1] Finished game #" << ++s_w1Games
 					  << " | winner=" << winnerID
 					  << " | turns=" << endStats.finalTurn
-					  << " | kept=" << keepIdx.size() << "/" << s_selfPlayBuffer.size() << std::endl;
+					  << " | kept=" << keepIdx.size() << "/" << s_selfPlayBuffer.size()
+					  << " | W0/W1/D=" << s_w1Wins[0] << "/" << s_w1Wins[1] << "/" << s_w1Wins[2] << std::endl;
 		}
 		for (size_t i : keepIdx) {
 			const auto & s = s_selfPlayBuffer[i];
@@ -14239,6 +14246,7 @@ static void flushSelfPlayEpisode(int winnerID, const EpisodeEndStats & endStats)
 			ofs.write(reinterpret_cast<const char *>(s.policyIds.data()), sizeof(float) * kPolicyMaxStored);
 			ofs.write(reinterpret_cast<const char *>(s.policyProbs.data()), sizeof(float) * kPolicyMaxStored);
 		}
+		ofs.flush();
 	}
 	s_selfPlayBuffer.clear();
 }
@@ -15744,7 +15752,38 @@ void ofApp::updateStateMachine() {
 //--------------------------------------------------------------
 void ofApp::update() {
 	if (headless && isAIvsAI) {
+		static bool s_timerInit = false;
+		static std::chrono::steady_clock::time_point s_gameStartWall;
+		static int s_gameSubSteps = 0;
+		static const bool s_isArenaRun = (std::getenv("MAGEFIGHT_ARENA") != nullptr);
+		static const double s_maxGameSec = []() -> double {
+			const char * e = std::getenv("MAGEFIGHT_MAX_GAME_SECONDS");
+			return e ? std::max(10.0, std::atof(e)) : (std::getenv("MAGEFIGHT_ARENA") != nullptr ? 60.0 : 90.0);
+		}();
+		static const int s_maxGameSubSteps = 20000;
+
+		if (!s_timerInit) {
+			s_gameStartWall = std::chrono::steady_clock::now();
+			s_gameSubSteps = 0;
+			s_timerInit = true;
+		}
+
 		for (int subStep = 0; subStep < 64; ++subStep) {
+			bool gameAborted = false;
+			if (!g_isGameOver) {
+				s_gameSubSteps++;
+				double elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_gameStartWall).count();
+				if (elapsedSec > s_maxGameSec || s_gameSubSteps > s_maxGameSubSteps) {
+					std::cerr << "[Headless] Game timed out/looped (elapsed=" << elapsedSec
+							  << "s, subSteps=" << s_gameSubSteps
+							  << ", turn=" << globalTurnCounter << "); aborting as draw." << std::endl;
+					std::fflush(stderr);
+					g_isGameOver = true;
+					g_winnerID = 2;
+					gameAborted = true;
+				}
+			}
+
 			if (g_isGameOver) {
 				EpisodeEndStats epStats;
 				epStats.finalTurn = globalTurnCounter;
@@ -15759,9 +15798,10 @@ void ofApp::update() {
 						epStats.minionHP[own] += p.health;
 					}
 				}
-				flushSelfPlayEpisode(g_winnerID, epStats);
+				// Drop aborted/looped games instead of poisoning training labels.
+				flushSelfPlayEpisode(gameAborted ? -1 : g_winnerID, epStats);
 
-				if (std::getenv("MAGEFIGHT_ARENA") != nullptr) {
+				if (s_isArenaRun) {
 					bool candIsP0 = (std::getenv("MAGEFIGHT_ARENA_SWAP") != nullptr);
 					int candOwnerID = candIsP0 ? 0 : 1;
 					if (g_winnerID == candOwnerID)
@@ -15777,11 +15817,13 @@ void ofApp::update() {
 							  << " | Candidate(P1): " << s_arenaP1Wins
 							  << " | Draws: " << s_arenaDraws
 							  << " | Candidate Score: " << candWinPct << "%" << std::endl;
+					std::fflush(stdout);
 
 					const char * maxGamesEnv = std::getenv("MAGEFIGHT_ARENA_GAMES");
 					int maxGames = maxGamesEnv ? std::atoi(maxGamesEnv) : 100;
 					if (total >= maxGames) {
 						std::cout << "[Arena] Gauntlet complete! Final Candidate Winrate: " << candWinPct << "%" << std::endl;
+						std::fflush(stdout);
 						std::exit(candWinPct >= 54.0f ? 0 : 1);
 					}
 				}
@@ -15789,6 +15831,8 @@ void ofApp::update() {
 				ofLogNotice("Training") << "Game Over! Winner: " << g_winnerID << ". Restarting...";
 				cleanupGame();
 				setupGame();
+				s_gameStartWall = std::chrono::steady_clock::now();
+				s_gameSubSteps = 0;
 				continue;
 			}
 
@@ -67317,12 +67361,23 @@ static void simCollectLegalMctsActions(const SimState & st, int activeOwner, con
 				outActions.push_back(pa);
 				pa.modalChoice = 2; // +3 AP next turn
 				outActions.push_back(pa);
-			} else if (splitModals && card.type == CARD_DISPEL && tPos.x == me.x && tPos.y == me.y
-				&& (me.onFire || me.isPoisoned || me.isParalyzed || me.sleepTurnsRemaining > 0)) {
-				pa.modalChoice = 1; // Barrier
-				outActions.push_back(pa);
-				pa.modalChoice = 2; // Purge
-				outActions.push_back(pa);
+			} else if (splitModals && card.type == CARD_DISPEL) {
+				bool targetDebuffed = false;
+				for (const auto & dp : st.players) {
+					int dOwn = dp.isMinion ? dp.ownerID : dp.playerID;
+					if (dp.health > 0 && dOwn == activeOwner && dp.x == tPos.x && dp.y == tPos.y) {
+						targetDebuffed = (dp.onFire || dp.isPoisoned || dp.isParalyzed || dp.sleepTurnsRemaining > 0);
+						break;
+					}
+				}
+				if (targetDebuffed) {
+					pa.modalChoice = 1; // Barrier
+					outActions.push_back(pa);
+					pa.modalChoice = 2; // Purge
+					outActions.push_back(pa);
+				} else {
+					outActions.push_back(pa);
+				}
 			} else if (splitModals && card.type == CARD_GIANT_MAGIC_HAND) {
 				int dx = tPos.x - me.x, dy = tPos.y - me.y;
 				int pushX = tPos.x + dx, pushY = tPos.y + dy;
@@ -68915,8 +68970,8 @@ static bool fastSimApplyAction(FastSimState & st, const MctsAction & act, FastSi
 			int dx = act.tx - me.x, dy = act.ty - me.y;
 			int pushX = act.tx + dx, pushY = act.ty + dy;
 			int pullX = me.x - dx, pullY = me.y - dy;
-			bool canPush = (pushX >= 0 && pushX < BOARD_WIDTH && pushY >= 0 && pushY < BOARD_HEIGHT && !st.wallBB.test(pushX, pushY));
-			bool canPull = (pullX >= 0 && pullX < BOARD_WIDTH && pullY >= 0 && pullY < BOARD_HEIGHT && !st.wallBB.test(pullX, pullY) && !st.occBB.test(pullX, pullY));
+			bool canPush = (pushX >= 0 && pushX < BOARD_WIDTH && pushY >= 0 && pushY < BOARD_HEIGHT && !st.voidBB.test(pushX, pushY) && !st.wallBB.test(pushX, pushY));
+			bool canPull = (pullX >= 0 && pullX < BOARD_WIDTH && pullY >= 0 && pullY < BOARD_HEIGHT && !st.voidBB.test(pullX, pullY) && !st.wallBB.test(pullX, pullY) && !st.occBB.test(pullX, pullY));
 
 			bool enemyBehind = false;
 			if (canPush) {
@@ -69548,12 +69603,23 @@ static void fastSimCollectActions(const FastSimState & st, int activeOwner, cons
 				outActions.push_back(pa);
 				pa.modalChoice = 2; // +3 AP next turn
 				outActions.push_back(pa);
-			} else if (splitModals && ct == CARD_DISPEL && t.x == me.x && t.y == me.y
-				&& (((me.flags & (FU_ON_FIRE | FU_POISONED | FU_PARALYZED)) != 0) || me.sleepTurns > 0)) {
-				pa.modalChoice = 1; // Barrier
-				outActions.push_back(pa);
-				pa.modalChoice = 2; // Purge
-				outActions.push_back(pa);
+			} else if (splitModals && ct == CARD_DISPEL) {
+				bool targetDebuffed = false;
+				for (int di = 0; di < st.numUnits; ++di) {
+					const FastUnit & du = st.units[di];
+					if (du.health > 0 && du.ownerID == activeOwner && du.x == t.x && du.y == t.y) {
+						targetDebuffed = (((du.flags & (FU_ON_FIRE | FU_POISONED | FU_PARALYZED)) != 0) || du.sleepTurns > 0);
+						break;
+					}
+				}
+				if (targetDebuffed) {
+					pa.modalChoice = 1; // Barrier
+					outActions.push_back(pa);
+					pa.modalChoice = 2; // Purge
+					outActions.push_back(pa);
+				} else {
+					outActions.push_back(pa);
+				}
 			} else if (splitModals && ct == CARD_GIANT_MAGIC_HAND) {
 				int dx = t.x - me.x, dy = t.y - me.y;
 				int pushX = t.x + dx, pushY = t.y + dy;
@@ -70099,19 +70165,35 @@ void ofApp::thinkRuleBasedAI() {
 	};
 
 	// =========================================================================
-	// 0. ANTI-STUCK FAILSAFE ENGINE
+	// 0. ANTI-STUCK FAILSAFE ENGINE (includes hard per-turn action cap)
 	// =========================================================================
 	if (currentState == STATE_GAMEPLAY) {
-		int currentStateHash = currentAP + (me.x * 100) + (me.y * 1000) + (me.hand.size() * 10000) + ((int)cardInteractionState * 100000);
+		static int s_aiTurnActorIdx = -1;
+		static int s_aiTurnNumber = -1;
+		static int s_aiTurnDecisions = 0;
+		static constexpr int kMaxDecisionsPerTurn = 24;
 
+		if (currentPlayerIndex != s_aiTurnActorIdx || globalTurnCounter != s_aiTurnNumber) {
+			s_aiTurnActorIdx = currentPlayerIndex;
+			s_aiTurnNumber = globalTurnCounter;
+			s_aiTurnDecisions = 0;
+			s_aiFailedCards.clear();
+			aiLastAP = -1;
+			aiStuckCounter = 0;
+		}
+
+		int currentStateHash = currentAP + (me.x * 100) + (me.y * 1000) + ((int)me.hand.size() * 10000) + ((int)cardInteractionState * 100000);
 		if (currentStateHash != aiLastStateHash) {
 			aiLastStateHash = currentStateHash;
 			aiStuckCounter = 0;
 		}
 
 		aiStuckCounter++;
-		if (aiStuckCounter > 15) {
-			ofLogWarning("AI") << "AI action failed or stalled. Resetting state and passing turn.";
+		s_aiTurnDecisions++;
+		if (aiStuckCounter > 15 || s_aiTurnDecisions > kMaxDecisionsPerTurn) {
+			ofLogWarning("AI") << "AI action stalled or exceeded per-turn cap ("
+							   << s_aiTurnDecisions << " decisions, turn " << globalTurnCounter
+							   << "). Forcing end turn.";
 			cancelAllTargeting();
 			s_aiFailedCards.clear();
 
@@ -70125,6 +70207,7 @@ void ofApp::thinkRuleBasedAI() {
 			sendInputCommand(cmd, true);
 
 			aiStuckCounter = 0;
+			s_aiTurnDecisions = 0;
 			return;
 		}
 	}
@@ -71314,11 +71397,17 @@ void ofApp::thinkRuleBasedAI() {
 	// 4. STRATEGIC EVALUATION (Threats, Plays, Movement)
 	// =========================================================================
 
-	// --- FIX: Anti-Freeze Memory (tracks AP, hand size, and cards played to handle 0-AP cards safely) ---
+	// --- Anti-Freeze Memory (also resets on unit/turn switch) ---
 	static int s_aiLastHandSize = -1;
 	static int s_aiLastPlayedCount = -1;
-	if (currentAP != aiLastAP || (int)me.hand.size() != s_aiLastHandSize || (int)me.cardsPlayedThisTurn.size() != s_aiLastPlayedCount) {
+	static int s_aiLastActorIdx = -1;
+	static int s_aiLastTurnNum = -1;
+	if (aiFocusIndex != s_aiLastActorIdx || globalTurnCounter != s_aiLastTurnNum
+		|| currentAP != aiLastAP || (int)me.hand.size() != s_aiLastHandSize
+		|| (int)me.cardsPlayedThisTurn.size() != s_aiLastPlayedCount) {
 		s_aiFailedCards.clear();
+		s_aiLastActorIdx = aiFocusIndex;
+		s_aiLastTurnNum = globalTurnCounter;
 		aiLastAP = currentAP;
 		s_aiLastHandSize = (int)me.hand.size();
 		s_aiLastPlayedCount = (int)me.cardsPlayedThisTurn.size();
@@ -71897,7 +71986,7 @@ void ofApp::thinkRuleBasedAI() {
 										MctsNode & childNd = nodes[nextNode];
 										childNd.ownerID = childOwner;
 										childNd.lastWasMove = (act.kind == MctsAction::ACT_MOVE);
-										fastSimBuildVisibility(simSt, rootOwner, childNd.visibleTiles);
+										fastSimBuildVisibility(simSt, childOwner, childNd.visibleTiles);
 
 										std::vector<MctsAction> rawActs;
 										fastSimCollectActions(simSt, childOwner, childNd.visibleTiles, nullptr, rawActs, !childNd.lastWasMove, -1, -1, true);
@@ -72629,7 +72718,13 @@ void ofApp::thinkRuleBasedAI() {
 
 	cardInteractionState = (CardInteractionState)savedState;
 	interactingCardIndex = savedIdx;
-	calculateTargetHighlights(interactingCardIndex);
+	if (interactingCardIndex >= 0 && interactingCardIndex < (int)me.hand.size()) {
+		calculateTargetHighlights(interactingCardIndex);
+	} else {
+		for (int cy = 0; cy < BOARD_HEIGHT; ++cy)
+			for (int cx = 0; cx < BOARD_WIDTH; ++cx)
+				board[cx][cy].isTargetable = false;
+	}
 
 	// EXECUTE HIGHEST-SCORING ACTION (MOVE OR PLAY)
 	if (!candidates.empty()) {
@@ -72656,10 +72751,23 @@ void ofApp::thinkRuleBasedAI() {
 			sendInputCommand(cmd, true);
 			return;
 		}
-		// Handle card play action
+		// Handle card play action (mirror MCTS/Beam modal handling)
 		else if (best.type == ScoredAction::PLAY) {
 			if (best.cardIdx >= 0 && best.cardIdx < (int)me.hand.size()) {
+				const Card & chosen = me.hand[best.cardIdx];
 				s_aiFailedCards.insert(best.cardIdx);
+				if (chosen.isChooseOne || chosen.opensMenuOnPlay) {
+					int targetIdx = currentPlayerIndex;
+					for (size_t pi = 0; pi < players.size(); ++pi) {
+						if (players[pi].x == best.tx && players[pi].y == best.ty && players[pi].health > 0) {
+							targetIdx = (int)pi;
+							break;
+						}
+					}
+					interactionTargetIndex = targetIdx;
+					updateCardInteractionState(CARD_INTERACTION_STATE_MENU, best.cardIdx, chosen.type);
+					return;
+				}
 
 				InputCommandPacket cmd = {};
 				cmd.type = PKT_INPUT_COMMAND;
@@ -72737,7 +72845,7 @@ void ofApp::thinkRuleBasedAI() {
 							else
 								moveScore -= (distToBoss * 100.0f); // Hate being far away
 						}
-					} else {
+					} else if (enemyTargetX != -1 && enemyTargetY != -1) {
 						// Advance toward enemy if far away
 						int newDistToEnemy = std::abs(nx - enemyTargetX) + std::abs(ny - enemyTargetY);
 						if (newDistToEnemy < nearestEnemyDist && nearestEnemyDist > 2) {

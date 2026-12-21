@@ -68,7 +68,7 @@ class SpatialWDLAuxNet(nn.Module):
         # WDL 3-class head: [Win, Draw, Loss]
         self.wdl_out = nn.Linear(FC2_DIM, 3)
         # Future-outcome auxiliary heads:
-        # [final_hp_diff/30, final_card_diff/30, final_minion_hp_diff/30, turns_remaining/34]
+        # [final_hp_diff/30, final_card_diff/30, final_minion_hp_diff/30, turns_remaining/50]
         self.aux_out = nn.Linear(FC2_DIM, AUX_DIM)
 
         # Factored Spatial Policy Head
