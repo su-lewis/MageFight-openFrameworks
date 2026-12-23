@@ -360,8 +360,9 @@ def main():
 
     fresh_chunks = read_aligned_tail_chunks(fresh_files, MAX_SAMPLES // 2)
     fresh_count = sum(len(c) for c in fresh_chunks)
-    hist_ratio = float(os.environ.get("MAGEFIGHT_HIST_RATIO", "4.0"))
-    hist_budget = min(MAX_SAMPLES - fresh_count, max(int(fresh_count * hist_ratio), 40_000))
+    hist_ratio = float(os.environ.get("MAGEFIGHT_HIST_RATIO", "8.0"))
+    hist_min_budget = int(os.environ.get("MAGEFIGHT_HIST_MIN_BUDGET", "60000"))
+    hist_budget = min(MAX_SAMPLES - fresh_count, max(int(fresh_count * hist_ratio), hist_min_budget))
     hist_chunks = read_aligned_tail_chunks(hist_files, hist_budget)
     chunks = hist_chunks + fresh_chunks
 
