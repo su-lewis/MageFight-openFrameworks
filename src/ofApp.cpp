@@ -18474,7 +18474,7 @@ void ofApp::draw() {
 				else if (interactingCardType == CARD_FORM_OF_TORTOISE)
 					msg = "Tortoise Shell Spike: Choose target";
 				else if (interactingCardType == PSEUDO_CARD_GHOST_RELOCATE)
-					msg = "Materialized in Wall: Choose an empty tile to teleport to";
+					msg = "Cannot end turn in a wall: Choose an empty tile to teleport to";
 				else if (interactingCardType == PSEUDO_CARD_MAGIC_HAND_RELOCATE)
 					msg = "Pushed by Giant Magic Hand: Choose an empty tile to move to";
 
@@ -31827,6 +31827,8 @@ void ofApp::drawGame() {
 		float barLeftX = 0.0f;
 		float barRightX = 0.0f;
 		float heartY = 0.0f;
+		float heartX = 0.0f;
+		float heartW = 0.0f;
 	};
 
 	auto drawHealthBar = [&](Player & player, float x, float y, ofColor healthColor, bool isRightSide) -> HealthBarLayoutOut {
@@ -31939,15 +31941,15 @@ void ofApp::drawGame() {
 			auto appendArmorType = [&](int count, const ofImage & startImg, const ofImage & tileImg, const std::string & name, const std::string & desc) {
 				if (count <= 0) return;
 
+				// Cap each defense type to show at most one full bar (tooltip still reports real total)
+				int displayCount = std::min(count, maxArmourRowPips);
+
 				// Keep the whole defence type together on the current row if it fits; otherwise start a new row above
-				if (armorRows.empty() || ((int)armorRows.back().size() + count > maxArmourRowPips)) {
+				if (armorRows.empty() || ((int)armorRows.back().size() + displayCount > maxArmourRowPips)) {
 					armorRows.emplace_back();
 				}
 
-				for (int k = 0; k < count; ++k) {
-					if ((int)armorRows.back().size() >= maxArmourRowPips) {
-						armorRows.emplace_back();
-					}
+				for (int k = 0; k < displayCount; ++k) {
 					armorRows.back().push_back({ &startImg, &tileImg, name, count, desc });
 				}
 			};
@@ -32030,6 +32032,8 @@ void ofApp::drawGame() {
 		out.barLeftX = minSegX;
 		out.barRightX = maxSegX;
 		out.heartY = heartY;
+		out.heartX = heartX;
+		out.heartW = heartW;
 		return out;
 	};
 
@@ -33440,7 +33444,7 @@ void ofApp::drawGame() {
 		}
 
 		// --- DRAW P0 & P1 STATUSES DYNAMICALLY ABOVE THEIR BARS ---
-		auto drawPlayerStatuses = [&](Player * tgtPlayer, float anchorX, float ceilingY, bool alignRight) {
+		auto drawPlayerStatuses = [&](Player * tgtPlayer, const HealthBarLayoutOut & barLayout, const ofRectangle & apOrbRect, bool alignRight) {
 			if (!tgtPlayer) return;
 			loadHudIcons();
 
@@ -33537,478 +33541,407 @@ void ofApp::drawGame() {
 			}
 			bool hasWeakness = (hudVulnHoly || hudVulnPiercing || hudNearMagicWall);
 
-			bool hasIconRow = (totalLuck > 0 || extraDrawTotal > 0 || hasRep || !hudDice.empty()
-				|| hasAttackUp || hasApBuff || hasFlurry || hasNecro || hasElem || hasSummonSick || hasWeakness
-				|| hasRegen || hasBurning || hasParalysed || hasPoisoned || hasPoisonReady || hasSleeping || hasTortoise || hasGhost
-				|| hasDarkShield);
-			if (!hasIconRow) return;
+			struct HudStatusItem {
+				float natW = 0.0f;
+				float natH = 0.0f;
+				std::string tooltip;
+				std::function<void(const ofRectangle &, float)> drawFn;
+			};
 
-			float curY = ceilingY - (8.0f * scale);
+			std::vector<HudStatusItem> items;
+			int mx = ofGetMouseX();
+			int my = ofGetMouseY();
 
-			if (hasIconRow) {
-				float cloverSz = std::max(51.0f, 57.0f * scale);
-				float fanH = std::max(44.0f, 48.0f * scale);
-				float fanCardH = fanH * 0.86f;
-				float fanCardW = fanCardH * (kCardPixelWidth / kCardPixelHeight);
-				int fanDisplayCount = std::min(4, extraDrawTotal);
-				float fanW = (extraDrawTotal > 0) ? (fanCardW + (float)std::max(0, fanDisplayCount - 1) * (fanCardW * 0.42f) + 10.0f * scale) : 0.0f;
-				float repH = std::max(44.0f, 48.0f * scale);
-				float repAspect = (s_hudReplicateImg.isAllocated() && s_hudReplicateImg.getHeight() > 0)
-					? (s_hudReplicateImg.getWidth() / s_hudReplicateImg.getHeight())
-					: 1.0f;
-				float repW = hasRep ? (repH * repAspect) : 0.0f;
-				float atkUpSz = std::max(44.0f, 48.0f * scale);
-				float darkShieldSz = std::max(44.0f, 48.0f * scale);
+			float cloverSz = std::max(51.0f, 57.0f * scale);
+			float fanH = std::max(44.0f, 48.0f * scale);
+			float fanCardH = fanH * 0.86f;
+			float fanCardW = fanCardH * (kCardPixelWidth / kCardPixelHeight);
+			int fanDisplayCount = std::min(4, extraDrawTotal);
+			float fanW = (extraDrawTotal > 0) ? (fanCardW + (float)std::max(0, fanDisplayCount - 1) * (fanCardW * 0.42f) + 10.0f * scale) : 0.0f;
+			float repH = std::max(44.0f, 48.0f * scale);
+			float repAspect = (s_hudReplicateImg.isAllocated() && s_hudReplicateImg.getHeight() > 0)
+				? (s_hudReplicateImg.getWidth() / s_hudReplicateImg.getHeight())
+				: 1.0f;
+			float repW = hasRep ? (repH * repAspect) : 0.0f;
+			float atkUpSz = std::max(44.0f, 48.0f * scale);
+			float darkShieldSz = std::max(44.0f, 48.0f * scale);
 
-				int hudBuffFrameIdx = ((int)(ofGetElapsedTimef() * 2.5f)) % 3;
-				const ofRectangle & hudBuffSrc = getHudBuffFrameRect(hudBuffFrameIdx);
-				float buffH = std::max(38.0f, 42.0f * scale);
-				float buffAspect = (hudBuffSrc.height > 0.0f) ? (hudBuffSrc.width / hudBuffSrc.height) : (34.0f / 26.0f);
-				float buffW = hasApBuff ? (buffH * buffAspect) : 0.0f;
+			int hudBuffFrameIdx = ((int)(ofGetElapsedTimef() * 2.5f)) % 3;
+			const ofRectangle & hudBuffSrc = getHudBuffFrameRect(hudBuffFrameIdx);
+			float buffH = std::max(38.0f, 42.0f * scale);
+			float buffAspect = (hudBuffSrc.height > 0.0f) ? (hudBuffSrc.width / hudBuffSrc.height) : (34.0f / 26.0f);
+			float buffW = hasApBuff ? (buffH * buffAspect) : 0.0f;
 
-				float hudNumScale = quantizePixelTextScale(std::clamp(0.95f * scale, 0.55f, 1.40f));
-				float flurrySz = std::max(44.0f, 48.0f * scale);
-				std::string flurryNumStr = hasFlurry ? ofToString(tgtPlayer->flurryOfFistsStacks) : "";
-				float flurryNumW = hasFlurry ? (uiFont.getStringBoundingBox(flurryNumStr, 0, 0).width * hudNumScale + 6.0f * scale) : 0.0f;
-				float flurryW = hasFlurry ? (flurrySz + flurryNumW) : 0.0f;
+			float baseNumScale = std::clamp(0.95f * scale, 0.55f, 1.40f);
+			float flurrySz = std::max(44.0f, 48.0f * scale);
+			std::string flurryNumStr = hasFlurry ? ofToString(tgtPlayer->flurryOfFistsStacks) : "";
+			float flurryNumW = hasFlurry ? (uiFont.getStringBoundingBox(flurryNumStr, 0, 0).width * quantizePixelTextScale(baseNumScale) + 6.0f * scale) : 0.0f;
+			float flurryW = hasFlurry ? (flurrySz + flurryNumW) : 0.0f;
 
-				float necroSz = std::max(44.0f, 48.0f * scale);
-				float elemIconSz = std::max(36.0f, 40.0f * scale);
-				float elemW = hasElem ? (elemIconSz * 1.75f) : 0.0f;
-				float sickSz = std::max(44.0f, 48.0f * scale);
-				float weakSz = std::max(44.0f, 48.0f * scale);
-				float statusSz = std::max(44.0f, 48.0f * scale);
-				float diceSz = std::max(34.0f, 38.0f * scale);
+			float necroSz = std::max(44.0f, 48.0f * scale);
+			float elemIconSz = std::max(36.0f, 40.0f * scale);
+			float elemW = hasElem ? (elemIconSz * 1.75f) : 0.0f;
+			float sickSz = std::max(44.0f, 48.0f * scale);
+			float weakSz = std::max(44.0f, 48.0f * scale);
+			float statusSz = std::max(44.0f, 48.0f * scale);
+			float diceSz = std::max(34.0f, 38.0f * scale);
 
-				float tortH = std::max(34.0f, 38.0f * scale);
-				float tortAspect = (s_hudTortoiseFormImg.isAllocated() && s_hudTortoiseFormImg.getHeight() > 0)
-					? (s_hudTortoiseFormImg.getWidth() / s_hudTortoiseFormImg.getHeight())
-					: 1.5f;
-				float tortW = tortH * tortAspect;
+			float tortH = std::max(34.0f, 38.0f * scale);
+			float tortAspect = (s_hudTortoiseFormImg.isAllocated() && s_hudTortoiseFormImg.getHeight() > 0)
+				? (s_hudTortoiseFormImg.getWidth() / s_hudTortoiseFormImg.getHeight())
+				: 1.5f;
+			float tortW = tortH * tortAspect;
 
-				float ghostH = std::max(44.0f, 48.0f * scale);
-				float ghostAspect = (s_hudGhostFormImg.isAllocated() && s_hudGhostFormImg.getHeight() > 0)
-					? (s_hudGhostFormImg.getWidth() / s_hudGhostFormImg.getHeight())
-					: (20.0f / 30.0f);
-				float ghostW = ghostH * ghostAspect;
+			float ghostH = std::max(44.0f, 48.0f * scale);
+			float ghostAspect = (s_hudGhostFormImg.isAllocated() && s_hudGhostFormImg.getHeight() > 0)
+				? (s_hudGhostFormImg.getWidth() / s_hudGhostFormImg.getHeight())
+				: (20.0f / 30.0f);
+			float ghostW = ghostH * ghostAspect;
 
-				float iconGap = 8.0f * scale;
+			auto addSimpleStatusItem = [&](bool active, const ofImage & img, int badgeNum, const ofColor & badgeCol, const std::string & tt) {
+				if (!active) return;
+				items.push_back({ statusSz, statusSz, tt, [&](const ofRectangle & dst, float fit) {
+									 if (img.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 img.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 if (badgeNum >= 0) {
+										 float ns = quantizePixelTextScale(std::clamp(baseNumScale * fit, 0.45f, 1.40f));
+										 drawPixelTextCentered(uiFont, ofToString(badgeNum), dst.getRight() - 7.0f * scale * fit, dst.getBottom() - 7.0f * scale * fit, ns, badgeCol, 2, ofColor::black);
+									 }
+								 } });
+			};
 
+			if (totalLuck > 0) {
+				std::string luckStr = ofToString(totalLuck);
+				items.push_back({ cloverSz, cloverSz, "Luck: +" + luckStr + " to dice rolls", [&, luckStr](const ofRectangle & dst, float fit) {
+									 if (s_hudCloverImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudCloverImg.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 float badgeTextScale = quantizePixelTextScale(std::clamp(1.00f * scale * fit, 0.45f, 1.75f));
+									 ofRectangle tb = uiFont.getStringBoundingBox(luckStr, 0, 0);
+									 float padX = 7.0f * scale * fit;
+									 float padY = 5.0f * scale * fit;
+									 float boxW = std::max(24.0f * scale * fit, tb.width * badgeTextScale + padX * 2.0f);
+									 float boxH = std::max(22.0f * scale * fit, tb.height * badgeTextScale + padY * 2.0f);
+									 ofRectangle badgeRect(
+										 std::round(dst.getCenter().x - boxW * 0.5f),
+										 std::round(dst.getCenter().y - boxH * 0.5f),
+										 std::round(boxW),
+										 std::round(boxH));
+									 if (!(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofFill();
+										 ofSetColor(0, 0, 0, 185);
+										 ofDrawRectRounded(badgeRect, 6.0f * scale * fit);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 drawPixelTextCentered(uiFont, luckStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeTextScale, ofColor::white, 0, ofColor::black);
+								 } });
+			}
+
+			if (extraDrawTotal > 0) {
+				items.push_back({ fanW, fanH, "Draws " + ofToString(extraDrawTotal) + " cards next turn", [&, extraDrawTotal](const ofRectangle & dst, float) {
+									 drawMiniCardFan(dst.getCenter().x, dst.getCenter().y, dst.height, extraDrawTotal);
+								 } });
+			}
+
+			if (hasRep) {
+				items.push_back({ repW, repH, "Replicate: Next card played will be copied to hand", [&](const ofRectangle & dst, float) {
+									 if (s_hudReplicateImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudReplicateImg.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+								 } });
+			}
+
+			if (hasAttackUp) {
+				std::string tt = (tgtPlayer->freeKickTurns > 0)
+					? ("Sprint: Kick costs 0 AP (" + ofToString(tgtPlayer->freeKickTurns) + " turn" + (tgtPlayer->freeKickTurns > 1 ? "s" : "") + " left)")
+					: "Sprint: Next basic attack costs 1 less AP (1 turn left)";
+				items.push_back({ atkUpSz, atkUpSz, tt, [&, hudAttackUpTurns](const ofRectangle & dst, float fit) {
+									 if (s_hudAttackUpImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudAttackUpImg.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 float ns = quantizePixelTextScale(std::clamp(baseNumScale * fit, 0.45f, 1.40f));
+									 drawPixelTextCentered(uiFont, ofToString(hudAttackUpTurns), dst.getRight() - 7.0f * scale * fit, dst.getBottom() - 7.0f * scale * fit, ns, ofColor::white, 2, ofColor::black);
+								 } });
+			}
+
+			if (hasFlurry) {
+				std::string tt = "Flurry of Fists (" + ofToString(tgtPlayer->flurryOfFistsStacks) + " stack" + (tgtPlayer->flurryOfFistsStacks > 1 ? "s" : "") + ")";
+				items.push_back({ flurryW, flurrySz, tt, [&, flurryNumStr](const ofRectangle & dst, float fit) {
+									 ofRectangle iconRect(dst.x, dst.y, dst.height, dst.height);
+									 if (s_hudFlurryImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudFlurryImg.draw(iconRect);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 float ns = quantizePixelTextScale(std::clamp(baseNumScale * fit, 0.45f, 1.40f));
+									 float numCenterX = iconRect.getRight() + std::max(0.0f, dst.width - iconRect.width) * 0.5f;
+									 drawPixelTextCentered(uiFont, flurryNumStr, numCenterX, dst.getCenter().y, ns, ofColor::white, 2, ofColor::black);
+								 } });
+			}
+
+			if (hasNecro) {
+				std::string tt = "Necromancer's Blessing (" + ofToString(hudNecroTurns) + " turns): Skeletons share Luck & +" + ofToString(hudNecroExtraDmg) + " dmg";
+				items.push_back({ necroSz, necroSz, tt, [&, hudNecroTurns](const ofRectangle & dst, float fit) {
+									 if (s_hudNecroImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudNecroImg.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 float ns = quantizePixelTextScale(std::clamp(baseNumScale * fit, 0.45f, 1.40f));
+									 drawPixelTextCentered(uiFont, ofToString(hudNecroTurns), dst.getRight() - 7.0f * scale * fit, dst.getBottom() - 7.0f * scale * fit, ns, ofColor::white, 2, ofColor::black);
+								 } });
+			}
+
+			if (hasElem) {
+				int elemTurns = tgtPlayer->strengthenElementsTurnsRemaining;
+				std::string tt = "Strengthen Elements (" + ofToString(elemTurns) + " turns): Copies played Fire & Electric cards";
+				items.push_back({ elemW, elemIconSz, tt, [&, elemTurns](const ofRectangle & dst, float fit) {
+									 float iconSz = dst.height;
+									 ofRectangle fireRect(std::round(dst.x), std::round(dst.y), std::round(iconSz), std::round(iconSz));
+									 ofRectangle elecRect(std::round(dst.x + iconSz * 0.72f), std::round(dst.y), std::round(iconSz), std::round(iconSz));
+									 if (!(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 if (s_hudFireIconImg.isAllocated()) s_hudFireIconImg.draw(fireRect);
+										 if (s_hudElectricIconImg.isAllocated()) s_hudElectricIconImg.draw(elecRect);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 float ns = quantizePixelTextScale(std::clamp(baseNumScale * fit, 0.45f, 1.40f));
+									 drawPixelTextCentered(uiFont, ofToString(elemTurns), elecRect.getRight() - 5.0f * scale * fit, elecRect.getBottom() - 5.0f * scale * fit, ns, ofColor::white, 2, ofColor::black);
+								 } });
+			}
+
+			if (hasDarkShield) {
+				items.push_back({ darkShieldSz, darkShieldSz, "Dark Shield: Roll " + darkShieldDiceStr + " AP next turn", [&, darkShieldDiceStr](const ofRectangle & dst, float fit) {
+									 if (s_hudDarkShieldImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudDarkShieldImg.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 float badgeScale = quantizePixelTextScale(std::clamp(0.72f * scale * fit, 0.45f, 1.15f));
+									 ofRectangle tb = uiFont.getStringBoundingBox(darkShieldDiceStr, 0, 0);
+									 float padX = 4.0f * scale * fit;
+									 float padY = 2.0f * scale * fit;
+									 float boxW = tb.width * badgeScale + padX * 2.0f;
+									 float boxH = tb.height * badgeScale + padY * 2.0f;
+									 ofRectangle badgeRect(dst.getCenter().x - boxW * 0.5f, dst.getBottom() - boxH * 0.75f, boxW, boxH);
+									 if (!(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofFill();
+										 ofSetColor(0, 0, 0, 195);
+										 ofDrawRectRounded(badgeRect, 3.0f * scale * fit);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 drawPixelTextCentered(uiFont, darkShieldDiceStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeScale, ofColor(255, 230, 100), 2, ofColor::black);
+								 } });
+			}
+
+			addSimpleStatusItem(hasRegen, s_hudRegenImg, -1, ofColor::white, "Regeneration: Restores +1 Health at the start of each turn");
+			addSimpleStatusItem(hasPoisonReady, s_hudPoisonReadyImg, -1, ofColor::white, "Poison Ready: Next Physical/Piercing attack applies Poison");
+			addSimpleStatusItem(hasBurning, s_hudBurningImg, -1, ofColor::white, g_modifierExperimentalBalancing ? "Burning: Coinflip at turn start (Tails: 3 Fire, 2 Heads cures)" : "Burning: Takes 1d6 Fire damage at turn start (1-2 extinguishes)");
+			addSimpleStatusItem(hasPoisoned, s_hudPoisonedImg, -1, ofColor::white, "Poisoned: Takes 1d6 Poison damage at turn start (reduces by 1 each turn)");
+			addSimpleStatusItem(hasParalysed, s_hudParalysedImg, -1, ofColor::white, g_modifierExperimentalBalancing ? "Paralysed: Coinflip at turn start (Tails: half AP, 2 Heads cures)" : "Paralysed: Coinflip at turn start (Tails: skips turn, 2 Heads cures)");
+			addSimpleStatusItem(hasSleeping, s_hudSleepingImg, tgtPlayer->sleepTurnsRemaining, ofColor::white, "Sleeping (" + ofToString(tgtPlayer->sleepTurnsRemaining) + " turn(s)): Skips turn; wakes up upon taking damage");
+
+			if (hasTortoise) {
+				std::string tt = "Tortoise Form (" + ofToString(hudTortRem) + "/" + ofToString(hudTortBrk) + " HP left): Defenses persist; spikes on heal/defense";
+				items.push_back({ tortW, tortH, tt, [&, hudTortRem](const ofRectangle & dst, float fit) {
+									 if (s_hudTortoiseFormImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudTortoiseFormImg.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 float ns = quantizePixelTextScale(std::clamp(baseNumScale * fit, 0.45f, 1.40f));
+									 drawPixelTextCentered(uiFont, ofToString(hudTortRem), dst.getRight() - 6.0f * scale * fit, dst.getBottom() - 5.0f * scale * fit, ns, ofColor(255, 50, 50), 2, ofColor::black);
+								 } });
+			}
+
+			if (hasGhost) {
+				std::string tt = "Ghost Form (" + ofToString(hudGhostRem) + "/" + ofToString(hudGhostBrk) + " HP left): Phase through walls; immune to Phys/Pierce; 2x Holy";
+				items.push_back({ ghostW, ghostH, tt, [&, hudGhostRem](const ofRectangle & dst, float fit) {
+									 if (s_hudGhostFormImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudGhostFormImg.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 float ns = quantizePixelTextScale(std::clamp(baseNumScale * fit, 0.45f, 1.40f));
+									 drawPixelTextCentered(uiFont, ofToString(hudGhostRem), dst.getRight() - 5.0f * scale * fit, dst.getBottom() - 6.0f * scale * fit, ns, ofColor(255, 50, 50), 2, ofColor::black);
+								 } });
+			}
+
+			if (hasSummonSick) {
+				items.push_back({ sickSz, sickSz, "Summoning Sickness: Cannot act until next turn cycle", [&](const ofRectangle & dst, float) {
+									 if (s_hudSummonSickImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudSummonSickImg.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+								 } });
+			}
+
+			if (hasApBuff) {
+				std::string apStr = "+" + ofToString(tgtPlayer->nextTurnAPBonus);
+				items.push_back({ buffW, buffH, apStr + " AP Next Turn", [&, apStr, hudBuffSrc](const ofRectangle & dst, float fit) {
+									 if (s_hudBuffImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudBuffImg.drawSubsection(dst.x, dst.y, dst.width, dst.height,
+											 hudBuffSrc.x, hudBuffSrc.y, hudBuffSrc.width, hudBuffSrc.height);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+									 float apScale = quantizePixelTextScale(std::clamp(0.95f * scale * fit, 0.45f, 1.40f));
+									 drawPixelTextCentered(uiFont, apStr, dst.getCenter().x, dst.getCenter().y, apScale, ofColor::white, 2, ofColor::black);
+								 } });
+			}
+
+			if (hasWeakness) {
+				std::string tt;
+				if (hudVulnHoly) tt += "2x Weakness to Holy";
+				if (hudVulnPiercing) {
+					if (!tt.empty()) tt += "\n";
+					tt += "2x Weakness to Piercing";
+				}
+				if (hudNearMagicWall) {
+					if (!tt.empty()) tt += "\n";
+					tt += "2x Weakness to Magic (Magic Wall)";
+				}
+				items.push_back({ weakSz, weakSz, tt, [&](const ofRectangle & dst, float) {
+									 if (s_hudWeaknessImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
+										 TEXT_PASS_BEGIN()
+										 ofPushStyle();
+										 ofSetColor(255, 255, 255, 255);
+										 s_hudWeaknessImg.draw(dst);
+										 ofPopStyle();
+										 TEXT_PASS_END()
+									 }
+								 } });
+			}
+
+			for (const auto & die : hudDice) {
+				int dieSides = die.sides;
+				items.push_back({ diceSz, diceSz, die.tooltip, [&, dieSides](const ofRectangle & dst, float) {
+									 drawMiniDiceRow2D({ dieSides }, dst.x, dst.getCenter().y, dst.height, 0.0f);
+								 } });
+			}
+
+			if (items.empty()) return;
+
+			// PRIMARY ZONE: Above the heart, horizontal rows of 2, stacking vertically up toward the AP orb
+			float primaryGap = 4.0f * scale;
+			float primaryTopLimitY = apOrbRect.getBottom() + (4.0f * scale);
+			float primaryBottomY = barLayout.heartY - (4.0f * scale);
+			float primaryAvailH = std::max(0.0f, primaryBottomY - primaryTopLimitY);
+			float primaryCellW = std::max(1.0f, std::floor((barLayout.heartW - primaryGap) * 0.5f));
+			float primaryCellH = std::min(primaryCellW, 40.0f * scale);
+			int maxPrimaryRows = (primaryCellH > 0.0f && primaryAvailH >= primaryCellH)
+				? (int)std::floor((primaryAvailH + primaryGap) / (primaryCellH + primaryGap))
+				: 0;
+			int primaryCount = std::min((int)items.size(), std::max(0, maxPrimaryRows * 2));
+
+			for (int idx = 0; idx < primaryCount; ++idx) {
+				int row = idx / 2;
+				int col = idx % 2;
+				int rowItems = std::min(2, primaryCount - row * 2);
+				float rowTotalW = (float)rowItems * primaryCellW + (float)(rowItems - 1) * primaryGap;
+				float rowStartX = barLayout.heartX + (barLayout.heartW - rowTotalW) * 0.5f;
+				float rowCenterY = primaryBottomY - ((float)row * (primaryCellH + primaryGap)) - (primaryCellH * 0.5f);
+
+				const auto & item = items[idx];
+				float fitScale = std::min(primaryCellW / std::max(1.0f, item.natW), primaryCellH / std::max(1.0f, item.natH));
+				float drawW = item.natW * fitScale;
+				float drawH = item.natH * fitScale;
+				float cellCenterX = rowStartX + (float)col * (primaryCellW + primaryGap) + primaryCellW * 0.5f;
+				ofRectangle dstRect(std::round(cellCenterX - drawW * 0.5f), std::round(rowCenterY - drawH * 0.5f), std::round(drawW), std::round(drawH));
+
+				item.drawFn(dstRect, fitScale);
+				if (dstRect.inside(mx, my) && !item.tooltip.empty()) {
+					isShowingTooltip = true;
+					tooltipPos = { (float)mx, (float)my - 25 };
+					tooltipText = item.tooltip;
+				}
+			}
+
+			// SECONDARY ZONE: Overflow laid out horizontally above the health/defence bars (outside the heart)
+			if (primaryCount < (int)items.size()) {
+				float secGap = 8.0f * scale;
+				float secAnchorX = alignRight
+					? (barLayout.heartX - (6.0f * scale))
+					: (barLayout.heartX + barLayout.heartW + (6.0f * scale));
+				float curY = barLayout.ceilingY - (8.0f * scale);
 				float rowMaxH = 0.0f;
-				if (totalLuck > 0) rowMaxH = std::max(rowMaxH, cloverSz);
-				if (extraDrawTotal > 0) rowMaxH = std::max(rowMaxH, fanH);
-				if (hasRep) rowMaxH = std::max(rowMaxH, repH);
-				if (hasAttackUp) rowMaxH = std::max(rowMaxH, atkUpSz);
-				if (hasApBuff) rowMaxH = std::max(rowMaxH, buffH);
-				if (hasFlurry) rowMaxH = std::max(rowMaxH, flurrySz);
-				if (hasNecro) rowMaxH = std::max(rowMaxH, necroSz);
-				if (hasElem) rowMaxH = std::max(rowMaxH, elemIconSz);
-				if (hasDarkShield) rowMaxH = std::max(rowMaxH, darkShieldSz);
-				if (hasRegen || hasPoisonReady || hasBurning || hasPoisoned || hasParalysed || hasSleeping) rowMaxH = std::max(rowMaxH, statusSz);
-				if (hasTortoise) rowMaxH = std::max(rowMaxH, tortH);
-				if (hasGhost) rowMaxH = std::max(rowMaxH, ghostH);
-				if (hasSummonSick) rowMaxH = std::max(rowMaxH, sickSz);
-				if (hasWeakness) rowMaxH = std::max(rowMaxH, weakSz);
-				if (!hudDice.empty()) rowMaxH = std::max(rowMaxH, diceSz);
-
 				float rowW = 0.0f;
-				auto appendRowItemW = [&](float w) {
-					if (w <= 0.0f) return;
-					if (rowW > 0.0f) rowW += iconGap;
-					rowW += w;
-				};
-				if (totalLuck > 0) appendRowItemW(cloverSz);
-				if (extraDrawTotal > 0) appendRowItemW(fanW);
-				if (hasRep) appendRowItemW(repW);
-				if (hasAttackUp) appendRowItemW(atkUpSz);
-				if (hasApBuff) appendRowItemW(buffW);
-				if (hasFlurry) appendRowItemW(flurryW);
-				if (hasNecro) appendRowItemW(necroSz);
-				if (hasElem) appendRowItemW(elemW);
-				if (hasDarkShield) appendRowItemW(darkShieldSz);
-				if (hasRegen) appendRowItemW(statusSz);
-				if (hasPoisonReady) appendRowItemW(statusSz);
-				if (hasBurning) appendRowItemW(statusSz);
-				if (hasPoisoned) appendRowItemW(statusSz);
-				if (hasParalysed) appendRowItemW(statusSz);
-				if (hasSleeping) appendRowItemW(statusSz);
-				if (hasTortoise) appendRowItemW(tortW);
-				if (hasGhost) appendRowItemW(ghostW);
-				if (hasSummonSick) appendRowItemW(sickSz);
-				if (hasWeakness) appendRowItemW(weakSz);
-				if (!hudDice.empty()) {
-					appendRowItemW((float)hudDice.size() * diceSz + (float)(hudDice.size() - 1) * iconGap);
+				for (int idx = primaryCount; idx < (int)items.size(); ++idx) {
+					rowMaxH = std::max(rowMaxH, items[idx].natH);
+					if (idx > primaryCount) rowW += secGap;
+					rowW += items[idx].natW;
 				}
+				float cursorX = alignRight ? (secAnchorX - rowW) : secAnchorX;
+				for (int idx = primaryCount; idx < (int)items.size(); ++idx) {
+					const auto & item = items[idx];
+					float itemTopY = curY - rowMaxH * 0.5f - item.natH * 0.5f;
+					ofRectangle dstRect(std::round(cursorX), std::round(itemTopY), std::round(item.natW), std::round(item.natH));
 
-				float cursorX = alignRight ? (anchorX - rowW) : anchorX;
-
-				if (totalLuck > 0) {
-					float cloverTopY = curY - rowMaxH * 0.5f - cloverSz * 0.5f;
-					ofRectangle cloverRect(std::round(cursorX), std::round(cloverTopY), std::round(cloverSz), std::round(cloverSz));
-					if (s_hudCloverImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudCloverImg.draw(cloverRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-
-					std::string luckStr = ofToString(totalLuck);
-					float badgeTextScale = quantizePixelTextScale(std::clamp(1.00f * scale, 0.55f, 1.75f));
-					ofRectangle tb = uiFont.getStringBoundingBox(luckStr, 0, 0);
-					float padX = 7.0f * scale;
-					float padY = 5.0f * scale;
-					float boxW = std::max(24.0f * scale, tb.width * badgeTextScale + padX * 2.0f);
-					float boxH = std::max(22.0f * scale, tb.height * badgeTextScale + padY * 2.0f);
-					ofRectangle badgeRect(
-						std::round(cloverRect.getCenter().x - boxW * 0.5f),
-						std::round(cloverRect.getCenter().y - boxH * 0.5f),
-						std::round(boxW),
-						std::round(boxH));
-
-					if (!(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofFill();
-						ofSetColor(0, 0, 0, 185);
-						ofDrawRectRounded(badgeRect, 6.0f * scale);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					drawPixelTextCentered(uiFont, luckStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeTextScale, ofColor::white, 0, ofColor::black);
-
-					if (cloverRect.inside(ofGetMouseX(), ofGetMouseY())) {
+					item.drawFn(dstRect, 1.0f);
+					if (dstRect.inside(mx, my) && !item.tooltip.empty()) {
 						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Luck: +" + ofToString(totalLuck) + " to dice rolls";
+						tooltipPos = { (float)mx, (float)my - 25 };
+						tooltipText = item.tooltip;
 					}
-
-					cursorX += cloverSz + iconGap;
+					cursorX += item.natW + secGap;
 				}
-
-				if (extraDrawTotal > 0) {
-					float fanTopY = curY - rowMaxH * 0.5f - fanH * 0.5f;
-					float fanCenterY = curY - rowMaxH * 0.5f;
-					ofRectangle fanRect(cursorX, fanTopY, fanW, fanH);
-					drawMiniCardFan(fanRect.getCenter().x, fanCenterY, fanH, extraDrawTotal);
-
-					if (fanRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Draws " + ofToString(extraDrawTotal) + " cards next turn";
-					}
-
-					cursorX += fanW + iconGap;
-				}
-
-				if (hasRep) {
-					float repTopY = curY - rowMaxH * 0.5f - repH * 0.5f;
-					ofRectangle repRect(std::round(cursorX), std::round(repTopY), std::round(repW), std::round(repH));
-					if (s_hudReplicateImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudReplicateImg.draw(repRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-
-					if (repRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Replicate: Next card played will be copied to hand";
-					}
-
-					cursorX += repW + iconGap;
-				}
-
-				if (hasAttackUp) {
-					float atkTopY = curY - rowMaxH * 0.5f - atkUpSz * 0.5f;
-					ofRectangle atkRect(std::round(cursorX), std::round(atkTopY), std::round(atkUpSz), std::round(atkUpSz));
-					if (s_hudAttackUpImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudAttackUpImg.draw(atkRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					drawPixelTextCentered(uiFont, ofToString(hudAttackUpTurns), atkRect.getRight() - 7.0f * scale, atkRect.getBottom() - 7.0f * scale, hudNumScale, ofColor::white, 2, ofColor::black);
-					if (atkRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						if (tgtPlayer->freeKickTurns > 0) {
-							tooltipText = "Sprint: Kick costs 0 AP (" + ofToString(tgtPlayer->freeKickTurns) + " turn" + (tgtPlayer->freeKickTurns > 1 ? "s" : "") + " left)";
-						} else {
-							tooltipText = "Sprint: Next basic attack costs 1 less AP (1 turn left)";
-						}
-					}
-					cursorX += atkUpSz + iconGap;
-				}
-
-				if (hasFlurry) {
-					float flTopY = curY - rowMaxH * 0.5f - flurrySz * 0.5f;
-					ofRectangle flRect(std::round(cursorX), std::round(flTopY), std::round(flurrySz), std::round(flurrySz));
-					if (s_hudFlurryImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudFlurryImg.draw(flRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					drawPixelTextCentered(uiFont, flurryNumStr, flRect.getRight() + flurryNumW * 0.5f, curY - rowMaxH * 0.5f, hudNumScale, ofColor::white, 2, ofColor::black);
-					if (ofRectangle(flRect.x, flRect.y, flurryW, flurrySz).inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Flurry of Fists (" + ofToString(tgtPlayer->flurryOfFistsStacks) + " stack" + (tgtPlayer->flurryOfFistsStacks > 1 ? "s" : "") + ")";
-					}
-					cursorX += flurryW + iconGap;
-				}
-
-				if (hasNecro) {
-					float necTopY = curY - rowMaxH * 0.5f - necroSz * 0.5f;
-					ofRectangle necRect(std::round(cursorX), std::round(necTopY), std::round(necroSz), std::round(necroSz));
-					if (s_hudNecroImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudNecroImg.draw(necRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					drawPixelTextCentered(uiFont, ofToString(hudNecroTurns), necRect.getRight() - 7.0f * scale, necRect.getBottom() - 7.0f * scale, hudNumScale, ofColor::white, 2, ofColor::black);
-					if (necRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Necromancer's Blessing (" + ofToString(hudNecroTurns) + " turns): Skeletons share Luck & +" + ofToString(hudNecroExtraDmg) + " dmg";
-					}
-					cursorX += necroSz + iconGap;
-				}
-				if (hasElem) {
-					float elemTopY = curY - rowMaxH * 0.5f - elemIconSz * 0.5f;
-					ofRectangle fireRect(std::round(cursorX), std::round(elemTopY), std::round(elemIconSz), std::round(elemIconSz));
-					ofRectangle elecRect(std::round(cursorX + elemIconSz * 0.72f), std::round(elemTopY), std::round(elemIconSz), std::round(elemIconSz));
-					if (!(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						if (s_hudFireIconImg.isAllocated()) s_hudFireIconImg.draw(fireRect);
-						if (s_hudElectricIconImg.isAllocated()) s_hudElectricIconImg.draw(elecRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					drawPixelTextCentered(uiFont, ofToString(tgtPlayer->strengthenElementsTurnsRemaining), elecRect.getRight() - 5.0f * scale, elecRect.getBottom() - 5.0f * scale, hudNumScale, ofColor::white, 2, ofColor::black);
-					if (ofRectangle(fireRect.x, fireRect.y, elemW, elemIconSz).inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Strengthen Elements (" + ofToString(tgtPlayer->strengthenElementsTurnsRemaining) + " turns): Copies played Fire & Electric cards";
-					}
-					cursorX += elemW + iconGap;
-				}
-
-				if (hasDarkShield) {
-					float dsTopY = curY - rowMaxH * 0.5f - darkShieldSz * 0.5f;
-					ofRectangle dsRect(std::round(cursorX), std::round(dsTopY), std::round(darkShieldSz), std::round(darkShieldSz));
-					if (s_hudDarkShieldImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudDarkShieldImg.draw(dsRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					float badgeScale = quantizePixelTextScale(std::clamp(0.72f * scale, 0.45f, 1.15f));
-					ofRectangle tb = uiFont.getStringBoundingBox(darkShieldDiceStr, 0, 0);
-					float padX = 4.0f * scale;
-					float padY = 2.0f * scale;
-					float boxW = tb.width * badgeScale + padX * 2.0f;
-					float boxH = tb.height * badgeScale + padY * 2.0f;
-					ofRectangle badgeRect(dsRect.getCenter().x - boxW * 0.5f, dsRect.getBottom() - boxH * 0.75f, boxW, boxH);
-					if (!(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofFill();
-						ofSetColor(0, 0, 0, 195);
-						ofDrawRectRounded(badgeRect, 3.0f * scale);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					drawPixelTextCentered(uiFont, darkShieldDiceStr, badgeRect.getCenter().x, badgeRect.getCenter().y, badgeScale, ofColor(255, 230, 100), 2, ofColor::black);
-
-					if (dsRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Dark Shield: Roll " + darkShieldDiceStr + " AP next turn";
-					}
-					cursorX += darkShieldSz + iconGap;
-				}
-
-				auto drawHudSimpleStatus = [&](bool active, const ofImage & img, int badgeNum, const ofColor & badgeCol, const std::string & tt) {
-					if (!active) return;
-					float sTopY = curY - rowMaxH * 0.5f - statusSz * 0.5f;
-					ofRectangle sRect(std::round(cursorX), std::round(sTopY), std::round(statusSz), std::round(statusSz));
-					if (img.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						img.draw(sRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					if (badgeNum >= 0) {
-						drawPixelTextCentered(uiFont, ofToString(badgeNum), sRect.getRight() - 7.0f * scale, sRect.getBottom() - 7.0f * scale, hudNumScale, badgeCol, 2, ofColor::black);
-					}
-					if (sRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = tt;
-					}
-					cursorX += statusSz + iconGap;
-				};
-
-				drawHudSimpleStatus(hasRegen, s_hudRegenImg, -1, ofColor::white, "Regeneration: Restores +1 Health at the start of each turn");
-				drawHudSimpleStatus(hasPoisonReady, s_hudPoisonReadyImg, -1, ofColor::white, "Poison Ready: Next Physical/Piercing attack applies Poison");
-				drawHudSimpleStatus(hasBurning, s_hudBurningImg, -1, ofColor::white, g_modifierExperimentalBalancing ? "Burning: Coinflip at turn start (Tails: 3 Fire, 2 Heads cures)" : "Burning: Takes 1d6 Fire damage at turn start (1-2 extinguishes)");
-				drawHudSimpleStatus(hasPoisoned, s_hudPoisonedImg, -1, ofColor::white, "Poisoned: Takes 1d6 Poison damage at turn start (reduces by 1 each turn)");
-				drawHudSimpleStatus(hasParalysed, s_hudParalysedImg, -1, ofColor::white, g_modifierExperimentalBalancing ? "Paralysed: Coinflip at turn start (Tails: half AP, 2 Heads cures)" : "Paralysed: Coinflip at turn start (Tails: skips turn, 2 Heads cures)");
-				drawHudSimpleStatus(hasSleeping, s_hudSleepingImg, tgtPlayer->sleepTurnsRemaining, ofColor::white, "Sleeping (" + ofToString(tgtPlayer->sleepTurnsRemaining) + " turn(s)): Skips turn; wakes up upon taking damage");
-
-				if (hasTortoise) {
-					float tortTopY = curY - rowMaxH * 0.5f - tortH * 0.5f;
-					ofRectangle tortRect(std::round(cursorX), std::round(tortTopY), std::round(tortW), std::round(tortH));
-					if (s_hudTortoiseFormImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudTortoiseFormImg.draw(tortRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					drawPixelTextCentered(uiFont, ofToString(hudTortRem), tortRect.getRight() - 6.0f * scale, tortRect.getBottom() - 5.0f * scale, hudNumScale, ofColor(255, 50, 50), 2, ofColor::black);
-					if (tortRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Tortoise Form (" + ofToString(hudTortRem) + "/" + ofToString(hudTortBrk) + " HP left): Defenses persist; spikes on heal/defense";
-					}
-					cursorX += tortW + iconGap;
-				}
-
-				if (hasGhost) {
-					float ghostTopY = curY - rowMaxH * 0.5f - ghostH * 0.5f;
-					ofRectangle ghostRect(std::round(cursorX), std::round(ghostTopY), std::round(ghostW), std::round(ghostH));
-					if (s_hudGhostFormImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudGhostFormImg.draw(ghostRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					drawPixelTextCentered(uiFont, ofToString(hudGhostRem), ghostRect.getRight() - 5.0f * scale, ghostRect.getBottom() - 6.0f * scale, hudNumScale, ofColor(255, 50, 50), 2, ofColor::black);
-					if (ghostRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Ghost Form (" + ofToString(hudGhostRem) + "/" + ofToString(hudGhostBrk) + " HP left): Phase through walls; immune to Phys/Pierce; 2x Holy";
-					}
-					cursorX += ghostW + iconGap;
-				}
-
-				if (hasSummonSick) {
-					float sickTopY = curY - rowMaxH * 0.5f - sickSz * 0.5f;
-					ofRectangle sickRect(std::round(cursorX), std::round(sickTopY), std::round(sickSz), std::round(sickSz));
-					if (s_hudSummonSickImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudSummonSickImg.draw(sickRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					if (sickRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "Summoning Sickness: Cannot act until next turn cycle";
-					}
-					cursorX += sickSz + iconGap;
-				}
-
-				if (hasApBuff) {
-					float buffTopY = curY - rowMaxH * 0.5f - buffH * 0.5f;
-					ofRectangle buffRect(std::round(cursorX), std::round(buffTopY), std::round(buffW), std::round(buffH));
-					if (s_hudBuffImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudBuffImg.drawSubsection(buffRect.x, buffRect.y, buffRect.width, buffRect.height,
-							hudBuffSrc.x, hudBuffSrc.y, hudBuffSrc.width, hudBuffSrc.height);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					std::string apStr = "+" + ofToString(tgtPlayer->nextTurnAPBonus);
-					float apScale = quantizePixelTextScale(std::clamp(0.95f * scale, 0.55f, 1.40f));
-					drawPixelTextCentered(uiFont, apStr, buffRect.getCenter().x, buffRect.getCenter().y, apScale, ofColor::white, 2, ofColor::black);
-
-					if (buffRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "+" + ofToString(tgtPlayer->nextTurnAPBonus) + " AP Next Turn";
-					}
-					cursorX += buffW + iconGap;
-				}
-
-				if (hasWeakness) {
-					float weakTopY = curY - rowMaxH * 0.5f - weakSz * 0.5f;
-					ofRectangle weakRect(std::round(cursorX), std::round(weakTopY), std::round(weakSz), std::round(weakSz));
-					if (s_hudWeaknessImg.isAllocated() && !(g_isFboPass && !g_renderText)) {
-						TEXT_PASS_BEGIN()
-						ofPushStyle();
-						ofSetColor(255, 255, 255, 255);
-						s_hudWeaknessImg.draw(weakRect);
-						ofPopStyle();
-						TEXT_PASS_END()
-					}
-					if (weakRect.inside(ofGetMouseX(), ofGetMouseY())) {
-						isShowingTooltip = true;
-						tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-						tooltipText = "";
-						if (hudVulnHoly) tooltipText += "2x Weakness to Holy";
-						if (hudVulnPiercing) {
-							if (!tooltipText.empty()) tooltipText += "\n";
-							tooltipText += "2x Weakness to Piercing";
-						}
-						if (hudNearMagicWall) {
-							if (!tooltipText.empty()) tooltipText += "\n";
-							tooltipText += "2x Weakness to Magic (Magic Wall)";
-						}
-					}
-					cursorX += weakSz + iconGap;
-				}
-
-				if (!hudDice.empty()) {
-					float diceTopY = curY - rowMaxH * 0.5f - diceSz * 0.5f;
-					float diceCenterY = curY - rowMaxH * 0.5f;
-					std::vector<int> hudSides;
-					hudSides.reserve(hudDice.size());
-					for (size_t di = 0; di < hudDice.size(); ++di) {
-						hudSides.push_back(hudDice[di].sides);
-						ofRectangle dRect(cursorX + (float)di * (diceSz + iconGap), diceTopY, diceSz, diceSz);
-						if (dRect.inside(ofGetMouseX(), ofGetMouseY())) {
-							isShowingTooltip = true;
-							tooltipPos = { (float)ofGetMouseX(), (float)ofGetMouseY() - 25 };
-							tooltipText = hudDice[di].tooltip;
-						}
-					}
-					drawMiniDiceRow2D(hudSides, cursorX, diceCenterY, diceSz, iconGap);
-				}
-
-				curY -= (rowMaxH + 10.0f * scale);
 			}
 		};
 
-		drawPlayerStatuses(localPlayer, p0BarLayout.barLeftX, p0BarLayout.ceilingY, false);
-		drawPlayerStatuses(opponentPlayer, p1BarLayout.barRightX, p1BarLayout.ceilingY, true);
+		drawPlayerStatuses(localPlayer, p0BarLayout, s_p0ApOrbRect, false);
+		drawPlayerStatuses(opponentPlayer, p1BarLayout, s_p1ApOrbRect, true);
 	}
 
 	// End Turn Button / Turn Indicator
@@ -50631,19 +50564,21 @@ void ofApp::processVisualEvents() {
 // Queue a floating text via the visual event system (non-authoritative visual only)
 void ofApp::queueFloatingTextVisual(glm::vec3 pos, std::string text, ofColor color, float duration) {
 	if (headless) return;
-	// Temporary global filter: only keep damage-number + damage-type texts
-	// like "-5 Fire", "-2 Magic", "-0 Piercing", "-3 ZAP!".
+	// Temporary global filter: only keep non-zero damage-number + damage-type texts
+	// like "-5 Fire", "-2 Magic", "-1 Barrier", "-3 ZAP!".
 	auto isDamageNumberWithType = [&](const std::string & s) {
 		if (s.size() < 3) return false;
 		if (s[0] != '-') return false;
 
 		size_t i = 1;
 		bool hasDigits = false;
+		long value = 0;
 		while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
 			hasDigits = true;
+			value = value * 10 + (s[i] - '0');
 			++i;
 		}
-		if (!hasDigits) return false;
+		if (!hasDigits || value <= 0) return false;
 
 		while (i < s.size() && s[i] == ' ')
 			++i;
@@ -58320,7 +58255,7 @@ void ofApp::drawGhostRelocateUI() {
 		isLocalTarget = (targetPlayer->playerID == myLocalPlayerID);
 	}
 
-	string title = "Materialized in Wall";
+	string title = "Ghost phase out of wall:";
 	string desc = isLocalTarget ? "Choose a nearby empty tile to teleport to:" : ("Waiting for Player " + ofToString(targetPlayer->playerID + 1) + "...");
 
 	float panelW = 720, panelH = 360;
