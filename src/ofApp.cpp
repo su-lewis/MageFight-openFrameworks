@@ -16540,19 +16540,15 @@ void ofApp::updateStateMachine() {
 			}
 		}
 
-		if (!isDisconnected && waitingForReconnect) {
-			waitingForReconnect = false;
-			reconnectForfeitStartTime = -1.0f;
-			s_opponentDisconnectedInMatch = false;
-		}
-
-		if (waitingForReconnect) s_opponentDisconnectedInMatch = true;
+		bool peerRecoveredFromDisconnect = (!isDisconnected && waitingForReconnect);
+		bool reconnectFlagged = steamManager.checkAndClearReconnectFlag();
 
 		if (steamManager.checkAndClearDisconnectFlag()) {
 			s_opponentDisconnectedInMatch = true;
 			ChatMessage msg;
 			msg.playerName = "[SERVER]";
 			std::string opponentName = (myLocalPlayerID == 0) ? player1SteamName : player0SteamName;
+			if (opponentName.empty()) opponentName = "Opponent";
 			msg.message = opponentName + " disconnected";
 			msg.timestamp = ofGetElapsedTimef();
 			chatHistory.push_back(msg);
@@ -16563,7 +16559,7 @@ void ofApp::updateStateMachine() {
 			ofLogNotice("Network") << opponentName << " disconnected - message added to chat";
 		}
 
-		if (steamManager.checkAndClearReconnectFlag()) {
+		if (reconnectFlagged || peerRecoveredFromDisconnect) {
 			if (!isDisconnected) {
 				if (s_opponentDisconnectedInMatch || waitingForReconnect) {
 					s_opponentDisconnectedInMatch = false;
@@ -16590,13 +16586,14 @@ void ofApp::updateStateMachine() {
 						}
 						waitingForReconnect = false;
 						reconnectForfeitStartTime = -1.0f;
-						if (currentState == STATE_PAUSED) {
-							pausedFromState = STATE_GAMEPLAY;
-						} else if (currentState == STATE_SETTINGS) {
-							stateBeforeSettings = STATE_GAMEPLAY;
-						}
 					} else {
-						addGameLog("Reconnected. Waiting for host snapshot...");
+						waitingForReconnect = false;
+						reconnectForfeitStartTime = -1.0f;
+						addGameLog("Reconnected. Requesting authoritative host snapshot...");
+						SnapshotRequestPacket req = {};
+						req.type = PKT_SNAPSHOT_REQUEST;
+						req.playerID = myLocalPlayerID;
+						steamManager.sendPacket(&req, sizeof(req));
 					}
 				}
 			}
@@ -16605,6 +16602,14 @@ void ofApp::updateStateMachine() {
 				sendSnapshotToClient(true);
 			}
 		}
+
+		if (!isDisconnected && waitingForReconnect) {
+			waitingForReconnect = false;
+			reconnectForfeitStartTime = -1.0f;
+			s_opponentDisconnectedInMatch = false;
+		}
+
+		if (waitingForReconnect) s_opponentDisconnectedInMatch = true;
 	}
 
 	// --- LOCKSTEP DETERMINISTIC SIMULATION TICK LOOP ---
@@ -16866,6 +16871,36 @@ void ofApp::update() {
 	}
 
 	steamManager.update();
+
+	// Handle external Steam join (Friend Overlay Invite, "Join Game", or +connect_lobby)
+	if (steamManager.checkAndClearPendingExternalJoin()) {
+		bool savedSpectator = g_isSpectator;
+		cleanupGame();
+		isMultiplayer = false;
+		isVsAI = false;
+		isAIvsAI = false;
+		g_inLobby = false;
+		g_isHostingLobby = false;
+		g_isConnectingToLobby = true;
+		g_isSpectator = savedSpectator;
+		hasReceivedHandshake = false;
+		waitingForClientHandshake = false;
+		myLocalPlayerID = 255;
+		player0SteamName.clear();
+		player1SteamName.clear();
+		for (int li = 0; li < 4; ++li) {
+			g_lobbyPlayerSteamIDs[li] = 0;
+			g_lobbyPlayerSeeds[li] = 0;
+			g_lobbyPlayerElos[li] = 0;
+			g_lobbyPlayerLevels[li] = 1;
+			g_lobbyPlayerSkins[li] = "Wizard";
+			lastReceivedSeqByPlayer[li] = 0;
+		}
+		s_resetClientPingTimer = true;
+		currentState = STATE_MULTIPLAYER_MENU;
+		s_bookState = BOOK_IDLE_OPEN;
+		isWaitingForMenuTransition = false;
+	}
 
 	// --- STEAM NAME SYNC WATCHDOG ---
 	if (isMultiplayer || g_inLobby) {
@@ -18216,6 +18251,10 @@ void ofApp::drawTileGlow(int gridX, int gridY, ofColor color, float thickness) {
 //--------------------------------------------------------------
 void ofApp::draw() {
 	if (headless) return;
+	GLFWwindow * glfwWin = ofGetWindowPtr() ? (GLFWwindow *)ofGetWindowPtr()->getWindowContext() : nullptr;
+	if ((glfwWin && glfwGetWindowAttrib(glfwWin, GLFW_ICONIFIED)) || ofGetWidth() <= 0 || ofGetHeight() <= 0) {
+		return;
+	}
 
 	ofSetupScreen();
 
@@ -21544,6 +21583,11 @@ void ofApp::startCampaignLevel(int levelNumber, bool challengeMode) {
 	boss.name = lv->bossName;
 	g_lobbyPlayers.push_back(boss);
 
+	if (steamManager.getLobbyID().IsValid() || g_inLobby || g_isHostingLobby || g_isConnectingToLobby) {
+		steamManager.leaveLobby();
+		g_isHostingLobby = false;
+		g_isConnectingToLobby = false;
+	}
 	isMultiplayer = false;
 	g_inLobby = false;
 	g_isSpectator = false;
@@ -23379,6 +23423,44 @@ void ofApp::drawMultiplayerMenu() {
 }
 
 //--------------------------------------------------------------
+static GLFWwindowsizefun s_prevGlfwWindowSizeCb = nullptr;
+static GLFWframebuffersizefun s_prevGlfwFramebufferSizeCb = nullptr;
+static GLFWwindowfocusfun s_prevGlfwWindowFocusCb = nullptr;
+static bool s_glfwWindowHooksInstalled = false;
+static int s_activeWindowModeState = 2;
+
+static void mageFightSafeWindowSizeCb(GLFWwindow * w, int width, int height) {
+	// Guard openFrameworks 0.12.1 resize_cb against 0x0 minimize events (prevents 0/0 = NaN pixelScreenCoordScale)
+	if (width <= 0 || height <= 0 || (w && glfwGetWindowAttrib(w, GLFW_ICONIFIED))) return;
+	if (s_prevGlfwWindowSizeCb) s_prevGlfwWindowSizeCb(w, width, height);
+}
+
+static void mageFightSafeFramebufferSizeCb(GLFWwindow * w, int width, int height) {
+	if (width <= 0 || height <= 0 || (w && glfwGetWindowAttrib(w, GLFW_ICONIFIED))) return;
+	if (s_prevGlfwFramebufferSizeCb) s_prevGlfwFramebufferSizeCb(w, width, height);
+}
+
+static void mageFightWindowFocusCb(GLFWwindow * w, int focused) {
+	if (s_prevGlfwWindowFocusCb) s_prevGlfwWindowFocusCb(w, focused);
+	if (!w || s_activeWindowModeState != 1) return;
+
+	if (focused == GLFW_FALSE) {
+#ifdef _WIN32
+		HWND hwnd = ofGetWin32Window();
+		if (hwnd) {
+			SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+		}
+#endif
+		if (!glfwGetWindowAttrib(w, GLFW_ICONIFIED)) {
+			glfwIconifyWindow(w);
+		}
+	} else {
+		if (glfwGetWindowAttrib(w, GLFW_ICONIFIED)) {
+			glfwRestoreWindow(w);
+		}
+	}
+}
+
 void ofApp::applySettings() {
 	if (headless) {
 		ofSetVerticalSync(false);
@@ -23386,17 +23468,49 @@ void ofApp::applySettings() {
 		return;
 	}
 
+	s_activeWindowModeState = g_windowModeState;
 	GLFWwindow * win = ofGetWindowPtr() ? (GLFWwindow *)ofGetWindowPtr()->getWindowContext() : nullptr;
-	GLFWmonitor * primary = glfwGetPrimaryMonitor();
+	if (win && !s_glfwWindowHooksInstalled) {
+		s_glfwWindowHooksInstalled = true;
+		s_prevGlfwWindowSizeCb = glfwSetWindowSizeCallback(win, mageFightSafeWindowSizeCb);
+		s_prevGlfwFramebufferSizeCb = glfwSetFramebufferSizeCallback(win, mageFightSafeFramebufferSizeCb);
+		s_prevGlfwWindowFocusCb = glfwSetWindowFocusCallback(win, mageFightWindowFocusCb);
+	}
+
+	GLFWmonitor * targetMonitor = glfwGetPrimaryMonitor();
+	if (win) {
+		if (GLFWmonitor * curMon = glfwGetWindowMonitor(win)) {
+			targetMonitor = curMon;
+		} else {
+			int monCount = 0;
+			GLFWmonitor ** mons = glfwGetMonitors(&monCount);
+			if (mons && monCount > 1) {
+				int wx = 0, wy = 0, ww = 0, wh = 0;
+				glfwGetWindowPos(win, &wx, &wy);
+				glfwGetWindowSize(win, &ww, &wh);
+				int cx = wx + ww / 2;
+				int cy = wy + wh / 2;
+				for (int mi = 0; mi < monCount; ++mi) {
+					int mx = 0, my = 0;
+					glfwGetMonitorPos(mons[mi], &mx, &my);
+					const GLFWvidmode * vm = glfwGetVideoMode(mons[mi]);
+					if (vm && cx >= mx && cx < mx + vm->width && cy >= my && cy < my + vm->height) {
+						targetMonitor = mons[mi];
+						break;
+					}
+				}
+			}
+		}
+	}
 
 	int monitorX = 0, monitorY = 0;
 	int monitorW = ofGetScreenWidth();
 	int monitorH = ofGetScreenHeight();
 	int monitorHz = 60;
 
-	if (primary) {
-		glfwGetMonitorPos(primary, &monitorX, &monitorY);
-		const GLFWvidmode * mode = glfwGetVideoMode(primary);
+	if (targetMonitor) {
+		glfwGetMonitorPos(targetMonitor, &monitorX, &monitorY);
+		const GLFWvidmode * mode = glfwGetVideoMode(targetMonitor);
 		if (mode) {
 			monitorW = mode->width;
 			monitorH = mode->height;
@@ -23418,18 +23532,27 @@ void ofApp::applySettings() {
 	int finalH = monitorH;
 
 	if (g_windowModeState == 1) {
-		// --- 1. TRUE FULLSCREEN ---
-		if (win) {
+		// --- 1. TRUE EXCLUSIVE FULLSCREEN ---
+		// Never use openFrameworks' ofSetFullscreen(true) here: on Windows it creates a
+		// non-monitor HWND_TOPMOST popup that blocks Alt-Tab and disables GLFW_AUTO_ICONIFY.
+		if (ofGetWindowMode() == OF_FULLSCREEN) {
+			ofSetFullscreen(false);
+		}
+		if (win && targetMonitor) {
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
 			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
 			glfwSetWindowAttrib(win, GLFW_AUTO_ICONIFY, GLFW_TRUE);
-		}
-		if (ofGetWindowMode() != OF_FULLSCREEN) {
-			ofSetFullscreen(true);
+
+			int curW = 0, curH = 0;
+			glfwGetWindowSize(win, &curW, &curH);
+			if (glfwGetWindowMonitor(win) != targetMonitor || curW != monitorW || curH != monitorH) {
+				glfwSetWindowMonitor(win, targetMonitor, 0, 0, monitorW, monitorH, monitorHz);
+			}
+			glfwSwapInterval(settingsUseVSync ? 1 : 0);
 		}
 		isFullscreen = true;
-		finalW = ofGetScreenWidth();
-		finalH = ofGetScreenHeight();
+		finalW = monitorW;
+		finalH = monitorH;
 
 	} else if (g_windowModeState == 2) {
 		// --- 2. BORDERLESS FULLSCREEN ---
@@ -23437,6 +23560,9 @@ void ofApp::applySettings() {
 			ofSetFullscreen(false);
 		}
 		if (win) {
+			if (glfwGetWindowMonitor(win) != nullptr) {
+				glfwSetWindowMonitor(win, nullptr, monitorX, monitorY, monitorW, monitorH, monitorHz);
+			}
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
 			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE); // Never trap on top so Alt-Tab works cleanly
 			glfwSetWindowAttrib(win, GLFW_AUTO_ICONIFY, GLFW_FALSE);
@@ -23449,6 +23575,7 @@ void ofApp::applySettings() {
 #endif
 			glfwSetWindowPos(win, monitorX, monitorY);
 			glfwSetWindowSize(win, monitorW, monitorH);
+			glfwSwapInterval(settingsUseVSync ? 1 : 0);
 		}
 		isFullscreen = true;
 		finalW = monitorW;
@@ -23472,6 +23599,9 @@ void ofApp::applySettings() {
 		int targetY = monitorY + std::max(30, (monitorH - finalH) / 2);
 
 		if (win) {
+			if (glfwGetWindowMonitor(win) != nullptr) {
+				glfwSetWindowMonitor(win, nullptr, targetX, targetY, finalW, finalH, monitorHz);
+			}
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_TRUE);
 			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
 			glfwSetWindowAttrib(win, GLFW_AUTO_ICONIFY, GLFW_FALSE);
@@ -23485,6 +23615,7 @@ void ofApp::applySettings() {
 #endif
 			glfwSetWindowPos(win, targetX, targetY);
 			glfwSetWindowSize(win, finalW, finalH);
+			glfwSwapInterval(settingsUseVSync ? 1 : 0);
 		}
 		isFullscreen = false;
 	}
@@ -37013,6 +37144,16 @@ void ofApp::mousePressed(int x, int y, int button) {
 					g_lobbyPlayers = savedLobby;
 					for (auto & lp : g_lobbyPlayers) {
 						if (!lp.isBot && lp.playerID != 0) lp.isReady = false;
+						if (lp.playerID < 4) {
+							g_lobbyPlayerSteamIDs[lp.playerID] = lp.steamID;
+							g_lobbyPlayerSeeds[lp.playerID] = lp.seed;
+							if (lp.elo > 0) g_lobbyPlayerElos[lp.playerID] = lp.elo;
+						}
+						if (lp.seed != 0 && lp.steamID != 0) {
+							s_seedToSteamID[lp.seed] = lp.steamID;
+						}
+						if (lp.playerID == 0) player0SteamName = lp.name;
+						if (lp.playerID == 1) player1SteamName = lp.name;
 					}
 
 					isChatOpen = true;
@@ -37673,7 +37814,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						}
 						isChatOpen = false;
 						isChatMinimized = true;
-						steamManager.refreshLobbies();
+						steamManager.refreshLobbies(true);
 						return;
 					}
 
@@ -37928,7 +38069,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 					if (mpRefreshButton.inside(x, y)) {
 						clickedUI = true;
-						steamManager.refreshLobbies();
+						steamManager.refreshLobbies(true);
 						steamManager.fetchLeaderboard();
 					} else if (mpHostButton.inside(x, y) && steamManager.isConnected()) {
 						clickedUI = true;
@@ -44800,6 +44941,8 @@ bool ofApp::sendInputCommand(InputCommandPacket & cmd, bool applyLocally) {
 }
 
 void ofApp::processCommandQueue() {
+	static float s_missingCmdHoldStart = 0.0f;
+	static float s_lastMissingCmdSnapshotReq = -100.0f;
 	while (!commandQueue.empty()) {
 		InputCommandPacket cmd = commandQueue.front();
 
@@ -44810,9 +44953,22 @@ void ofApp::processCommandQueue() {
 				ofLogNotice("Lockstep") << "Holding queue: waiting for missing commandId="
 										<< (lastProcessedCommandId + 1)
 										<< " (front is " << cmd.commandId << ")";
-				break; // Pause queue until missing packet arrives
+				if (isMultiplayer && !g_isSimulatedMultiplayer && !steamManager.isHost()) {
+					float now = ofGetElapsedTimef();
+					if (s_missingCmdHoldStart <= 0.0f) s_missingCmdHoldStart = now;
+					if ((now - s_missingCmdHoldStart >= 2.0f) && (now - s_lastMissingCmdSnapshotReq >= 2.0f)) {
+						s_lastMissingCmdSnapshotReq = now;
+						ofLogWarning("Lockstep") << "Missing commandId=" << (lastProcessedCommandId + 1) << " for >2s; requesting recovery snapshot from Host.";
+						SnapshotRequestPacket req = {};
+						req.type = PKT_SNAPSHOT_REQUEST;
+						req.playerID = myLocalPlayerID;
+						steamManager.sendPacket(&req, sizeof(req));
+					}
+				}
+				break; // Pause queue until missing packet or recovery snapshot arrives
 			}
 		}
+		s_missingCmdHoldStart = 0.0f;
 
 		int cmdType = cmd.commandType;
 
@@ -56446,6 +56602,7 @@ std::string ofApp::buildSnapshotString() {
 	}
 
 	ss << "MODIFIERS\t" << (g_modifierFogOfWar ? 1 : 0) << "\t" << (g_modifierCustomMaxHP ? 1 : 0) << "\t" << g_customStartingMaxHP << "\t" << (g_modifierExperimentalBalancing ? 1 : 0) << "\n";
+	ss << "CUSTOM_MAP\t" << escapeField(s_activeCustomMapEncoding) << "\n";
 
 	// Added currentMapSeed at the end
 	ss << "STATE\t" << (int)syncState
@@ -56525,7 +56682,7 @@ std::string ofApp::buildSnapshotString() {
 	}
 	int decisionRemainingFrames = 0;
 	if (opponentDecisionTimerActive) {
-		const int decisionDurationFrames = 30 * turnTimerFramesPerSecond;
+		const int decisionDurationFrames = std::max(turnTimerFramesPerSecond, opponentDecisionDurationFrames);
 		decisionRemainingFrames = std::max(0, decisionDurationFrames - (int)(simulationFrame - opponentDecisionStartFrame));
 	}
 	ss << "TURN\t" << turnDurationFrames
@@ -56850,7 +57007,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	int tmpOpponentDecisionRemainingFrames = 0;
 	int tmpOpponentDecisionPlayerIndex = opponentDecisionPlayerIndex;
 	if (opponentDecisionTimerActive) {
-		const int decisionDurationFrames = 30 * turnTimerFramesPerSecond;
+		const int decisionDurationFrames = std::max(turnTimerFramesPerSecond, opponentDecisionDurationFrames);
 		tmpOpponentDecisionRemainingFrames = std::max(0, decisionDurationFrames - (int)(simulationFrame - opponentDecisionStartFrame));
 	}
 	bool tmpReconnectStateActive = false;
@@ -57134,6 +57291,8 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 				}
 				g_modifierExperimentalBalancing = (parts.size() >= 5) ? (std::stoi(parts[4]) != 0) : false;
 				applyActiveCardSet(g_modifierExperimentalBalancing);
+			} else if (parts[0] == "CUSTOM_MAP") {
+				s_activeCustomMapEncoding = (parts.size() >= 2) ? unescapeField(parts[1]) : "";
 			} else if (parts[0] == "BOARD" && parts.size() >= 3) {
 				const std::string & walls = parts[1];
 				const std::string & magicWalls = parts[2];
@@ -57550,13 +57709,32 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 		// Without this, a client who reconnects will default to myLocalPlayerID = 0
 		// and steal ownership of the Host's units, permanently locking the game!
 		if (steamManager.isConnected()) {
-			if (steamManager.isHost()) {
-				myLocalPlayerID = 0;
-			} else if (g_isSpectator || myLocalPlayerID == 255) {
-				myLocalPlayerID = 255; // Spectators must stay 255
-			} else if (myLocalPlayerID < 0 || myLocalPlayerID > 3) {
-				myLocalPlayerID = 1; // Fallback only if unassigned; keep 2 and 3 intact
+			uint64_t localSid = steamManager.getLocalSteamID().ConvertToUint64();
+			int matchedRosterSlot = -1;
+			bool anyRosterSteamIDKnown = false;
+			for (int si = 0; si < 4; ++si) {
+				if (g_lobbyPlayerSteamIDs[si] != 0) {
+					anyRosterSteamIDKnown = true;
+					if (localSid != 0 && g_lobbyPlayerSteamIDs[si] == localSid) {
+						matchedRosterSlot = si;
+						break;
+					}
+				}
 			}
+
+			if (steamManager.isHost()) {
+				myLocalPlayerID = (matchedRosterSlot >= 0) ? matchedRosterSlot : 0;
+				g_isSpectator = false;
+			} else if (matchedRosterSlot >= 0) {
+				myLocalPlayerID = matchedRosterSlot;
+				g_isSpectator = false;
+			} else if (g_isSpectator || myLocalPlayerID == 255 || (anyRosterSteamIDKnown && localSid != 0)) {
+				myLocalPlayerID = 255; // Spectators must stay 255
+				g_isSpectator = true;
+			} else if (myLocalPlayerID <= 0 || myLocalPlayerID > 3) {
+				myLocalPlayerID = 1; // Non-host clients must never default to 0 (Host's ID)
+			}
+
 			// Restore names so the Turn Indicator text is correct
 			if (!g_isSpectator) {
 				// FIX: Do NOT overwrite the names that were just parsed from the snapshot!
@@ -57566,6 +57744,29 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 				if (player0SteamName.empty() || player0SteamName == steamManager.getLocalPlayerName()) player0SteamName = "Player 1";
 				if (player1SteamName.empty() || player1SteamName == steamManager.getLocalPlayerName()) player1SteamName = "Player 2";
 			}
+		}
+
+		// Reconstruct matchHadHumanOpponents & ensure g_viewedOpponentID points to an actual opponent
+		matchHadHumanOpponents = false;
+		for (const auto & lp : g_lobbyPlayers) {
+			if (!lp.isBot && (int)lp.playerID != myLocalPlayerID) {
+				matchHadHumanOpponents = true;
+				break;
+			}
+		}
+		if (g_viewedOpponentID == myLocalPlayerID || g_viewedOpponentID < 0 || g_viewedOpponentID > 3) {
+			g_viewedOpponentID = (myLocalPlayerID == 0 || myLocalPlayerID == 255) ? 1 : 0;
+			for (const auto & p : tmpPlayers) {
+				if (!p.isMinion && p.playerID != myLocalPlayerID && p.playerID >= 0 && p.playerID < 4) {
+					g_viewedOpponentID = p.playerID;
+					break;
+				}
+			}
+		}
+
+		// Reset client action sequence counter in lockstep with Host's sendSnapshotToClient reset
+		if (!steamManager.isHost()) {
+			watchdogClientActionCounter = 0;
 		}
 	} else {
 		// FIX: Only wipe multiplayer connection variables if we are ACTUALLY returning to singleplayer!
@@ -57686,14 +57887,23 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	draftPicksRemaining = tmpDraftPicksRemaining;
 	currentDraftClassTier = tmpCurrentDraftClassTier;
 
-	// Perspective-aware draw flags (parts[9] is P0, parts[10] is P1)
+	// Perspective-aware draw flags (parts[9] is P0, parts[10] is P1; P2/P3 read from tmpPlayers)
 	bool p0Drawn = tmpHasDrawnCardsThisTurn;
 	bool p1Drawn = tmpOpponentHasDrawnCardsThisTurn;
-	if (myLocalPlayerID == 0) {
+	if (myLocalPlayerID == 0 || myLocalPlayerID == 255) {
 		hasDrawnCardsThisTurn = p0Drawn;
 		opponentHasDrawnCardsThisTurn = p1Drawn;
-	} else {
+	} else if (myLocalPlayerID == 1) {
 		hasDrawnCardsThisTurn = p1Drawn;
+		opponentHasDrawnCardsThisTurn = p0Drawn;
+	} else {
+		hasDrawnCardsThisTurn = false;
+		for (const auto & tp : tmpPlayers) {
+			if (!tp.isMinion && tp.playerID == myLocalPlayerID) {
+				hasDrawnCardsThisTurn = tp.hasDrawnThisTurn;
+				break;
+			}
+		}
 		opponentHasDrawnCardsThisTurn = p0Drawn;
 	}
 
@@ -57723,7 +57933,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 	opponentDecisionTimerActive = tmpOpponentDecisionTimerActive;
 	opponentDecisionPlayerIndex = tmpOpponentDecisionPlayerIndex;
 	if (opponentDecisionTimerActive) {
-		const int decisionDurationFrames = 30 * turnTimerFramesPerSecond;
+		const int decisionDurationFrames = std::max(turnTimerFramesPerSecond, opponentDecisionDurationFrames);
 		int clampedDecisionRemaining = std::max(0, std::min(decisionDurationFrames, tmpOpponentDecisionRemainingFrames));
 		opponentDecisionStartFrame = simulationFrame - (uint32_t)(decisionDurationFrames - clampedDecisionRemaining);
 	} else {
@@ -57942,6 +58152,20 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 void ofApp::sendSnapshotToClient(bool isRecoveryOrReconnect, HSteamNetConnection targetConn) {
 	if (!isMultiplayer || !steamManager.isHost()) return;
 	if (!isRecoveryOrReconnect && targetConn == k_HSteamNetConnection_Invalid) return;
+
+	// Reset Host's clientActionID deduplication watermark for recipients of this snapshot
+	// in lockstep with applySnapshotString resetting watchdogClientActionCounter = 0.
+	if (targetConn == k_HSteamNetConnection_Invalid) {
+		for (int i = 0; i < 4; ++i) {
+			lastReceivedSeqByPlayer[i] = 0;
+		}
+	} else {
+		for (int i = 0; i < 4; ++i) {
+			if (g_lobbyPlayerSteamIDs[i] != 0 && steamManager.findConnectionForSteamID(g_lobbyPlayerSteamIDs[i]) == targetConn) {
+				lastReceivedSeqByPlayer[i] = 0;
+			}
+		}
+	}
 
 	std::string data = buildSnapshotString();
 	uint32_t snapshotId = ++lastSnapshotId;
@@ -65238,8 +65462,9 @@ void ofApp::processNetworkPackets() {
 	}
 
 	while (!steamManager.packetQueue.empty()) {
-		std::vector<char> buffer = steamManager.packetQueue.front();
+		SteamManager::IncomingPacket incomingPkt = std::move(steamManager.packetQueue.front());
 		steamManager.packetQueue.pop();
+		std::vector<char> & buffer = incomingPkt.data;
 
 		if (buffer.size() < sizeof(PacketHeader)) continue;
 
@@ -65342,12 +65567,18 @@ void ofApp::processNetworkPackets() {
 				if (steamManager.isHost()) {
 					if (pkt->playerID == 255 || (pkt->playerID >= 0 && pkt->playerID <= 3)) {
 						int assignedID = -1;
+						bool newlyJoinedLobby = false;
 
-						// Look up persistent SteamID if received from CLIENT_HELLO
-						uint64_t clientSteamID = 0;
-						auto itSid = s_seedToSteamID.find(pkt->seed);
-						if (itSid != s_seedToSteamID.end()) {
-							clientSteamID = itSid->second;
+						// Prefer authenticated SteamID64 directly from the P2P connection, falling back to CLIENT_HELLO map
+						uint64_t clientSteamID = incomingPkt.senderSteamID;
+						if (clientSteamID == 0) {
+							auto itSid = s_seedToSteamID.find(pkt->seed);
+							if (itSid != s_seedToSteamID.end()) {
+								clientSteamID = itSid->second;
+							}
+						}
+						if (clientSteamID != 0 && pkt->seed != 0) {
+							s_seedToSteamID[pkt->seed] = clientSteamID;
 						}
 
 						// Priority A: Match by persistent SteamID64 (survives game restart)
@@ -65370,10 +65601,11 @@ void ofApp::processNetworkPackets() {
 						}
 
 						// Priority B: Match by local session seed
-						if (assignedID == -1) {
+						if (assignedID == -1 && pkt->seed != 0) {
 							for (auto & lp : g_lobbyPlayers) {
 								if (lp.seed == pkt->seed && (int)lp.playerID != myLocalPlayerID) {
 									assignedID = lp.playerID;
+									if (lp.steamID == 0 && clientSteamID != 0) lp.steamID = clientSteamID;
 									break;
 								}
 							}
@@ -65411,15 +65643,16 @@ void ofApp::processNetworkPackets() {
 									lp.isBot = false;
 									lp.name = "Player " + std::to_string(assignedID + 1);
 									g_lobbyPlayers.push_back(lp);
+									newlyJoinedLobby = true;
 								} else {
 									assignedID = 255; // Lobby full: enter as Spectator
 								}
 							}
 						}
 
-						// Separate connection socket into spectator or active duelist pool
-						HSteamNetConnection clientConn = k_HSteamNetConnection_Invalid;
-						if (clientSteamID != 0) {
+						// Separate connection socket into spectator or active duelist pool using exact incoming connection
+						HSteamNetConnection clientConn = incomingPkt.conn;
+						if (clientConn == k_HSteamNetConnection_Invalid && clientSteamID != 0) {
 							clientConn = steamManager.findConnectionForSteamID(clientSteamID);
 						}
 						if (assignedID == 255) {
@@ -65429,7 +65662,7 @@ void ofApp::processNetworkPackets() {
 								steamManager.markLastClientAsSpectator();
 							}
 						} else {
-							// Legitimate rejoining player: ensure they are in the active client pool, NOT spectator pool
+							// Legitimate active/rejoining player: ensure they are in the active client pool, NOT spectator pool
 							if (clientConn != k_HSteamNetConnection_Invalid) {
 								auto itSpec = std::find(g_spectatorConnections.begin(), g_spectatorConnections.end(), clientConn);
 								if (itSpec != g_spectatorConnections.end()) {
@@ -65464,9 +65697,12 @@ void ofApp::processNetworkPackets() {
 								g_lobbyPlayerSteamIDs[assignedID] = clientSteamID;
 							}
 							g_lobbyPlayerSeeds[assignedID] = pkt->seed;
-							if (!isMultiplayer) {
-								lastReceivedSeqByPlayer[assignedID] = 0;
-							}
+							// Always clear sequence watermark on fresh handshake / client restart rejoin
+							lastReceivedSeqByPlayer[assignedID] = 0;
+						}
+
+						if (newlyJoinedLobby) {
+							playSfx(s_sfx.lobbyJoin, 0.55f);
 						}
 
 						if (myElo <= 0 && steamManager.isConnected()) {
@@ -65588,11 +65824,26 @@ void ofApp::processNetworkPackets() {
 				ChatMessagePacket * pkt = (ChatMessagePacket *)header;
 				pkt->message[sizeof(pkt->message) - 1] = '\0';
 
-				// Drop self-echoed messages
-				if (header->playerID == myLocalPlayerID && myLocalPlayerID != 255) {
+				// Client Hello: registers persistent SteamID64 with the handshake seed (process before self-echo filter)
+				if (strncmp(pkt->message, "\aCLIENT_HELLO:", 14) == 0) {
+					std::string rest = std::string(pkt->message + 14);
+					size_t colon = rest.find(':');
+					if (colon != std::string::npos) {
+						try {
+							uint64_t sID = std::stoull(rest.substr(0, colon));
+							if (sID == 0 && incomingPkt.senderSteamID != 0) sID = incomingPkt.senderSteamID;
+							uint32_t sSeed = (uint32_t)std::stoul(rest.substr(colon + 1));
+							if (sID != 0) s_seedToSteamID[sSeed] = sID;
+						} catch (...) { }
+					}
 					continue;
 				}
-				if (myLocalPlayerID == 255 && pkt->playerID == 255) {
+
+				// Drop self-echoed messages on clients (Host never receives self-echoes; pre-handshake clients may have playerID == 0)
+				if (!steamManager.isHost() && hasReceivedHandshake && header->playerID == (uint32_t)myLocalPlayerID && myLocalPlayerID != 255) {
+					continue;
+				}
+				if (!steamManager.isHost() && myLocalPlayerID == 255 && pkt->playerID == 255) {
 					std::string rawMsg = pkt->message;
 					size_t bellPos = rawMsg.find('\a');
 					std::string localName = steamManager.getLocalPlayerName();
@@ -65604,7 +65855,7 @@ void ofApp::processNetworkPackets() {
 				// Handle map synchronization from host
 				if (strncmp(pkt->message, "\aMAP_DATA:", 10) == 0) {
 					std::string rest = std::string(pkt->message + 10);
-					size_t colon = rest.find(':');
+					size_t colon = rest.rfind(':');
 					if (colon != std::string::npos) {
 						std::string mapName = rest.substr(0, colon);
 						std::string encoding = rest.substr(colon + 1);
@@ -65623,19 +65874,6 @@ void ofApp::processNetworkPackets() {
 							s_availableMaps.push_back(mapName);
 							s_onlineMapIndex = (int)s_availableMaps.size() - 1;
 						}
-					}
-					continue;
-				}
-				// Client Hello: registers persistent SteamID64 with the handshake seed
-				if (strncmp(pkt->message, "\aCLIENT_HELLO:", 14) == 0) {
-					std::string rest = std::string(pkt->message + 14);
-					size_t colon = rest.find(':');
-					if (colon != std::string::npos) {
-						try {
-							uint64_t sID = std::stoull(rest.substr(0, colon));
-							uint32_t sSeed = (uint32_t)std::stoul(rest.substr(colon + 1));
-							s_seedToSteamID[sSeed] = sID;
-						} catch (...) { }
 					}
 					continue;
 				}
@@ -65953,12 +66191,15 @@ void ofApp::processNetworkPackets() {
 			if (header->type == PKT_SNAPSHOT_END) {
 				if (buffer.size() < sizeof(SnapshotEndPacket)) continue;
 				SnapshotEndPacket * ep = (SnapshotEndPacket *)header;
-				if (ep->snapshotId == incomingSnapshotId && incomingSnapshotExpectedSize > 0) {
+				if (ep->snapshotId == incomingSnapshotId && incomingSnapshotExpectedSize > 0
+					&& incomingSnapshotReceivedSize == incomingSnapshotExpectedSize) {
 					applySnapshotString(incomingSnapshotBuffer, true);
 					recalculateUI(ofGetWidth(), ofGetHeight());
 					if (g_isSpectator) {
 						g_isConnectingToLobby = false;
-						if (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU) currentState = STATE_GAMEPLAY;
+						if (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_WAITING_FOR_RECONNECT) {
+							currentState = initialDraftComplete ? STATE_GAMEPLAY : STATE_DRAFTING;
+						}
 					} else if (waitingForReconnect) {
 						if (reconnectTurnTimerPausedByDisconnect) {
 							turnTimerPaused = false;
@@ -65969,12 +66210,8 @@ void ofApp::processNetworkPackets() {
 						}
 						waitingForReconnect = false;
 						reconnectForfeitStartTime = -1.0f;
-						if (currentState == STATE_PAUSED) {
-							pausedFromState = STATE_GAMEPLAY;
-						} else if (currentState == STATE_SETTINGS) {
-							stateBeforeSettings = STATE_GAMEPLAY;
-						} else {
-							currentState = STATE_GAMEPLAY;
+						if (currentState == STATE_WAITING_FOR_RECONNECT || currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU) {
+							currentState = initialDraftComplete ? STATE_GAMEPLAY : STATE_DRAFTING;
 						}
 					}
 					waitingForSnapshotStartTime = 0.0f;
@@ -65987,14 +66224,17 @@ void ofApp::processNetworkPackets() {
 
 			if (header->type == PKT_SNAPSHOT_REQUEST) {
 				if (buffer.size() < sizeof(SnapshotRequestPacket)) continue;
+				if (!steamManager.isHost()) continue;
 				SnapshotRequestPacket * rp = (SnapshotRequestPacket *)header;
-				HSteamNetConnection targetConn = k_HSteamNetConnection_Invalid;
-				if (rp->playerID == 255) {
-					if (!g_spectatorConnections.empty()) {
-						targetConn = g_spectatorConnections.back();
+				HSteamNetConnection targetConn = incomingPkt.conn;
+				if (targetConn == k_HSteamNetConnection_Invalid) {
+					if (rp->playerID == 255) {
+						if (!g_spectatorConnections.empty()) {
+							targetConn = g_spectatorConnections.back();
+						}
+					} else if (rp->playerID < 4 && g_lobbyPlayerSteamIDs[rp->playerID] != 0) {
+						targetConn = steamManager.findConnectionForSteamID(g_lobbyPlayerSteamIDs[rp->playerID]);
 					}
-				} else if (rp->playerID < 4 && g_lobbyPlayerSteamIDs[rp->playerID] != 0) {
-					targetConn = steamManager.findConnectionForSteamID(g_lobbyPlayerSteamIDs[rp->playerID]);
 				}
 				sendSnapshotToClient(true, targetConn);
 				continue;
@@ -76599,6 +76839,9 @@ void ofApp::loadReplay(const std::string & filename) {
 		return;
 	}
 
+	if (steamManager.getLobbyID().IsValid() || g_inLobby || g_isHostingLobby || g_isConnectingToLobby) {
+		steamManager.leaveLobby();
+	}
 	cleanupGame();
 	isReplayMode = true;
 	s_replayPlaying = true;

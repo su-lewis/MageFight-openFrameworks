@@ -3,14 +3,19 @@
 #pragma pack(push, 1)
 #include "NetworkData.h"
 #pragma pack(pop)
-#pragma pack(push, 8)
 #include "steam/steam_api.h"
-#pragma pack(pop)
+#include <cstdint>
 #include <queue>
 #include <vector>
 
 class SteamManager {
 public:
+	struct IncomingPacket {
+		std::vector<char> data;
+		HSteamNetConnection conn = k_HSteamNetConnection_Invalid;
+		uint64_t senderSteamID = 0;
+	};
+
 	// --- NEW STRUCTS ---
 	struct LobbyInfo {
 		CSteamID lobbyID;
@@ -78,14 +83,15 @@ public:
 	// Connection Flags
 	bool checkAndClearDisconnectFlag();
 	bool checkAndClearReconnectFlag();
+	bool checkAndClearPendingExternalJoin();
 	bool opponentDisconnected = false;
 	bool opponentReconnected = false;
 
 	// Packet Queue for ofApp
-	std::queue<std::vector<char>> packetQueue;
+	std::queue<IncomingPacket> packetQueue;
 
 	// --- NEW PUBLIC FUNCTIONS ---
-	void refreshLobbies();
+	void refreshLobbies(bool force = false);
 	std::vector<LobbyInfo> getLobbyList();
 	void joinLobbyByID(CSteamID lobbyID);
 
@@ -131,6 +137,11 @@ private:
 	bool m_lobbyCreationSucceeded = false;
 	bool m_lobbyCreationFailed = false;
 	bool m_pendingLobbyIsPublic = true;
+	bool m_hadPeerDisconnect = false;
+	bool m_bPendingExternalJoin = false;
+	bool m_bRequestingLobbies = false;
+	float m_lastLobbyListReqTime = -100.0f;
+	int m_pendingActivePlayerCount = 1;
 
 	// ELO
 	bool m_bStatsLoaded = false;
