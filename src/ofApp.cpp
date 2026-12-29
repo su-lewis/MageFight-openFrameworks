@@ -4,11 +4,14 @@
 #include "ProceduralSfx.h"
 #include "SteamManager.h"
 #include "ofAppGLFWWindow.h"
-#include <arpa/inet.h>
 #include <future>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <unistd.h>
+
+#ifndef _WIN32
+	#include <arpa/inet.h>
+	#include <netinet/tcp.h>
+	#include <sys/socket.h>
+	#include <unistd.h>
+#endif
 
 struct GpuEvalReq {
 	const float * features = nullptr; // kValueNetInputDim (6563) floats
