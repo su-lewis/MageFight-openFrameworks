@@ -20256,7 +20256,7 @@ void ofApp::draw() {
 			float uiDownscale = 2.0f;
 			pixelArtShader.setUniform2f("uLowRes", ofGetWidth() / uiDownscale, ofGetHeight() / uiDownscale);
 			pixelArtShader.setUniform3f("edgeColor", 0.03f, 0.02f, 0.05f);
-			pixelArtShader.setUniform1f("edgeStrength", 0.55f);
+			pixelArtShader.setUniform1f("edgeStrength", 0.0f);
 			g_uiPostFbo.getTexture().draw(0, 0, ofGetWidth(), ofGetHeight());
 			pixelArtShader.end();
 
@@ -28385,14 +28385,33 @@ void ofApp::drawGame() {
 				float v0 = (float)row / (float)rows;
 				float v1 = (float)(row + 1) / (float)rows;
 
+				float regenGroundY = getVfxGroundY(player.x, player.y, board, TILE_SIZE);
+				if (player.inGhostForm) {
+					regenGroundY = std::max(regenGroundY, pos.y);
+				}
+
+				// Push behind the unit relative to camera line of sight (matches Burning VFX)
+				glm::vec3 camPos = activeCam.getPosition();
+				glm::vec3 toCam(camPos.x - pos.x, 0.0f, camPos.z - pos.z);
+				float toCamDist = glm::length(toCam);
+				glm::vec3 behindOffset = (toCamDist > 0.01f)
+					? (-(toCam / toCamDist) * 0.85f)
+					: glm::vec3(0.0f, 0.0f, -0.85f);
+
 				ofPushStyle();
 				ofDisableLighting();
+				// Enable depth test so the opaque unit renders in front of the regeneration VFX
+				ofEnableDepthTest();
+				glDepthMask(GL_FALSE);
 				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 				ofSetColor(255, 255, 255, 255);
 
-				glm::vec3 regenCenter(pos.x, pos.y + (h * 0.45f), pos.z);
-				drawCameraFacingVfxBillboard(activeCam, s_regenSheetImg.getTexture(), regenCenter, w, h, u0, v0, u1, v1);
+				// Grounded upright billboard (only rotates around Y, never tilts back)
+				drawGroundedVfxBillboard(activeCam, s_regenSheetImg.getTexture(),
+					glm::vec3(pos.x + behindOffset.x, regenGroundY, pos.z + behindOffset.z),
+					w, h, u0, v0, u1, v1);
 
+				ofDisableDepthTest();
 				safePopStyle();
 			}
 
@@ -32288,7 +32307,7 @@ void ofApp::drawGame() {
 			float uiDownscale = 2.0f; // Scale down for retro look
 			pixelArtShader.setUniform2f("uLowRes", ofGetWidth() / uiDownscale, ofGetHeight() / uiDownscale);
 			pixelArtShader.setUniform3f("edgeColor", 0.03f, 0.02f, 0.05f);
-			pixelArtShader.setUniform1f("edgeStrength", 0.55f);
+			pixelArtShader.setUniform1f("edgeStrength", 0.0f);
 
 			pixelLowFbo.getTexture().draw(0, 0, ofGetWidth(), ofGetHeight());
 			pixelArtShader.end();
@@ -41603,8 +41622,6 @@ void ofApp::startNewTurn() {
 				int applied = applyDamageWithMitigations(players[currentPlayerIndex], 3, DAMAGE_FIRE, -1);
 				if (applied > 0)
 					queueFloatingTextVisual(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "-" + ofToString(applied) + " Fire", ofColor::red);
-				else
-					queueFloatingTextVisual(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "-0 Fire", ofColor::gray);
 			} else { // Heads: 0 damage, 2 in a row extinguishes
 				startingPlayer.fireHeadsCount++;
 				if (startingPlayer.fireHeadsCount >= 2) {
@@ -41630,8 +41647,6 @@ void ofApp::startNewTurn() {
 
 			if (applied > 0)
 				queueFloatingTextVisual(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "-" + ofToString(applied) + " Fire", ofColor::red);
-			else
-				queueFloatingTextVisual(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "-0 Fire", ofColor::gray);
 
 			if (rollResult == 1 || rollResult == 2) {
 				startingPlayer.onFire = false;
@@ -49830,8 +49845,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 			Player & target = players[targetIdx];
 			if (appliedAmt > 0) {
 				queueFloatingTextVisual(gridToWorld(target.x, target.y), "-" + ofToString(appliedAmt) + " Fire", ofColor::red);
-			} else {
-				queueFloatingTextVisual(gridToWorld(target.x, target.y), "-0 Fire", ofColor::gray);
 			}
 
 			// If they rolled a 1 or 2, the fire goes out naturally!
@@ -51069,7 +51082,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					target.hasRegeneration = true;
 					break;
 				case STATUS_STRENGTHEN_ELEMENTS:
-					if (dur > 0) target.strengthenElementsTurnsRemaining = dur;
+					if (dur > 0) target.strengthenElementsTurnsRemaining += dur;
 					break;
 				case STATUS_REGENERATING:
 					// visual/flag only - handled elsewhere
@@ -55555,6 +55568,10 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 // the caster. This is used to block plays that would only ever hurt the caster.
 //--------------------------------------------------------------
 void ofApp::spawnFloatingText(glm::vec3 pos, std::string text, ofColor color, std::string category) {
+	// Never display "-0" health / damage floating text
+	if (text.rfind("-0", 0) == 0 && (text.size() == 2 || text[2] == ' ')) {
+		return;
+	}
 	float now = ofGetElapsedTimef();
 
 	// If caller didn't provide a category, auto-detect from text suffix
@@ -58985,9 +59002,7 @@ bool ofApp::applyDamageTo(Player & target, int damage, DamageType type, int atta
 	int applied = applyDamageWithMitigations(target, calculatedDamage, type, attackerIndex);
 	glm::vec3 targetPos = gridToWorld(target.x, target.y);
 
-	if (applied <= 0) {
-		queueFloatingTextVisual(targetPos, "-0" + typeLabel, ofColor::gray);
-	}
+	(void)typeLabel;
 
 	// DEATH LOGIC COMPLETELY REMOVED FROM HERE!
 	// It is now handled exclusively and safely inside simulationTick()
@@ -60931,10 +60946,14 @@ void ofApp::loadCardSetFromMarkdown(const std::string & mdPath, CardRuleSet & ou
 			c.applyStatus = STATUS_REPLICATE_QUEUED;
 		} else if (c.type == CARD_STRENGTHEN_ELEMENTS || eff.find("electric or fire card") != std::string::npos || eff.find("fire or electric card") != std::string::npos) {
 			c.applyStatus = STATUS_STRENGTHEN_ELEMENTS;
-			c.statusDuration = 3;
-			if (!parseIntAfter(eff, "next ", c.statusDuration)) {
-				parseIntAfter(eff, "for ", c.statusDuration);
+			int parsedDur = 3;
+			if (!parseIntAfter(eff, "next ", parsedDur)) {
+				parseIntAfter(eff, "for ", parsedDur);
 			}
+			if (eff.find("this turn") != std::string::npos) {
+				parsedDur += 1;
+			}
+			c.statusDuration = std::max(3, parsedDur);
 			c.strengthenFirstOnly = (eff.find("first time each turn") != std::string::npos);
 			c.strengthenCopyCost = (eff.find("0-cost copy") != std::string::npos) ? 0 : -1;
 		} else if (eff.find("next physical or piercing attack") != std::string::npos) {
