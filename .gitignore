@@ -27,7 +27,7 @@ replay_*.json
 # ==============================================================================
 # Local display/audio settings (keeps PC, laptop, and Deck configs separate)
 **/Config/settings.json
-settings.json
+**/Config/*.json
 
 # ==============================================================================
 # RUNTIME GENERATED ASSETS & TEXTURE CACHE
@@ -132,3 +132,6 @@ Thumbs.db
 desktop.ini
 bin/data/Config/settings.json
 bin/data/Config/settings.json
+src/ofApp_no_ai.cpp
+bin/data/Config/settings.json
+bin/progression.json
