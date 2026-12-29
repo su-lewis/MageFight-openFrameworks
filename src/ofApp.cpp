@@ -6,12 +6,78 @@
 #include "ofAppGLFWWindow.h"
 #include <future>
 
-#ifndef _WIN32
+#ifdef _WIN32
+	#include <winsock2.h>
+	#include <ws2tcpip.h>
+	#pragma comment(lib, "ws2_32.lib")
+#else
 	#include <arpa/inet.h>
 	#include <netinet/tcp.h>
 	#include <sys/socket.h>
 	#include <unistd.h>
+	#define SOCKET int
+	#define INVALID_SOCKET (-1)
+	#define SOCKET_ERROR (-1)
+	#define closesocket close
 #endif
+
+// Cross-platform GpuServerClient socket helpers
+class GpuServerClient {
+public:
+	static bool sendAll(SOCKET fd, const void * data, size_t n) {
+		const char * p = (const char *)data;
+		size_t sent = 0;
+		while (sent < n) {
+#ifdef _WIN32
+			int r = send(fd, p + sent, (int)(n - sent), 0);
+#else
+			ssize_t r = send(fd, p + sent, n - sent, MSG_NOSIGNAL);
+#endif
+			if (r <= 0) return false;
+			sent += r;
+		}
+		return true;
+	}
+
+	static bool recvAll(SOCKET fd, void * data, size_t n) {
+		char * p = (char *)data;
+		size_t got = 0;
+		while (got < n) {
+#ifdef _WIN32
+			int r = recv(fd, p + got, (int)(n - got), 0);
+#else
+			ssize_t r = recv(fd, p + got, n - got, MSG_WAITALL);
+#endif
+			if (r <= 0) return false;
+			got += r;
+		}
+		return true;
+	}
+
+	static bool connectServer(SOCKET & sock, int port) {
+#ifdef _WIN32
+		WSADATA wsaData;
+		WSAStartup(MAKEWORD(2, 2), &wsaData);
+#endif
+		sock = socket(AF_INET, SOCK_STREAM, 0);
+		if (sock == (SOCKET)INVALID_SOCKET) return false;
+
+		int flag = 1;
+		setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (char *)&flag, sizeof(int));
+
+		sockaddr_in addr {};
+		addr.sin_family = AF_INET;
+		addr.sin_port = htons((uint16_t)port);
+		inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+
+		if (connect(sock, (sockaddr *)&addr, sizeof(addr)) < 0) {
+			closesocket(sock);
+			sock = (SOCKET)INVALID_SOCKET;
+			return false;
+		}
+		return true;
+	}
+};
 
 struct GpuEvalReq {
 	const float * features = nullptr; // kValueNetInputDim (6563) floats
