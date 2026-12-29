@@ -44,7 +44,7 @@ public:
 	uint32_t getLobbySeed() const;
 
 	// Connection Logic
-	bool createLobby();
+	bool createLobby(bool isPublic = true);
 	void openFriendOverlay();
 	void leaveLobby();
 	bool hasLobbyBeenCreated() const { return m_lobbyCreationSucceeded; }
@@ -130,6 +130,7 @@ private:
 
 	bool m_lobbyCreationSucceeded = false;
 	bool m_lobbyCreationFailed = false;
+	bool m_pendingLobbyIsPublic = true;
 
 	// ELO
 	bool m_bStatsLoaded = false;

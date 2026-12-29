@@ -7701,11 +7701,13 @@ static int choosePlayedCardDisplaySide(int casterPlayerIndex, const std::deque<P
 	if (casterPlayerIndex < 0 || casterPlayerIndex >= (int)players.size()) return 1;
 	const Player & caster = players[casterPlayerIndex];
 
+	// For spectators (or multi-player clarity), align side relative to the caster's board half
 	glm::vec3 worldPos(
 		(caster.x - BOARD_WIDTH / 2.0f) * tileSize + (tileSize / 2.0f),
 		0.0f,
 		(caster.y - BOARD_HEIGHT / 2.0f) * tileSize + (tileSize / 2.0f));
-	glm::vec3 screenPos = activeCam.worldToScreen(worldPos);
+	ofRectangle windowVp(0.0f, 0.0f, (float)ofGetWidth(), (float)ofGetHeight());
+	glm::vec3 screenPos = activeCam.worldToScreen(worldPos, windowVp);
 	if (myLocalPlayerID == 2 || myLocalPlayerID == 3) {
 		screenPos.x = (float)ofGetWidth() - screenPos.x;
 	}
@@ -9968,6 +9970,170 @@ void ofApp::updatePlayerAP(Player & player, int newAP) {
 void ofApp::completeCardPlayAnimation(const Card & playedCard, int playerIndex) {
 	if (!headless && (isMultiplayer || isVsAI || isAIvsAI)) {
 		createCardDisplay(playedCard, playerIndex);
+	}
+
+	// Play thematic SFX across all cards so every card cast has crisp audio feedback.
+	if (!headless && !isFastForwarding && playerIndex >= 0 && playerIndex < (int)players.size()) {
+		int cx = players[playerIndex].x;
+		int cy = players[playerIndex].y;
+		switch (playedCard.type) {
+		case CARD_FORTIFY:
+		case CARD_HAND_BLOCK:
+		case CARD_GAIN_BLOCK:
+		case CARD_BLOCKING_BOON:
+			playSfxAtTile(s_sfx.defBlock, cx, cy, 0.56f, 0.94f, 1.06f);
+			break;
+		case CARD_DARK_SHIELD:
+			playSfxAtTile(s_sfx.defBarrier, cx, cy, 0.62f, 0.80f, 0.92f);
+			break;
+		case CARD_WARD:
+		case CARD_GAIN_WARD:
+			playSfxAtTile(s_sfx.defWard, cx, cy, 0.58f, 0.95f, 1.06f);
+			break;
+		case CARD_DISPEL:
+			playSfxAtTile(s_sfx.cleanse, cx, cy, 0.60f, 0.90f, 1.08f);
+			break;
+		case CARD_AMNESIA:
+			playSfxAtTile(s_sfx.mindTheft, cx, cy, 0.56f, 0.82f, 0.96f);
+			break;
+		case CARD_FLAME_HIT:
+		case CARD_FIREBALL:
+			playSfxAtTile(s_sfx.fireball, cx, cy, 0.62f, 0.94f, 1.08f);
+			break;
+		case CARD_DEMOLITION:
+		case CARD_DESTROY_WALL:
+			playSfxAtTile(s_sfx.rockCrush, cx, cy, 0.66f, 0.88f, 1.04f);
+			break;
+		case CARD_CREATE_WALL:
+		case CARD_SUMMON_WALL:
+		case CARD_SUMMON_MAGIC_WALL:
+		case CARD_TRANSFORM_WALL:
+			playSfxAtTile(s_sfx.wallRise, cx, cy, 0.60f, 0.92f, 1.08f);
+			break;
+		case CARD_CONSUME_HEALTH_POTION:
+		case CARD_CONSUME_HEALTH_FLAGON:
+			playSfxAtTile(s_sfx.potion, cx, cy, 0.60f, 0.94f, 1.08f);
+			break;
+		case CARD_LESSER_HEAL:
+		case CARD_HEAL:
+			playSfxAtTile(s_sfx.heal, cx, cy, 0.55f, 0.95f, 1.06f);
+			break;
+		case CARD_FULL_RESTORE:
+			playSfxAtTile(s_sfx.fullRestore, cx, cy, 0.62f, 0.96f, 1.04f);
+			break;
+		case CARD_CONSTITUTION_BOON:
+			playSfxAtTile(s_sfx.maxHealth, cx, cy, 0.60f, 0.95f, 1.05f);
+			break;
+		case CARD_FOUR_LEAF_CLOVER:
+			playSfxAtTile(s_sfx.luck, cx, cy, 0.60f, 0.96f, 1.06f);
+			break;
+		case CARD_SPRINT:
+		case CARD_HASTEN:
+		case CARD_GAIN_AP:
+			playSfxAtTile(s_sfx.hasten, cx, cy, 0.55f, 0.96f, 1.12f);
+			break;
+		case CARD_PUNCH:
+		case CARD_KICK:
+		case CARD_MASTER_FIST:
+		case CARD_FLURRY_OF_FISTS:
+			playSfxAtTile(playedCard.type == CARD_MASTER_FIST ? s_sfx.hitHeavy : s_sfx.hitLight, cx, cy, 0.62f, 0.90f, 1.08f);
+			break;
+		case CARD_BASH:
+		case CARD_SHIELD_BASH:
+			playSfxAtTile(s_sfx.shieldBash, cx, cy, 0.64f, 0.94f, 1.06f);
+			break;
+		case CARD_STAB:
+			playSfxAtTile(s_sfx.stab, cx, cy, 0.60f, 0.94f, 1.08f);
+			break;
+		case CARD_SLASH:
+			playSfxAtTile(s_sfx.slash, cx, cy, 0.60f, 0.94f, 1.08f);
+			break;
+		case CARD_FLAIL:
+			playSfxAtTile(s_sfx.flail, cx, cy, 0.60f, 0.94f, 1.08f);
+			break;
+		case CARD_DOUBLE_HANDED:
+		case CARD_TRAIN:
+		case CARD_STUDY:
+		case CARD_WISDOM_BOON:
+		case CARD_SPARK_OF_GENIUS:
+		case CARD_RENEWED_INSPIRATION:
+		case CARD_STRENGTHEN_ELEMENTS:
+			playSfxAtTile(s_sfx.replicate, cx, cy, 0.50f, 0.92f, 1.10f);
+			break;
+		case CARD_NECROMANCER_S_BLESSING:
+		case CARD_RAISE_DEAD:
+			playSfxAtTile(s_sfx.resurrect, cx, cy, 0.60f, 0.88f, 1.02f);
+			break;
+		case CARD_SUMMON_GOLEM:
+		case CARD_SUMMON_HELLHOUND:
+		case CARD_SUMMON_DEMON:
+		case CARD_SUMMON_KOBOLD_KING:
+		case CARD_SUMMON_ASSISTANT:
+		case CARD_SUMMON_FAERIE:
+		case CARD_CALL_FOR_WOLVES:
+		case CARD_CALL_FOR_KOBOLDS:
+			playSfxAtTile(s_sfx.summon, cx, cy, 0.60f, 0.92f, 1.08f);
+			break;
+		case CARD_TIME_VORTEX:
+			playSfxAtTile(s_sfx.timeVortex, cx, cy, 0.60f, 0.94f, 1.06f);
+			break;
+		case CARD_TELEPORT:
+		case PSEUDO_CARD_GHOST_RELOCATE:
+			playSfxAtTile(s_sfx.teleportBlink, cx, cy, 0.58f, 0.94f, 1.06f);
+			break;
+		case CARD_ADD_POISON:
+			playSfxAtTile(s_sfx.poison, cx, cy, 0.56f, 0.92f, 1.08f);
+			break;
+		case CARD_SHOCK:
+			playSfxAtTile(s_sfx.shock, cx, cy, 0.60f, 0.94f, 1.08f);
+			break;
+		case CARD_CHAIN_LIGHTNING:
+			playSfxAtTile(s_sfx.chainLightning, cx, cy, 0.62f, 0.94f, 1.08f);
+			break;
+		case CARD_MAGIC_BOLT:
+			playSfxAtTile(s_sfx.magicBolt, cx, cy, 0.58f, 0.94f, 1.08f);
+			break;
+		case CARD_MAGIC_BLAST:
+			playSfxAtTile(s_sfx.magicBlast, cx, cy, 0.62f, 0.94f, 1.08f);
+			break;
+		case CARD_ETHEREAL_JOLT:
+			playSfxAtTile(s_sfx.etherealJolt, cx, cy, 0.60f, 0.94f, 1.08f);
+			break;
+		case CARD_SMITE:
+			playSfxAtTile(s_sfx.smite, cx, cy, 0.62f, 0.94f, 1.08f);
+			break;
+		case CARD_BURST_OF_LIGHT:
+			playSfxAtTile(s_sfx.burstOfLight, cx, cy, 0.60f, 0.94f, 1.08f);
+			break;
+		case CARD_ATTACK_SINGLE_TILE:
+			playSfxAtTile(s_sfx.hitLight, cx, cy, 0.56f, 0.94f, 1.08f);
+			break;
+		case CARD_ATTACK_AREA:
+			playSfxAtTile(s_sfx.hitHeavy, cx, cy, 0.60f, 0.94f, 1.08f);
+			break;
+		case CARD_MOVE:
+			playSfxAtTile(s_sfx.cardDiscard, cx, cy, 0.40f, 0.94f, 1.08f);
+			break;
+		// Cards that already play bespoke SFX inside their own handlers/effect ops:
+		case CARD_SHOOT_ARROW:
+		case CARD_DEATH:
+		case CARD_EARTHQUAKE:
+		case CARD_PSIONIC_WAVE:
+		case CARD_VAMPIRE_BITE:
+		case CARD_MIND_THEFT:
+		case CARD_FORM_OF_GHOST:
+		case CARD_FORM_OF_TORTOISE:
+		case CARD_GIANT_MAGIC_HAND:
+		case CARD_DRAIN_PUNCH:
+		case CARD_ROCK_CRUSH:
+		case CARD_REPLICATE:
+			break;
+		default:
+			if (playedCard.type != CARD_NONE) {
+				playSfxAtTile(s_sfx.uiClick, cx, cy, 0.42f, 0.90f, 1.12f);
+			}
+			break;
+		}
 	}
 
 	ActionHistoryEntry he;
@@ -16177,17 +16343,21 @@ std::string ofApp::getPlayerDisplayName(int index) {
 	return prefix + " " + ofToString(ord);
 }
 void ofApp::updateStateMachine() {
-	if (g_inLobby && steamManager.isHost() && !isMultiplayer && steamManager.checkAndClearDisconnectFlag()) {
+	if (g_inLobby && steamManager.isHost() && !isMultiplayer) {
+		bool checkDisconnectFlag = steamManager.checkAndClearDisconnectFlag();
 		bool pruned = false;
 		for (auto it = g_lobbyPlayers.begin(); it != g_lobbyPlayers.end();) {
 			if (!it->isBot && (int)it->playerID != myLocalPlayerID) {
-				bool stillConn = !g_activeClientConnections.empty()
+				bool hasLiveConn = !g_activeClientConnections.empty()
 					&& (it->steamID == 0 || steamManager.findConnectionForSteamID(it->steamID) != k_HSteamNetConnection_Invalid);
-				if (!stillConn) {
+				if (!hasLiveConn && (checkDisconnectFlag || (it->steamID != 0))) {
 					if (it->playerID < 4) {
 						g_lobbyPlayerSteamIDs[it->playerID] = 0;
 						g_lobbyPlayerSeeds[it->playerID] = 0;
 						g_lobbyPlayerSkins[it->playerID] = "Wizard";
+						g_lobbyPlayerElos[it->playerID] = 0;
+						g_lobbyPlayerLevels[it->playerID] = 1;
+						lastReceivedSeqByPlayer[it->playerID] = 0;
 					}
 					addGameLog(it->name + " left the lobby.");
 					it = g_lobbyPlayers.erase(it);
@@ -17168,14 +17338,26 @@ void ofApp::update() {
 		}
 	}
 
-	// Cache Steam avatars for turn indicator (THROTTLED to prevent massive FPS drops!)
-	if (isMultiplayer && steamManager.isConnected()) {
+	// Cache Steam avatars for turn indicator & profiles (THROTTLED to prevent massive FPS drops!)
+	if (steamManager.isConnected()) {
 		static float lastAvatarFetchTimeUpdate = 0.0f;
-		bool checkOpponentAvatar = !g_isSimulatedMultiplayer && !opponentAvatarReady && steamManager.hasOpponent()
+		bool checkOpponentAvatar = isMultiplayer && !g_isSimulatedMultiplayer && !opponentAvatarReady && steamManager.hasOpponent()
 			&& steamManager.getOpponentSteamID().IsValid() && steamManager.getOpponentSteamID().ConvertToUint64() != 0;
 
-		if (!localAvatarReady || checkOpponentAvatar) {
-			if (ofGetElapsedTimef() - lastAvatarFetchTimeUpdate > 2.0f) {
+		bool checkLobbyAvatars = false;
+		for (int ai = 0; ai < 4; ++ai) {
+			uint64_t sid = g_lobbyPlayerSteamIDs[ai];
+			if (sid != 0 && sid != steamManager.getLocalSteamID().ConvertToUint64()) {
+				auto itAv = s_historyAvatarCache.find(sid);
+				if (itAv == s_historyAvatarCache.end() || !itAv->second.isAllocated() || !itAv->second.getTexture().isAllocated()) {
+					checkLobbyAvatars = true;
+					break;
+				}
+			}
+		}
+
+		if (!localAvatarReady || checkOpponentAvatar || checkLobbyAvatars) {
+			if (ofGetElapsedTimef() - lastAvatarFetchTimeUpdate > 1.5f) {
 				lastAvatarFetchTimeUpdate = ofGetElapsedTimef();
 
 				if (!localAvatarReady && steamManager.getLocalSteamID().IsValid()) {
@@ -17183,11 +17365,26 @@ void ofApp::update() {
 					localAvatarReady = steamManager.getAvatarImage(steamManager.getLocalSteamID(), localAvatarImage, 64);
 					persistCrashReason("update", "After getAvatarImage local");
 				}
-				if (!g_isSimulatedMultiplayer && !opponentAvatarReady && steamManager.hasOpponent()
-					&& steamManager.getOpponentSteamID().IsValid() && steamManager.getOpponentSteamID().ConvertToUint64() != 0) {
+				if (checkOpponentAvatar) {
 					persistCrashReason("update", "Before getAvatarImage opponent");
 					opponentAvatarReady = steamManager.getAvatarImage(steamManager.getOpponentSteamID(), opponentAvatarImage, 64);
 					persistCrashReason("update", "After getAvatarImage opponent");
+				}
+				if (checkLobbyAvatars) {
+					for (int ai = 0; ai < 4; ++ai) {
+						uint64_t sid = g_lobbyPlayerSteamIDs[ai];
+						if (sid != 0 && sid != steamManager.getLocalSteamID().ConvertToUint64()) {
+							auto itAv = s_historyAvatarCache.find(sid);
+							if (itAv == s_historyAvatarCache.end() || !itAv->second.isAllocated() || !itAv->second.getTexture().isAllocated()) {
+								ofImage avImg;
+								CSteamID sID;
+								sID.SetFromUint64(sid);
+								if (steamManager.getAvatarImage(sID, avImg, 64)) {
+									s_historyAvatarCache[sid] = avImg;
+								}
+							}
+						}
+					}
 				}
 			}
 		}
@@ -32557,15 +32754,30 @@ void ofApp::drawGame() {
 		ofDrawRectangle(avatarX, avatarY, avatarSize, avatarSize); // Non-rounded avatar
 
 		ofSetColor(255);
+		bool drewProfileAvatar = false;
 		if (isLocalUser && localAvatarReady && localAvatarImage.isAllocated() && localAvatarImage.getTexture().isAllocated()) {
 			if (logThisDraw) persistCrashReason("drawProfile", "before localAvatarImage.draw");
 			localAvatarImage.draw(avatarX, avatarY, avatarSize, avatarSize);
+			drewProfileAvatar = true;
 			if (logThisDraw) persistCrashReason("drawProfile", "after localAvatarImage.draw");
-		} else if (!isLocalUser && !g_isSpectator && g_lobbyPlayers.size() <= 2 && opponentAvatarReady && opponentAvatarImage.isAllocated() && opponentAvatarImage.getTexture().isAllocated()) {
+		}
+		if (!drewProfileAvatar && playerID >= 0 && playerID < 4) {
+			uint64_t sid = g_lobbyPlayerSteamIDs[playerID];
+			if (sid != 0) {
+				auto itAv = s_historyAvatarCache.find(sid);
+				if (itAv != s_historyAvatarCache.end() && itAv->second.isAllocated() && itAv->second.getTexture().isAllocated()) {
+					itAv->second.draw(avatarX, avatarY, avatarSize, avatarSize);
+					drewProfileAvatar = true;
+				}
+			}
+		}
+		if (!drewProfileAvatar && !isLocalUser && !g_isSpectator && g_lobbyPlayers.size() <= 2 && opponentAvatarReady && opponentAvatarImage.isAllocated() && opponentAvatarImage.getTexture().isAllocated()) {
 			if (logThisDraw) persistCrashReason("drawProfile", "before opponentAvatarImage.draw");
 			opponentAvatarImage.draw(avatarX, avatarY, avatarSize, avatarSize);
+			drewProfileAvatar = true;
 			if (logThisDraw) persistCrashReason("drawProfile", "after opponentAvatarImage.draw");
-		} else {
+		}
+		if (!drewProfileAvatar) {
 			// Initial fallback
 			string init = "";
 			if (!name.empty()) init += name[0];
@@ -36052,7 +36264,7 @@ void ofApp::mouseMoved(int x, int y) {
 		PileViewMode newHoveredPileType = VIEW_NONE;
 		int newHoveredPileIndex = -1;
 
-		int localId = myLocalPlayerID;
+		int localId = (g_isSpectator || myLocalPlayerID == 255) ? getLeftSideHudOwnerID(myLocalPlayerID, players) : myLocalPlayerID;
 		int opponentId = g_viewedOpponentID; // Dynamically tracks the currently switched opponent!
 		if (p0_deckRect.inside(x, y)) {
 			newHoveredPileType = VIEW_DECK;
@@ -36454,7 +36666,7 @@ void ofApp::mouseMoved(int x, int y) {
 		PileViewMode newHoveredPileType = VIEW_NONE;
 		int newHoveredPileIndex = -1;
 
-		int localId = myLocalPlayerID;
+		int localId = (g_isSpectator || myLocalPlayerID == 255) ? getLeftSideHudOwnerID(myLocalPlayerID, players) : myLocalPlayerID;
 		int opponentId = g_viewedOpponentID; // Dynamically tracks the currently switched opponent!
 		if (p0_deckRect.inside(x, y)) {
 			newHoveredPileType = VIEW_DECK;
@@ -37419,9 +37631,15 @@ void ofApp::mousePressed(int x, int y, int button) {
 						executedCommandKeys.clear();
 						skippedOptimisticCommands.clear();
 						g_lobbyPlayers.clear();
+						player0SteamName.clear();
+						player1SteamName.clear();
 						for (int i = 0; i < 4; ++i) {
 							g_lobbyPlayerSteamIDs[i] = 0;
 							g_lobbyPlayerSeeds[i] = 0;
+							g_lobbyPlayerElos[i] = 0;
+							g_lobbyPlayerLevels[i] = 1;
+							g_lobbyPlayerSkins[i] = "Wizard";
+							lastReceivedSeqByPlayer[i] = 0;
 						}
 						isChatOpen = false;
 						isChatMinimized = true;
@@ -37567,6 +37785,34 @@ void ofApp::mousePressed(int x, int y, int button) {
 						if (startAlreadyQueued) return;
 
 						sanitizeLobbyPlayersForMatchStart();
+						// Prune any remote human players whose P2P connection dropped before Start was clicked
+						if (steamManager.isHost()) {
+							bool prunedBeforeStart = false;
+							for (auto it = g_lobbyPlayers.begin(); it != g_lobbyPlayers.end();) {
+								if (!it->isBot && (int)it->playerID != myLocalPlayerID) {
+									bool hasLiveConn = !g_activeClientConnections.empty()
+										&& (it->steamID == 0 || steamManager.findConnectionForSteamID(it->steamID) != k_HSteamNetConnection_Invalid);
+									if (!hasLiveConn) {
+										if (it->playerID < 4) {
+											g_lobbyPlayerSteamIDs[it->playerID] = 0;
+											g_lobbyPlayerSeeds[it->playerID] = 0;
+											g_lobbyPlayerSkins[it->playerID] = "Wizard";
+											g_lobbyPlayerElos[it->playerID] = 0;
+											g_lobbyPlayerLevels[it->playerID] = 1;
+											lastReceivedSeqByPlayer[it->playerID] = 0;
+										}
+										addGameLog(it->name + " disconnected before match start.");
+										it = g_lobbyPlayers.erase(it);
+										prunedBeforeStart = true;
+										continue;
+									}
+								}
+								++it;
+							}
+							if (prunedBeforeStart) {
+								broadcastLobbyState(steamManager);
+							}
+						}
 						bool isForce = s_bookLobbyForceStartBtn.inside(x, y);
 						bool allReady = (g_lobbyPlayers.size() > 1);
 						bool hasRemoteHuman = false;
@@ -37687,9 +37933,15 @@ void ofApp::mousePressed(int x, int y, int button) {
 						if (myElo <= 0) myElo = 1000;
 
 						g_lobbyPlayers.clear();
+						player0SteamName.clear();
+						player1SteamName.clear();
 						for (int i = 0; i < 4; ++i) {
 							g_lobbyPlayerSteamIDs[i] = 0;
 							g_lobbyPlayerSeeds[i] = 0;
+							g_lobbyPlayerElos[i] = 0;
+							g_lobbyPlayerLevels[i] = 1;
+							g_lobbyPlayerSkins[i] = "Wizard";
+							lastReceivedSeqByPlayer[i] = 0;
 						}
 						LobbyPlayer lp;
 						lp.playerID = 0;
@@ -37703,6 +37955,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						g_lobbyPlayers.push_back(lp);
 						g_lobbyPlayerSteamIDs[0] = lp.steamID;
 						g_lobbyPlayerSeeds[0] = lp.seed;
+						player0SteamName = lp.name;
 					} else if (steamManager.isConnected()) {
 						auto lobbies = steamManager.getLobbyList();
 						for (size_t i = 0; i < mpLobbyButtons.size() && i < lobbies.size(); ++i) {
@@ -37710,6 +37963,16 @@ void ofApp::mousePressed(int x, int y, int button) {
 								clickedUI = true;
 								steamManager.leaveLobby();
 								g_isHostingLobby = false;
+								player0SteamName.clear();
+								player1SteamName.clear();
+								for (int li = 0; li < 4; ++li) {
+									g_lobbyPlayerSteamIDs[li] = 0;
+									g_lobbyPlayerSeeds[li] = 0;
+									g_lobbyPlayerElos[li] = 0;
+									g_lobbyPlayerLevels[li] = 1;
+									g_lobbyPlayerSkins[li] = "Wizard";
+									lastReceivedSeqByPlayer[li] = 0;
+								}
 								isMultiplayer = false;
 								isVsAI = false;
 								isAIvsAI = false;
@@ -37869,6 +38132,12 @@ void ofApp::mousePressed(int x, int y, int button) {
 						}
 					}
 
+					// Ensure solo modes (Campaign / vs. AI / Local Versus) never leak an active Steam lobby
+					if (steamManager.getLobbyID().IsValid() || g_inLobby || g_isHostingLobby || g_isConnectingToLobby) {
+						steamManager.leaveLobby();
+						g_isHostingLobby = false;
+						g_isConnectingToLobby = false;
+					}
 					isMultiplayer = false;
 					g_inLobby = false;
 					g_isSpectator = false;
@@ -47190,6 +47459,12 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 					botP.isBot = true;
 					botP.name = "Bot 1";
 					g_lobbyPlayers.push_back(botP);
+				}
+
+				// Reset per-player action sequence counters cleanly for the new match (3+ player safety)
+				watchdogClientActionCounter = 0;
+				for (int si = 0; si < 4; ++si) {
+					lastReceivedSeqByPlayer[si] = 0;
 				}
 
 				// Call setupGame() which will read the lobby players and roll initiative
@@ -64895,12 +65170,6 @@ void ofApp::processNetworkPackets() {
 						if (lp.playerID == 0) player0SteamName = lp.name;
 						if (lp.playerID == 1) player1SteamName = lp.name;
 					}
-					if (myLocalPlayerID >= 0 && (size_t)myLocalPlayerID < g_lobbyPlayers.size()) {
-						if (myLocalPlayerID == 0)
-							player0SteamName = g_lobbyPlayers[0].name;
-						else if (myLocalPlayerID == 1)
-							player1SteamName = g_lobbyPlayers[1].name;
-					}
 				}
 				continue;
 			}
@@ -65044,6 +65313,9 @@ void ofApp::processNetworkPackets() {
 								g_lobbyPlayerSteamIDs[assignedID] = clientSteamID;
 							}
 							g_lobbyPlayerSeeds[assignedID] = pkt->seed;
+							if (!isMultiplayer) {
+								lastReceivedSeqByPlayer[assignedID] = 0;
+							}
 						}
 
 						if (myElo <= 0 && steamManager.isConnected()) {
@@ -65243,6 +65515,9 @@ void ofApp::processNetworkPackets() {
 									g_lobbyPlayerSteamIDs[leavingID] = 0;
 									g_lobbyPlayerSeeds[leavingID] = 0;
 									g_lobbyPlayerSkins[leavingID] = "Wizard";
+									g_lobbyPlayerElos[leavingID] = 0;
+									g_lobbyPlayerLevels[leavingID] = 1;
+									lastReceivedSeqByPlayer[leavingID] = 0;
 								}
 								addGameLog(it->name + " left the lobby.");
 								g_lobbyPlayers.erase(it);
