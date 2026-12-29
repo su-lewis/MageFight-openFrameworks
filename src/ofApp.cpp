@@ -17507,6 +17507,7 @@ void ofApp::update() {
 				// Restore framerate and vsync directly without re-triggering window geometry changes
 				if (settingsUseVSync) {
 					ofSetVerticalSync(true);
+					ofSetFrameRate(0); // Clear the 15 FPS battery-saver limiter so VSync alone paces frames
 				} else {
 					ofSetVerticalSync(false);
 					int targetFPS = s_fpsPresets[std::clamp(s_currentFpsIndex, 0, (int)s_fpsPresets.size() - 1)];
@@ -23982,7 +23983,7 @@ void ofApp::applySettings() {
 	// --- FRAMERATE & VSYNC LOGIC ---
 	if (settingsUseVSync) {
 		ofSetVerticalSync(true);
-		ofSetFrameRate(monitorHz);
+		ofSetFrameRate(0); // Let VSync alone pace frames; avoid double-throttling with OF's CPU timer
 	} else {
 		ofSetVerticalSync(false);
 		int targetFPS = s_fpsPresets[std::clamp(s_currentFpsIndex, 0, (int)s_fpsPresets.size() - 1)];
