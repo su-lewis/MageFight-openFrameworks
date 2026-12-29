@@ -16856,8 +16856,11 @@ void ofApp::update() {
 			int abandonOppElo = steamManager.checkLeaverBuster();
 			if (abandonOppElo > 0) {
 				float expected = 1.0f / (1.0f + pow(10.0f, (abandonOppElo - currentElo) / 400.0f));
-				float kFactor = (currentElo < 1200) ? 40.0f : ((currentElo > 2000) ? 16.0f : 24.0f);
-				int penalty = (int)round(kFactor * (0.0f - expected));
+				float kFactor = (currentElo < 1300) ? 40.0f : ((currentElo <= 1600) ? 32.0f : 24.0f);
+				// Soften disconnect/crash penalty so isolated drops don't permanently drain a small pool
+				int penalty = (int)round(kFactor * (0.0f - expected) * 0.5f);
+				int maxPenalty = (currentElo < 1200) ? -15 : -20;
+				if (penalty < maxPenalty) penalty = maxPenalty;
 
 				currentElo += penalty;
 				if (currentElo < 300) currentElo = 300;
@@ -17186,7 +17189,7 @@ void ofApp::update() {
 
 			float totalChange = 0.0f;
 			int humanCompetitors = 0;
-			float kFactor = (currentP_Elo < 1150) ? 40.0f : ((currentP_Elo > 1600) ? 16.0f : 24.0f);
+			float kFactor = (currentP_Elo < 1300) ? 40.0f : ((currentP_Elo <= 1600) ? 32.0f : 24.0f);
 
 			for (size_t i = 0; i < standings.size(); ++i) {
 				if ((int)i == rankIdx) continue;
@@ -17215,17 +17218,26 @@ void ofApp::update() {
 				else
 					actual = 0.0f; // Placed lower
 
-				totalChange += kFactor * (actual - expected);
+				float pairDelta = kFactor * (actual - expected);
+
+				// Tapered anti-grind win bonus: only boosts wins against close or stronger opponents
+				// (within 100 ELO or higher) and smoothly fades to 1.0x at 1500 ELO.
+				if (pairDelta > 0.0f && currentP_Elo < 1500 && otherElo >= currentP_Elo - 100) {
+					float t = std::clamp((1500.0f - (float)currentP_Elo) / 500.0f, 0.0f, 1.0f);
+					float winBonus = 1.0f + 0.35f * t; // 1.35x at <=1000, fading linearly to 1.0x at 1500
+					pairDelta *= winBonus;
+				} else if (pairDelta < 0.0f && currentP_Elo < 1200) {
+					// Soften loss penalty below 1200 so players don't get stuck below starting ELO
+					float lossMult = (currentP_Elo < 1000) ? 0.80f : 0.85f;
+					pairDelta *= lossMult;
+				}
+
+				totalChange += pairDelta;
 			}
 
 			if (humanCompetitors == 0) return { 0, currentP_Elo };
 
 			int swing = (int)round(totalChange / humanCompetitors);
-
-			// First place bonus for low rank players
-			if (rankIdx == 0 && currentP_Elo < 1200 && swing > 0) {
-				swing = (int)round(swing * 1.30f);
-			}
 
 			int maxSwing = (int)round(kFactor * 1.50f);
 			swing = std::clamp(swing, -maxSwing, maxSwing);
