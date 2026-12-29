@@ -4,11 +4,13 @@
 #include "ProceduralSfx.h"
 #include "SteamManager.h"
 #include "ofAppGLFWWindow.h"
-#include <arpa/inet.h>
 #include <future>
+#ifndef _WIN32
+#include <arpa/inet.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 struct GpuEvalReq {
 	const float * features = nullptr; // kValueNetInputDim (6563) floats
@@ -21,6 +23,7 @@ struct GpuEvalResp {
 };
 
 struct GpuServerClient {
+#ifndef _WIN32
 	int sock = -1;
 	bool connected = false;
 	uint8_t loadedMask = 0;
@@ -168,6 +171,16 @@ struct GpuServerClient {
 	~GpuServerClient() {
 		disconnect();
 	}
+#else
+	void disconnect() {}
+	bool connectServer() { return false; }
+	bool hasSlot(uint8_t) { return false; }
+	bool evalBatch(uint8_t, int, const std::vector<GpuEvalReq> &, std::vector<GpuEvalResp> & outResps) {
+		outResps.clear();
+		return false;
+	}
+	float evaluateBatchSingle(const float *, int, uint8_t = 0, float = -0.25f) { return 0.0f; }
+#endif
 };
 
 static thread_local GpuServerClient s_gpuClient;
@@ -3708,6 +3721,8 @@ static bool g_isSimulatedMultiplayer = false;
 // --- DRAFT BOARD SURVEY / HIDE TOGGLE ---
 static bool s_draftCardsHidden = false;
 static ofRectangle s_draftHideButtonRect;
+static bool s_magicBlastMenuHidden = false;
+static ofRectangle s_magicBlastHideButtonRect;
 
 // --- AI ACTION BLACKLIST ---
 static std::set<int> s_aiFailedCards;
@@ -15310,7 +15325,7 @@ void ofApp::setup() {
 		}
 
 		// Load main menu music (data path: bin/data/Sounds/Music/...)
-		mainMenuMusic.load("Sounds/Music/Skeleton_Realm.mp3");
+		mainMenuMusic.load("Sounds/Music/Jupiter_pondscum_arks_theunderworld.mp3");
 		mainMenuMusic.setLoop(true);
 		mainMenuMusic.setPan(0.0f);
 		mainMenuMusic.setVolume(1.0f);
@@ -23407,6 +23422,7 @@ void ofApp::applySettings() {
 		if (win) {
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
 			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
+			glfwSetWindowAttrib(win, GLFW_AUTO_ICONIFY, GLFW_TRUE);
 		}
 		if (ofGetWindowMode() != OF_FULLSCREEN) {
 			ofSetFullscreen(true);
@@ -23422,12 +23438,13 @@ void ofApp::applySettings() {
 		}
 		if (win) {
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
-			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_TRUE); // Floats above panels / taskbar
+			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE); // Never trap on top so Alt-Tab works cleanly
+			glfwSetWindowAttrib(win, GLFW_AUTO_ICONIFY, GLFW_FALSE);
 #ifdef _WIN32
 			HWND hwnd = ofGetWin32Window();
 			if (hwnd) {
 				SetWindowLongPtr(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-				SetWindowPos(hwnd, HWND_TOPMOST, monitorX, monitorY, monitorW, monitorH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+				SetWindowPos(hwnd, HWND_NOTOPMOST, monitorX, monitorY, monitorW, monitorH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
 			}
 #endif
 			glfwSetWindowPos(win, monitorX, monitorY);
@@ -23457,6 +23474,7 @@ void ofApp::applySettings() {
 		if (win) {
 			glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_TRUE);
 			glfwSetWindowAttrib(win, GLFW_FLOATING, GLFW_FALSE);
+			glfwSetWindowAttrib(win, GLFW_AUTO_ICONIFY, GLFW_FALSE);
 #ifdef _WIN32
 			HWND hwnd = ofGetWin32Window();
 			if (hwnd) {
@@ -43008,6 +43026,9 @@ void ofApp::handleCardTargetClick(int gridX, int gridY) {
 	case CARD_GIANT_MAGIC_HAND: {
 		// Menu-first flow: if a choice is already selected, resolve immediately with this target.
 		if (!interactionMenuChoice.empty()) {
+			if (interactingCardType == CARD_DOUBLE_HANDED && (targetIndex < 0 || targetIndex >= (int)players.size() || players[targetIndex].health <= 0)) {
+				return;
+			}
 			int choice = 1;
 			if (interactionMenuChoice == "heal" || interactionMenuChoice == "block" || interactionMenuChoice == "x2 Hand Block" || interactionMenuChoice == "Purge" || interactionMenuChoice == "pull" || interactionMenuChoice == "PULL") {
 				choice = 2;
@@ -43656,6 +43677,9 @@ void ofApp::handleCardMenuClick(const std::string & buttonId) {
 			}
 
 			advanceCardState(CARD_PLAY_STATE_EFFECT_SEQUENCE);
+		} else {
+			ofLogWarning("CardPlay") << "CARD_DOUBLE_HANDED received invalid targetIndex=" << safeTarget << "; resetting card state.";
+			resetCardState();
 		}
 		break;
 	}
@@ -43724,10 +43748,16 @@ void ofApp::drawActiveCardInteractionUI() {
 		s_activeCardMenuRects.clear();
 		s_activeCardMenuType = -1;
 		s_wasOpponentMenuOpen = false;
+		s_magicBlastMenuHidden = false;
+		s_magicBlastHideButtonRect.set(0, 0, 0, 0);
 		return;
 	}
 
 	int activeMenuCardType = showingLocal ? interactingCardType : menuTypeToCardType(opponentInteraction.type);
+	if (activeMenuCardType != CARD_MAGIC_BLAST) {
+		s_magicBlastMenuHidden = false;
+		s_magicBlastHideButtonRect.set(0, 0, 0, 0);
+	}
 
 	if (showingLocal && cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_AMNESIA) {
 		bool diceSpinning = false;
@@ -43770,7 +43800,8 @@ void ofApp::drawActiveCardInteractionUI() {
 
 	bool isBoardOnlyTargeting = showingLocal && (cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING);
 	bool isRenewedLocal = showingLocal && cardInteractionState == CARD_INTERACTION_STATE_MENU && activeMenuCardType == CARD_RENEWED_INSPIRATION;
-	bool shouldDimOverlay = !isBoardOnlyTargeting && !isRenewedLocal;
+	bool isMagicBlastHidden = (activeMenuCardType == CARD_MAGIC_BLAST && s_magicBlastMenuHidden);
+	bool shouldDimOverlay = !isBoardOnlyTargeting && !isRenewedLocal && !isMagicBlastHidden;
 
 	if (shouldDimOverlay) {
 		float elapsed = ofGetElapsedTimef() - activeOpenTime;
@@ -43960,17 +43991,72 @@ void ofApp::drawActiveCardInteractionUI() {
 						}
 					}
 				}
+				std::string unitLabel = targetPlayer->isMinion
+					? getPlayerDisplayName(actualTargetIdx)
+					: (isMultiplayer ? getPlayerNameByID(targetPlayer->playerID) : getPlayerDisplayName(actualTargetIdx));
+				if (unitLabel.empty()) unitLabel = getPlayerNameByID(targetOwner);
 				std::string choicesLeft = " (" + ofToString(magicBlastChoicesRemaining) + " remaining)";
 				std::string prompt = deciderIsMe
-					? ("You were hit by Magic Blast! Choose an effect" + choicesLeft + ":")
-					: ("Waiting for " + getPlayerNameByID(targetOwner) + " to choose" + choicesLeft + "...");
+					? (unitLabel + " was hit by Magic Blast! Choose an effect" + choicesLeft + ":")
+					: ("Waiting for " + (targetPlayer->isMinion ? (getPlayerNameByID(targetOwner) + " (" + unitLabel + ")") : unitLabel) + " to choose" + choicesLeft + "...");
 				bool canDiscard = !targetPlayer->deck.empty();
 
 				std::vector<CardMenuOption> opts = {
 					{ "Take Damage", "Take " + ofToString(dmgAmount) + " Magic damage.", ofColor(225, 80, 80), true },
-					{ "Destroy Top Card", canDiscard ? "Permanently destroy the top card of your deck." : "Your deck is empty.", ofColor(135, 95, 210), canDiscard }
+					{ "Destroy Top Card", canDiscard ? "Permanently destroy the top card of the deck." : "The deck is empty.", ofColor(135, 95, 210), canDiscard }
 				};
-				drawChoices("Magic Blast", prompt, opts, deciderIsMe);
+				if (!s_magicBlastMenuHidden) {
+					drawChoices("Magic Blast", prompt, opts, deciderIsMe);
+				} else {
+					s_activeCardMenuRects.clear();
+				}
+
+				float uiScaleMb = std::min((float)ofGetWidth() / 1920.0f, getUIScaleFromHeight((float)ofGetHeight()));
+				float hideW = std::clamp(130.0f * uiScaleMb, 92.0f, 190.0f);
+				float hideH = std::clamp(44.0f * uiScaleMb, 32.0f, 66.0f);
+				float hideX = ((float)ofGetWidth() - hideW) * 0.5f;
+				float hideY = std::min((float)ofGetHeight() - hideH - 22.0f * uiScaleMb, baseStartY + baseCardH + 22.0f * uiScaleMb);
+				s_magicBlastHideButtonRect.set(hideX, hideY, hideW, hideH);
+
+				bool hideHover = s_magicBlastHideButtonRect.inside((float)ofGetMouseX(), (float)ofGetMouseY());
+				float bx = std::round(s_magicBlastHideButtonRect.x);
+				float by = std::round(s_magicBlastHideButtonRect.y);
+				float bw = std::round(s_magicBlastHideButtonRect.width);
+				float bh = std::round(s_magicBlastHideButtonRect.height);
+				float stroke = std::max(2.0f, std::round(2.5f * uiScaleMb));
+				float radius = std::round(10.0f * uiScaleMb);
+
+				ofColor baseFill = s_magicBlastMenuHidden
+					? (hideHover ? ofColor(215, 160, 48) : ofColor(180, 128, 34))
+					: (hideHover ? ofColor(84, 96, 122) : ofColor(58, 66, 86));
+				ofColor baseBorder = s_magicBlastMenuHidden
+					? (hideHover ? ofColor(255, 225, 135) : ofColor(115, 78, 16))
+					: (hideHover ? ofColor(175, 195, 225) : ofColor(32, 36, 48));
+
+				ofPushStyle();
+				if (hideHover) {
+					ofColor glowC = s_magicBlastMenuHidden ? ofColor(255, 200, 75, 85) : ofColor(145, 175, 225, 75);
+					ofSetColor(glowC);
+					ofDrawRectRounded(bx - 4.0f, by - 4.0f, bw + 8.0f, bh + 8.0f, radius + 3.0f);
+				}
+				ofSetColor(baseBorder);
+				ofDrawRectRounded(bx, by, bw, bh, radius);
+				ofSetColor(baseFill);
+				ofDrawRectRounded(bx + stroke, by + stroke, bw - stroke * 2.0f, bh - stroke * 2.0f, std::max(2.0f, radius - stroke));
+				ofSetColor(0, 0, 0, 45);
+				ofDrawRectRounded(bx + stroke + 1.0f, by + bh * 0.68f, bw - (stroke * 2.0f) - 2.0f, std::max(3.0f, bh * 0.30f - stroke), std::max(2.0f, radius - stroke - 1.0f));
+				ofSetColor(255, 255, 255, 75);
+				ofDrawRectRounded(bx + stroke + 1.0f, by + stroke + 1.0f, bw - (stroke * 2.0f) - 2.0f, std::max(3.0f, bh * 0.32f), std::max(2.0f, radius - stroke - 1.0f));
+
+				std::string hideLabel = s_magicBlastMenuHidden ? _L("UI_DRAFT_SHOW", "Show") : _L("UI_DRAFT_HIDE", "Hide");
+				ofRectangle hb = titleFont.getStringBoundingBox(hideLabel, 0, 0);
+				float hScale = 0.88f * uiScaleMb;
+				float maxTextW = bw - 20.0f * uiScaleMb;
+				if (hb.width > 0.0f && hb.width * hScale > maxTextW) {
+					hScale = std::max(0.50f, maxTextW / hb.width);
+				}
+				drawPixelTextCentered(titleFont, hideLabel, s_magicBlastHideButtonRect.getCenter().x, s_magicBlastHideButtonRect.getCenter().y, hScale, ofColor::white, 2, ofColor(14, 16, 22));
+				safePopStyle();
 			}
 			break;
 		}
@@ -52043,6 +52129,15 @@ void ofApp::processCardStateInput(int mouseX, int mouseY, int button) {
 		}
 	}
 
+	if (button == OF_MOUSE_BUTTON_LEFT && s_magicBlastHideButtonRect.width > 0.0f
+		&& ((cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_MAGIC_BLAST)
+			|| (opponentInteraction.open && menuTypeToCardType(opponentInteraction.type) == CARD_MAGIC_BLAST))
+		&& s_magicBlastHideButtonRect.inside((float)mouseX, (float)mouseY)) {
+		s_magicBlastMenuHidden = !s_magicBlastMenuHidden;
+		playSfx(s_sfx.uiClick, 0.55f);
+		return;
+	}
+
 	if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING || cardInteractionState == CARD_INTERACTION_STATE_PLACING) {
 		if (button != OF_MOUSE_BUTTON_LEFT) return;
 		handleCardTargetClick(gridX, gridY);
@@ -52310,6 +52405,7 @@ void ofApp::processCardStateInput(int mouseX, int mouseY, int button) {
 		}
 
 		case CARD_MAGIC_BLAST: {
+			if (s_magicBlastMenuHidden) break;
 			int actualTargetIdx = findPlayerIndexByID(magicBlastTargetPlayerIndex);
 			Player * targetPlayer = getPlayer(actualTargetIdx);
 			if (!targetPlayer) break;
@@ -55469,9 +55565,18 @@ void ofApp::calculateTargetHighlights(int cardToCalculate) {
 							}
 						}
 					} else if (card.type == CARD_DOUBLE_HANDED) {
-						// Double Handed targets self or any adjacent unit/tile
+						// Double Handed targets self or any adjacent living unit
 						if (!g_voidTiles[x][y] && !board[x][y].hasWall) {
-							isValidTarget = true;
+							if (distGrid == 0) {
+								isValidTarget = true;
+							} else if (board[x][y].hasPlayer) {
+								for (const auto & p : players) {
+									if (p.x == x && p.y == y && p.health > 0) {
+										isValidTarget = true;
+										break;
+									}
+								}
+							}
 						}
 					} else {
 						if (board[x][y].hasPlayer || (distGrid == 0)) {
