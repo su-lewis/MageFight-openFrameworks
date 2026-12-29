@@ -4686,6 +4686,7 @@ static bool g_modifierFogOfWar = false;
 static bool g_modifierCustomMaxHP = false;
 static int g_customStartingMaxHP = 15;
 static bool g_modifierExperimentalBalancing = false;
+static bool g_modifierSuddenDeath = false;
 
 static bool g_visibleTiles[BOARD_WIDTH][BOARD_HEIGHT];
 static bool g_voidTiles[BOARD_WIDTH][BOARD_HEIGHT] = { { false } };
@@ -4827,6 +4828,7 @@ static bool s_soloModFoW = false;
 static bool s_soloModCustomHp = false;
 static int s_soloCustomStartingMaxHP = 15;
 static bool s_soloModExpBal = false;
+static bool s_soloModSuddenDeath = false;
 
 static ofRectangle s_soloCampaignBtn;
 static ofRectangle s_soloAddPlayerBtn;
@@ -4838,6 +4840,7 @@ static ofRectangle s_soloModHpRight;
 static ofRectangle s_soloModExpBalBtn;
 static ofRectangle s_soloModRulesLeftBtn;
 static ofRectangle s_soloModRulesRightBtn;
+static ofRectangle s_soloModSuddenDeathBtn;
 static ofRectangle s_soloStartBtn;
 static std::vector<ofRectangle> s_soloLobbyPlayerRows;
 
@@ -5940,7 +5943,7 @@ static const uint8_t PKT_LOBBY_UPDATE = 245;
 struct LobbyUpdatePacket {
 	PacketHeader header;
 	uint8_t numPlayers;
-	uint8_t modifiers; // Bit 0 = FoW, Bit 1 = Custom Max HP, Bit 2 = Experimental Balancing
+	uint8_t modifiers; // Bit 0 = FoW, Bit 1 = Custom Max HP, Bit 2 = Experimental Balancing, Bit 3 = Sudden Death (T40)
 	uint8_t customMaxHP;
 	struct {
 		uint32_t playerID;
@@ -6043,7 +6046,7 @@ void broadcastLobbyState(SteamManager & steamManager) {
 	lup.header.type = PKT_LOBBY_UPDATE;
 	lup.header.playerID = 0;
 	lup.numPlayers = std::min((int)g_lobbyPlayers.size(), 4);
-	lup.modifiers = (g_modifierFogOfWar ? 1 : 0) | (g_modifierCustomMaxHP ? 2 : 0) | (g_modifierExperimentalBalancing ? 4 : 0);
+	lup.modifiers = (g_modifierFogOfWar ? 1 : 0) | (g_modifierCustomMaxHP ? 2 : 0) | (g_modifierExperimentalBalancing ? 4 : 0) | (g_modifierSuddenDeath ? 8 : 0);
 	lup.customMaxHP = (uint8_t)std::clamp(g_customStartingMaxHP, 1, 99);
 	for (int i = 0; i < lup.numPlayers; i++) {
 		lup.players[i].playerID = g_lobbyPlayers[i].playerID;
@@ -18782,8 +18785,9 @@ void ofApp::draw() {
 				auto drawTurnCounterPill = [&](const ofRectangle & r) {
 					if (g_inLobby || r.width <= 0.0f) return;
 					std::string turnStr = "Turn " + ofToString(globalTurnCounter);
-					bool suddenDeathActive = (globalTurnCounter >= kSuddenDeathTurn);
-					bool suddenDeathSoon = (!suddenDeathActive && globalTurnCounter >= kSuddenDeathTurn - 5);
+					bool suddenDeathEnabled = (isAIvsAI || g_modifierSuddenDeath);
+					bool suddenDeathActive = (suddenDeathEnabled && globalTurnCounter >= kSuddenDeathTurn);
+					bool suddenDeathSoon = (suddenDeathEnabled && !suddenDeathActive && globalTurnCounter >= kSuddenDeathTurn - 5);
 					ofColor borderCol = suddenDeathActive ? ofColor(200, 80, 255, 240)
 														  : (suddenDeathSoon ? ofColor(255, 175, 65, 230) : ofColor(135, 145, 165, 210));
 					ofColor txtCol = suddenDeathActive ? ofColor(235, 165, 255)
@@ -18809,10 +18813,12 @@ void ofApp::draw() {
 						isShowingTooltip = true;
 						tooltipPos = glm::vec2(ofGetMouseX(), ofGetMouseY());
 						tooltipText = "Turn Cycle: " + ofToString(globalTurnCounter);
-						if (suddenDeathActive) {
-							tooltipText += "\nSudden Death Active! (Halves HP each turn)";
-						} else {
-							tooltipText += "\nSudden Death begins on Turn " + ofToString(kSuddenDeathTurn);
+						if (suddenDeathEnabled) {
+							if (suddenDeathActive) {
+								tooltipText += "\nSudden Death Active! (Halves HP each turn)";
+							} else {
+								tooltipText += "\nSudden Death begins on Turn " + ofToString(kSuddenDeathTurn);
+							}
 						}
 					}
 				};
@@ -19951,12 +19957,59 @@ void ofApp::draw() {
 						ofColor nOut(0, 0, 0, (int)(220.0f * rA));
 						drawPixelTextCentered(titleFont, rankStr, panel.x + 62.0f * uiScaleL, rY, 0.85f * uiScaleL, nCol, 2, nOut);
 
-						float maxNameW = 195.0f * uiScaleL;
+						float avSize = rowH * 0.66f;
+						float avX = panel.x + 92.0f * uiScaleL;
+						float avY = rY - avSize * 0.5f;
+
+						ofSetColor(40, 40, 50, (int)(255.0f * rA));
+						ofDrawRectangle(avX, avY, avSize, avSize);
+
+						bool drewGoAvatar = false;
+						bool isLocalGoUser = (pID == myLocalPlayerID);
+						ofSetColor(255, 255, 255, (int)(255.0f * rA));
+						if (isLocalGoUser && localAvatarReady && localAvatarImage.isAllocated() && localAvatarImage.getTexture().isAllocated()) {
+							localAvatarImage.draw(avX, avY, avSize, avSize);
+							drewGoAvatar = true;
+						}
+						if (!drewGoAvatar && pID >= 0 && pID < 4) {
+							uint64_t sid = g_lobbyPlayerSteamIDs[pID];
+							if (sid != 0) {
+								auto itAv = s_historyAvatarCache.find(sid);
+								if (itAv != s_historyAvatarCache.end() && itAv->second.isAllocated() && itAv->second.getTexture().isAllocated()) {
+									itAv->second.draw(avX, avY, avSize, avSize);
+									drewGoAvatar = true;
+								}
+							}
+						}
+						if (!drewGoAvatar && !isLocalGoUser && !g_isSpectator && g_lobbyPlayers.size() <= 2 && opponentAvatarReady && opponentAvatarImage.isAllocated() && opponentAvatarImage.getTexture().isAllocated()) {
+							opponentAvatarImage.draw(avX, avY, avSize, avSize);
+							drewGoAvatar = true;
+						}
+						if (!drewGoAvatar) {
+							std::string init;
+							if (!pName.empty()) init += pName[0];
+							size_t sp = pName.find(' ');
+							if (sp != std::string::npos && sp + 1 < pName.size()) init += pName[sp + 1];
+							if (init.empty()) init = "?";
+							ofRectangle ib = titleFont.getStringBoundingBox(init, 0, 0);
+							float maxDim = std::max(1.0f, std::max(ib.width, ib.height));
+							float iscale = (avSize * 0.5f) / maxDim;
+							drawPixelTextCentered(titleFont, init, avX + avSize * 0.5f, avY + avSize * 0.5f, iscale, ofColor(255, 255, 255, (int)(255.0f * rA)));
+						}
+
+						ofNoFill();
+						ofSetLineWidth(1.5f * uiScaleL);
+						ofSetColor(themeCol.r, themeCol.g, themeCol.b, (int)(210.0f * rA));
+						ofDrawRectangle(avX, avY, avSize, avSize);
+						ofFill();
+
+						float nameX = avX + avSize + 10.0f * uiScaleL;
+						float maxNameW = std::max(60.0f * uiScaleL, (colTotalDmgX - 65.0f * uiScaleL) - nameX);
 						ofRectangle nb = uiFont.getStringBoundingBox(pName, 0, 0);
 						float nameScale = (nb.width > 0.0f && nb.width * 0.95f * uiScaleL > maxNameW)
 							? (maxNameW / nb.width)
 							: (0.95f * uiScaleL);
-						drawPixelTextBaseline(uiFont, pName, colPlayerX - 18.0f * uiScaleL, rY + 8.0f * uiScaleL, nameScale, nCol, 1, nOut);
+						drawPixelTextBaseline(uiFont, pName, nameX, rY + 8.0f * uiScaleL, nameScale, nCol, 1, nOut);
 					}
 
 					int bestTurnDmg = (pID >= 0 && pID < 4)
@@ -21565,6 +21618,7 @@ void ofApp::startCampaignLevel(int levelNumber, bool challengeMode) {
 	g_modifierFogOfWar = useFow;
 	g_modifierCustomMaxHP = false;
 	g_modifierExperimentalBalancing = useExpBal;
+	g_modifierSuddenDeath = false;
 	applyActiveCardSet(g_modifierExperimentalBalancing);
 
 	g_lobbyPlayers.clear();
@@ -22237,6 +22291,18 @@ void ofApp::drawSingleplayerMenu() {
 	drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, hovRulesL ? ofColor(120, 40, 20) : ink);
 	drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, hovRulesR ? ofColor(120, 40, 20) : ink);
 	drawPixelTextCentered(uiFont, s_soloModExpBal ? "Rules: Rebalanced" : "Rules: Classic", s_soloModExpBalBtn.getCenter().x, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, ink);
+	rY += (modBtnH + 6.0f);
+
+	s_soloModSuddenDeathBtn.set(rightX, rY, rightW, modBtnH);
+	bool hovSD = s_soloModSuddenDeathBtn.inside(mx, my);
+	ofSetColor(s_soloModSuddenDeath ? ofColor(30, 110, 40, 50) : (hovSD ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
+	ofDrawRectRounded(s_soloModSuddenDeathBtn, 3.0f);
+	ofNoFill();
+	ofSetLineWidth(1.0f);
+	ofSetColor(ink, 140);
+	ofDrawRectRounded(s_soloModSuddenDeathBtn, 3.0f);
+	ofFill();
+	drawPixelTextCentered(uiFont, s_soloModSuddenDeath ? "Sudden Death (T40): ON" : "Sudden Death (T40): OFF", s_soloModSuddenDeathBtn.getCenter().x, s_soloModSuddenDeathBtn.getCenter().y, kBookBodyScale, ink);
 
 	// 4. Bottom Action Button: Start Game Only
 	float actionBtnH = 38.0f;
@@ -22749,6 +22815,7 @@ static ofRectangle s_bookLobbyModHpRight;
 static ofRectangle s_bookLobbyModExpBal;
 static ofRectangle s_bookLobbyModRulesLeftBtn;
 static ofRectangle s_bookLobbyModRulesRightBtn;
+static ofRectangle s_bookLobbyModSuddenDeath;
 static ofRectangle s_bookLobbyAddAI;
 static ofRectangle s_bookLobbyLeaveBtn;
 static ofRectangle s_bookLobbyReadyBtn;
@@ -23286,6 +23353,18 @@ void ofApp::drawMultiplayerMenu() {
 		drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_bookLobbyModExpBal.getCenter().y, kBookBodyScale, hovRulesL ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
 		drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_bookLobbyModExpBal.getCenter().y, kBookBodyScale, hovRulesR ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
 		drawPixelTextCentered(uiFont, g_modifierExperimentalBalancing ? "Rules: Rebalanced" : "Rules: Classic", s_bookLobbyModExpBal.getCenter().x, s_bookLobbyModExpBal.getCenter().y, kBookBodyScale, ink);
+		rY += (modBtnH + 6.0f);
+
+		s_bookLobbyModSuddenDeath.set(rightX, rY, rightW, modBtnH);
+		bool hovSD = s_bookLobbyModSuddenDeath.inside(mx, my);
+		ofSetColor(g_modifierSuddenDeath ? ofColor(30, 110, 40, 50) : (hovSD ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
+		ofDrawRectRounded(s_bookLobbyModSuddenDeath, 3.0f);
+		ofNoFill();
+		ofSetLineWidth(1.0f);
+		ofSetColor(ink, 140);
+		ofDrawRectRounded(s_bookLobbyModSuddenDeath, 3.0f);
+		ofFill();
+		drawPixelTextCentered(uiFont, g_modifierSuddenDeath ? "Sudden Death (T40): ON" : "Sudden Death (T40): OFF", s_bookLobbyModSuddenDeath.getCenter().x, s_bookLobbyModSuddenDeath.getCenter().y, kBookBodyScale, ink);
 		rY += (modBtnH + 10.0f);
 
 		// 4. ANCHOR ACTION BUTTONS AT BOTTOM RIGHT FIRST SO CHAT FILLS REMAINING SPACE
@@ -34678,23 +34757,23 @@ void ofApp::drawGame() {
 		std::sort(opponentIDs.begin(), opponentIDs.end());
 
 		if (opponentIDs.size() > 1) {
-			float tabW = std::clamp(56.0f * scale, 44.0f * scale, s_p1ApOrbRect.width * 0.85f);
+			float tabW = std::max(98.0f * scale, s_p1ApOrbRect.width * 1.1f);
 			float tabH = 34.0f * scale;
 			float tabGap = 6.0f * scale;
 			float totalH = (float)opponentIDs.size() * tabH + (float)(opponentIDs.size() - 1) * tabGap;
 			float startY = s_p1ApOrbRect.y - (10.0f * scale) - totalH;
-			float tabX = s_p1ApOrbRect.getCenter().x - (tabW * 0.5f);
+			float tabX = std::min(s_p1ApOrbRect.getCenter().x - (tabW * 0.5f), p1_deckRect.getLeft() - (8.0f * scale) - tabW);
+
+			int activeTurnOwnerID = -1;
+			if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+				const Player & activeP = players[currentPlayerIndex];
+				activeTurnOwnerID = activeP.isMinion ? activeP.ownerID : activeP.playerID;
+			}
 
 			auto getTabShortName = [](int id) -> std::string {
 				std::string fullName = getPlayerNameByID(id);
-				if (fullName.rfind("Bot ", 0) == 0 && fullName.size() > 4) {
-					return "B" + fullName.substr(4);
-				}
-				if (fullName.rfind("Player ", 0) == 0 && fullName.size() > 7) {
-					return "P" + fullName.substr(7);
-				}
-				if (fullName.size() <= 3) return fullName;
-				return fullName.substr(0, 2);
+				if (fullName.size() <= 6) return fullName;
+				return fullName.substr(0, 5);
 			};
 
 			for (size_t i = 0; i < opponentIDs.size(); ++i) {
@@ -34706,6 +34785,7 @@ void ofApp::drawGame() {
 
 				bool isHovered = tRect.inside(ofGetMouseX(), ofGetMouseY());
 				bool isActive = (pID == g_viewedOpponentID);
+				bool isCurrentTurn = (pID == activeTurnOwnerID);
 				ofColor pCol = getPlayerThemeColor(pID);
 
 				ofPushStyle();
@@ -34716,17 +34796,24 @@ void ofApp::drawGame() {
 				ofDrawRectRounded(tRect, 6.0f * scale);
 
 				ofNoFill();
-				ofSetLineWidth(isActive ? 3.0f * scale : 1.5f * scale);
-				ofColor borderCol = isActive
-					? pCol
-					: (isHovered ? pCol.getLerped(ofColor::white, 0.4f) : ofColor(pCol.r * 0.55f, pCol.g * 0.55f, pCol.b * 0.55f, 180));
+				float borderWidth = (isActive ? 3.0f : (isHovered ? 2.5f : (isCurrentTurn ? 3.0f : 1.5f))) * scale;
+				ofSetLineWidth(borderWidth);
+				ofColor borderCol = (isActive || isHovered)
+					? ofColor::white
+					: (isCurrentTurn ? ofColor::yellow : ofColor(pCol.r * 0.55f, pCol.g * 0.55f, pCol.b * 0.55f, 180));
 				ofSetColor(borderCol);
 				ofDrawRectRounded(tRect, 6.0f * scale);
 				ofFill();
 
 				std::string tabName = getTabShortName(pID);
-				ofColor textCol = isActive ? ofColor::white : pCol;
-				drawPixelTextCentered(uiFont, tabName, tRect.getCenter().x, tRect.getCenter().y, 0.95f * scale, textCol, 2, ofColor::black);
+				ofRectangle tb = uiFont.getStringBoundingBox(tabName, 0, 0);
+				float baseTextScale = 0.90f * scale;
+				float maxTabTextW = tabW - 12.0f * scale;
+				float textScale = (tb.width > 0.0f && tb.width * baseTextScale > maxTabTextW)
+					? (maxTabTextW / tb.width)
+					: baseTextScale;
+				ofColor textCol = (isActive || isHovered) ? ofColor::white : (isCurrentTurn ? ofColor::yellow : pCol);
+				drawPixelTextCentered(uiFont, tabName, tRect.getCenter().x, tRect.getCenter().y, textScale, textCol, 2, ofColor::black);
 				safePopStyle();
 			}
 		}
@@ -35386,7 +35473,10 @@ void ofApp::drawGame() {
 		ofDrawRectRounded(endTurnButtonRect, 10.0f * scale);
 
 		std::string playerName = "Player";
+		int activeTurnOwnerID = -1;
 		if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+			const Player & activeP = players[currentPlayerIndex];
+			activeTurnOwnerID = activeP.isMinion ? activeP.ownerID : activeP.playerID;
 			playerName = getPlayerSteamName(currentPlayerIndex);
 		}
 
@@ -35396,20 +35486,41 @@ void ofApp::drawGame() {
 		float avatarY = endTurnButtonRect.getCenter().y - avatarSize / 2.0f;
 
 		ofPushStyle();
-		ofSetColor(80, 80, 100);
-		ofDrawCircle(avatarX + avatarSize / 2.0f, avatarY + avatarSize / 2.0f, avatarSize / 2.0f);
+		ofSetColor(40, 40, 50, 255);
+		ofDrawRectangle(avatarX, avatarY, avatarSize, avatarSize);
 
-		bool isLocalTurn = false;
-		if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-			isLocalTurn = (players[currentPlayerIndex].playerID == myLocalPlayerID);
-		}
+		bool isLocalTurn = (activeTurnOwnerID == myLocalPlayerID);
+		bool drewTurnAvatar = false;
+		ofSetColor(255);
 
-		if (isLocalTurn && localAvatarReady && localAvatarImage.isAllocated()) {
-			ofSetColor(255);
+		if (isLocalTurn && localAvatarReady && localAvatarImage.isAllocated() && localAvatarImage.getTexture().isAllocated()) {
 			localAvatarImage.draw(avatarX, avatarY, avatarSize, avatarSize);
-		} else if (!isLocalTurn && opponentAvatarReady && opponentAvatarImage.isAllocated()) {
-			ofSetColor(255);
+			drewTurnAvatar = true;
+		}
+		if (!drewTurnAvatar && activeTurnOwnerID >= 0 && activeTurnOwnerID < 4) {
+			uint64_t sid = g_lobbyPlayerSteamIDs[activeTurnOwnerID];
+			if (sid != 0) {
+				auto itAv = s_historyAvatarCache.find(sid);
+				if (itAv != s_historyAvatarCache.end() && itAv->second.isAllocated() && itAv->second.getTexture().isAllocated()) {
+					itAv->second.draw(avatarX, avatarY, avatarSize, avatarSize);
+					drewTurnAvatar = true;
+				}
+			}
+		}
+		if (!drewTurnAvatar && !isLocalTurn && !g_isSpectator && g_lobbyPlayers.size() <= 2 && opponentAvatarReady && opponentAvatarImage.isAllocated() && opponentAvatarImage.getTexture().isAllocated()) {
 			opponentAvatarImage.draw(avatarX, avatarY, avatarSize, avatarSize);
+			drewTurnAvatar = true;
+		}
+		if (!drewTurnAvatar) {
+			std::string init;
+			if (!playerName.empty()) init += playerName[0];
+			size_t sp = playerName.find(' ');
+			if (sp != std::string::npos && sp + 1 < playerName.size()) init += playerName[sp + 1];
+			if (init.empty()) init = "?";
+			ofRectangle ib = titleFont.getStringBoundingBox(init, 0, 0);
+			float maxDim = std::max(1.0f, std::max(ib.width, ib.height));
+			float iscale = (avatarSize * 0.5f) / maxDim;
+			drawPixelTextCentered(titleFont, init, avatarX + avatarSize * 0.5f, avatarY + avatarSize * 0.5f, iscale, ofColor::white);
 		}
 		safePopStyle();
 
@@ -37881,6 +37992,18 @@ void ofApp::mousePressed(int x, int y, int button) {
 						return;
 					}
 
+					// Toggle Sudden Death (Host changes; Client sends chat request)
+					if (s_bookLobbyModSuddenDeath.inside(x, y)) {
+						clickedUI = true;
+						if (isHostUser) {
+							g_modifierSuddenDeath = !g_modifierSuddenDeath;
+							broadcastLobbyState(steamManager);
+						} else {
+							sendLobbyChatRequest("Requested Sudden Death: " + std::string(!g_modifierSuddenDeath ? "ON" : "OFF"));
+						}
+						return;
+					}
+
 					// Add AI Bot
 					if (isHostUser && s_bookLobbyAddAI.inside(x, y) && g_lobbyPlayers.size() < 4) {
 						clickedUI = true;
@@ -38284,6 +38407,12 @@ void ofApp::mousePressed(int x, int y, int button) {
 					s_soloModExpBal = !s_soloModExpBal;
 					return;
 				}
+
+				if (s_soloModSuddenDeathBtn.inside(x, y)) {
+					clickedUI = true;
+					s_soloModSuddenDeath = !s_soloModSuddenDeath;
+					return;
+				}
 				if (s_soloStartBtn.inside(x, y)) {
 					clickedUI = true;
 					g_lobbyPlayers = s_soloLobbyPlayers;
@@ -38291,6 +38420,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 					g_modifierCustomMaxHP = s_soloModCustomHp;
 					g_customStartingMaxHP = s_soloCustomStartingMaxHP;
 					g_modifierExperimentalBalancing = s_soloModExpBal;
+					g_modifierSuddenDeath = s_soloModSuddenDeath;
 					applyActiveCardSet(g_modifierExperimentalBalancing);
 
 					s_activeCustomMapEncoding = "";
@@ -42015,7 +42145,7 @@ void ofApp::startNewTurn() {
 	bool skipTurn = false;
 
 	// Sudden Death Fatigue: after Turn 40, each main player halves remaining HP at turn start (before Regen!)
-	if (globalTurnCounter >= kSuddenDeathTurn && !startingPlayer.isMinion && startingPlayer.health > 0) {
+	if ((isAIvsAI || g_modifierSuddenDeath) && globalTurnCounter >= kSuddenDeathTurn && !startingPlayer.isMinion && startingPlayer.health > 0) {
 		int newHP = startingPlayer.health / 2; // 15->7->3->1->0
 		int loss = startingPlayer.health - newHP;
 		if (loss > 0) {
@@ -47160,10 +47290,21 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 		if (draftEndScheduled) {
 			draftEndScheduled = false;
 			initialDraftComplete = true;
-			if (draftEndNextPlayerIndex >= 0 && draftEndNextPlayerIndex < (int)players.size()) {
-				currentPlayerIndex = (draftEndNextPlayerIndex - 1 + players.size()) % players.size();
+			draftStage = 0;
+			draftAcceptLocked = false;
+			draftAcceptApplied = false;
+			draftOptions.clear();
+			draftOptionUI.clear();
+			selectedDraftIndices.clear();
+			int startIdx = findPlayerIndexByID(draftEndNextPlayerIndex);
+			if (startIdx >= 0 && startIdx < (int)players.size()) {
+				currentPlayerIndex = (startIdx - 1 + (int)players.size()) % (int)players.size();
 			}
-			currentState = (currentState == STATE_PAUSED) ? STATE_PAUSED : STATE_GAMEPLAY;
+			if (currentState == STATE_PAUSED) {
+				pausedFromState = STATE_GAMEPLAY;
+			} else {
+				currentState = STATE_GAMEPLAY;
+			}
 			requestStartNewTurn();
 			break;
 		}
@@ -56601,7 +56742,7 @@ std::string ofApp::buildSnapshotString() {
 		}
 	}
 
-	ss << "MODIFIERS\t" << (g_modifierFogOfWar ? 1 : 0) << "\t" << (g_modifierCustomMaxHP ? 1 : 0) << "\t" << g_customStartingMaxHP << "\t" << (g_modifierExperimentalBalancing ? 1 : 0) << "\n";
+	ss << "MODIFIERS\t" << (g_modifierFogOfWar ? 1 : 0) << "\t" << (g_modifierCustomMaxHP ? 1 : 0) << "\t" << g_customStartingMaxHP << "\t" << (g_modifierExperimentalBalancing ? 1 : 0) << "\t" << (g_modifierSuddenDeath ? 1 : 0) << "\n";
 	ss << "CUSTOM_MAP\t" << escapeField(s_activeCustomMapEncoding) << "\n";
 
 	// Added currentMapSeed at the end
@@ -57290,6 +57431,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 					g_customStartingMaxHP = std::clamp(std::stoi(parts[3]), 1, 99);
 				}
 				g_modifierExperimentalBalancing = (parts.size() >= 5) ? (std::stoi(parts[4]) != 0) : false;
+				g_modifierSuddenDeath = (parts.size() >= 6) ? (std::stoi(parts[5]) != 0) : false;
 				applyActiveCardSet(g_modifierExperimentalBalancing);
 			} else if (parts[0] == "CUSTOM_MAP") {
 				s_activeCustomMapEncoding = (parts.size() >= 2) ? unescapeField(parts[1]) : "";
@@ -60884,6 +61026,7 @@ void ofApp::cleanupGame() {
 	g_modifierCustomMaxHP = false;
 	g_customStartingMaxHP = 15;
 	g_modifierExperimentalBalancing = false;
+	g_modifierSuddenDeath = false;
 	applyActiveCardSet(false);
 	currentBonusAP = 0;
 	for (int i = 0; i < 4; ++i) {
@@ -65519,6 +65662,7 @@ void ofApp::processNetworkPackets() {
 					g_modifierFogOfWar = (lup->modifiers & 1) != 0;
 					g_modifierCustomMaxHP = (lup->modifiers & 2) != 0;
 					g_modifierExperimentalBalancing = (lup->modifiers & 4) != 0;
+					g_modifierSuddenDeath = (lup->modifiers & 8) != 0;
 					applyActiveCardSet(g_modifierExperimentalBalancing);
 					if (lup->customMaxHP >= 1 && lup->customMaxHP <= 99) {
 						g_customStartingMaxHP = (int)lup->customMaxHP;
@@ -76774,6 +76918,7 @@ void ofApp::saveReplay(const std::string & filename) {
 	j["modCustomHP"] = g_modifierCustomMaxHP;
 	j["customHP"] = g_customStartingMaxHP;
 	j["modExpBal"] = g_modifierExperimentalBalancing;
+	j["modSuddenDeath"] = g_modifierSuddenDeath;
 
 	ofJson cmds = ofJson::array();
 	for (const auto & rc : matchReplayLog) {
@@ -76858,6 +77003,7 @@ void ofApp::loadReplay(const std::string & filename) {
 	g_modifierCustomMaxHP = j.value("modCustomHP", false);
 	g_customStartingMaxHP = j.value("customHP", 15);
 	g_modifierExperimentalBalancing = j.value("modExpBal", false);
+	g_modifierSuddenDeath = j.value("modSuddenDeath", false);
 
 	replayPlaybackQueue.clear();
 	for (const auto & cj : j["commands"]) {
