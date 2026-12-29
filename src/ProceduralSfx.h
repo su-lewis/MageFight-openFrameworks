@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -239,6 +240,35 @@ struct SoundBank {
 	ofSoundPlayer transformGhost;
 	ofSoundPlayer tortoiseSpike;
 
+	// Additional UI, Card, Status & System SFX
+	ofSoundPlayer cardCancel;
+	ofSoundPlayer menuOpen;
+	ofSoundPlayer draftToggle;
+	ofSoundPlayer errorBuzz;
+	ofSoundPlayer chatPing;
+	ofSoundPlayer lobbyJoin;
+	ofSoundPlayer matchStart;
+	ofSoundPlayer spellMiss;
+	ofSoundPlayer shieldAbsorb;
+	ofSoundPlayer statusBurnTick;
+	ofSoundPlayer statusExtinguish;
+	ofSoundPlayer statusParalyze;
+	ofSoundPlayer regenTick;
+	ofSoundPlayer sleepWake;
+	ofSoundPlayer formBreak;
+	ofSoundPlayer suddenDeath;
+	ofSoundPlayer achievementUnlock;
+	ofSoundPlayer levelUp;
+	ofSoundPlayer mapSave;
+	ofSoundPlayer equipSkin;
+	ofSoundPlayer amnesia;
+	ofSoundPlayer buffCast;
+	ofSoundPlayer sprintDash;
+	ofSoundPlayer earthquakeCrash;
+	ofSoundPlayer assistantReroll;
+	ofSoundPlayer golemForge;
+	ofSoundPlayer initiativeTie;
+
 	// Footsteps
 	std::vector<ofSoundPlayer> stepLight;
 	std::vector<ofSoundPlayer> stepMed;
@@ -463,12 +493,10 @@ struct SoundBank {
 				float t = (float)i / kSampleRate;
 				float u = (float)i / (float)n;
 
-				// Leaky integrator generates warm, velvety brown noise (no sharp treble)
 				float white = nd(rng);
 				brown = (brown * 0.93f) + (white * 0.07f);
 				float softNoise = brown * 0.85f + white * 0.05f;
 
-				// Smooth whoosh envelope peaking as the cover swings open
 				float whooshEnv = 0.0f;
 				if (u > 0.08f && u < 0.75f) {
 					float wu = (u - 0.08f) / 0.67f;
@@ -476,18 +504,13 @@ struct SoundBank {
 					whooshEnv = std::pow(whooshEnv, 1.2f);
 				}
 
-				// Micro-flutters simulating multiple pages spreading apart (20 Hz & 36 Hz ripples)
 				float flutter = 0.82f + 0.12f * std::sin(kTwoPi * 20.0f * t) + 0.06f * std::sin(kTwoPi * 36.0f * t);
-
-				// Warm sweep: 350 Hz -> 950 Hz -> 480 Hz
 				float sweepFreq = 350.0f + 600.0f * std::sin(std::clamp((u - 0.08f) / 0.67f, 0.0f, 1.0f) * kPi);
 				float whoosh = lpWhoosh.process(softNoise, sweepFreq, 0.55f, 0) * whooshEnv * flutter;
 
-				// Subtle parchment sliding friction
 				float fEnv = std::clamp(1.0f - std::abs(u - 0.32f) * 2.8f, 0.0f, 1.0f);
 				float friction = bpParchment.process(brown + white * 0.08f, 720.0f, 0.70f, 1) * (fEnv * fEnv);
 
-				// Master lowpass: strictly rolls off everything above 2200 Hz
 				buf[i] += lpMaster.process(whoosh * 0.65f + friction * 0.25f, 2200.0f, 0.65f, 0);
 			}
 
@@ -505,36 +528,31 @@ struct SoundBank {
 			std::mt19937 rng(704);
 			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
 
-			SVFilter lpSweep; // Main air displacement
-			SVFilter bpFriction; // Paper fiber friction
-			SVFilter lpMaster; // Master anti-harshness filter
+			SVFilter lpSweep;
+			SVFilter bpFriction;
+			SVFilter lpMaster;
 
 			float brown = 0.0f;
 			for (int i = 0; i < n; ++i) {
 				float t = (float)i / kSampleRate;
 				float u = (float)i / (float)n;
 
-				// Leaky integrator generates warm, velvety brown noise (no grating treble)
 				float white = nd(rng);
 				brown = (brown * 0.93f) + (white * 0.07f);
 				float softNoise = brown * 0.85f + white * 0.06f;
 
-				// 1. Aerodynamic whoosh: page traveling through air with subtle 16 Hz leaf flutter
 				float arcEnv = std::pow(std::sin(kPi * u), 1.25f);
 				float flutter = 0.88f + 0.12f * std::sin(kTwoPi * 16.0f * t);
 				float sweepCutoff = 380.0f + 750.0f * std::sin(kPi * u);
 				float whoosh = lpSweep.process(softNoise, sweepCutoff, 0.60f, 0) * arcEnv * flutter;
 
-				// 2. Paper fiber friction (finger release / page slide)
 				float fEnv = std::clamp(1.0f - std::abs(u - 0.28f) * 3.0f, 0.0f, 1.0f);
 				fEnv = fEnv * fEnv;
 				float friction = bpFriction.process(brown + white * 0.08f, 780.0f, 0.70f, 1) * fEnv;
 
-				// 3. Master low-pass at 2200 Hz to permanently eliminate any grating hiss
 				buf[i] = lpMaster.process(whoosh * 0.70f + friction * 0.30f, 2200.0f, 0.65f, 0);
 			}
 
-			// 4. Gentle cushioned page landing "thup" as the sheet settles on the book stack
 			auto landThud = makeImpactThud(125.0f, 42.0f, 0.035f, 0.13f, 28.0f, 0.35f, 706);
 			mixVoice(buf, 0.24f, landThud, 0.50f);
 
@@ -542,13 +560,44 @@ struct SoundBank {
 			return buf;
 		});
 
+		// TURN START (Completely unique herald horn fanfare + timpani punch)
 		ensureAndLoad(turnStart, "Sounds/SFX/UI/turn_start.wav", []() {
-			std::vector<float> buf((int)(0.75f * kSampleRate), 0.0f);
-			mixVoice(buf, 0.00f, makeChimeNote(293.66f, 0.65f, 5.5f, 0.3f), 0.65f);
-			mixVoice(buf, 0.05f, makeChimeNote(440.00f, 0.60f, 5.5f, 0.3f), 0.65f);
-			mixVoice(buf, 0.11f, makeChimeNote(587.33f, 0.60f, 5.0f, 0.3f), 0.75f);
-			addEchoTail(buf, 0.11f, 0.4f, 0.45f);
-			finalizeBuffer(buf, 0.78f);
+			int n = (int)(0.92f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+
+			auto makeBrassNote = [](float freqHz, float durSec, float peakGain) {
+				int sn = std::max(1, (int)(durSec * kSampleRate));
+				std::vector<float> out(sn, 0.0f);
+				SVFilter lp;
+				float p1 = 0.0f, p2 = 0.0f, pSub = 0.0f;
+				for (int i = 0; i < sn; ++i) {
+					float t = (float)i / kSampleRate;
+					float u = (float)i / (float)sn;
+					float atk = std::min(1.0f, t / 0.025f);
+					float rel = (u > 0.55f) ? std::pow(1.0f - (u - 0.55f) / 0.45f, 1.4f) : 1.0f;
+					float env = atk * rel;
+
+					p1 += kTwoPi * (freqHz * 0.996f) / kSampleRate;
+					p2 += kTwoPi * (freqHz * 1.004f) / kSampleRate;
+					pSub += kTwoPi * (freqHz * 0.5f) / kSampleRate;
+					float saw1 = 2.0f * (std::fmod(p1 / kTwoPi, 1.0f)) - 1.0f;
+					float saw2 = 2.0f * (std::fmod(p2 / kTwoPi, 1.0f)) - 1.0f;
+					float triSub = 2.0f * std::abs(2.0f * std::fmod(pSub / kTwoPi, 1.0f) - 1.0f) - 1.0f;
+
+					float cutoff = 520.0f + 1950.0f * std::sin(std::min(1.0f, u * 1.4f) * kPi);
+					float horn = lp.process((saw1 + saw2) * 0.45f + triSub * 0.35f, cutoff, 0.65f, 0);
+					out[i] = horn * env * peakGain;
+				}
+				return out;
+			};
+
+			mixVoice(buf, 0.00f, makeImpactThud(145.0f, 72.0f, 0.08f, 0.36f, 9.5f, 0.18f, 7901), 0.72f);
+			mixVoice(buf, 0.01f, makeBrassNote(174.61f, 0.24f, 0.85f), 1.0f);
+			mixVoice(buf, 0.14f, makeBrassNote(261.63f, 0.68f, 0.78f), 1.0f);
+			mixVoice(buf, 0.14f, makeBrassNote(349.23f, 0.68f, 0.90f), 1.0f);
+
+			addEchoTail(buf, 0.13f, 0.35f, 0.32f);
+			finalizeBuffer(buf, 0.95f, 0.004f, 0.06f);
 			return buf;
 		});
 
@@ -944,7 +993,6 @@ struct SoundBank {
 
 		ensureAndLoad(potion, "Sounds/SFX/Cards/potion.wav", []() {
 			std::vector<float> buf((int)(0.45f * kSampleRate), 0.0f);
-			// Cork pop + 3 gulps
 			mixVoice(buf, 0.00f, makeImpactThud(720.0f, 340.0f, 0.02f, 0.06f, 65.0f, 0.3f, 1002), 0.85f);
 			for (int g = 0; g < 3; ++g) {
 				int gn = (int)(0.09f * kSampleRate);
@@ -1142,7 +1190,7 @@ struct SoundBank {
 			std::vector<float> buf((int)(1.05f * kSampleRate), 0.0f);
 			mixVoice(buf, 0.00f, makeChimeNote(146.83f, 0.95f, 3.2f, 0.55f), 0.9f);
 			mixVoice(buf, 0.00f, makeChimeNote(220.00f, 0.85f, 3.8f, 0.45f), 0.6f);
-			mixVoice(buf, 0.02f, makeChimeNote(155.56f, 0.80f, 4.2f, 0.35f), 0.45f); // Eerie minor 2nd bell dissonance
+			mixVoice(buf, 0.02f, makeChimeNote(155.56f, 0.80f, 4.2f, 0.35f), 0.45f);
 			addEchoTail(buf, 0.16f, 0.5f, 0.55f);
 			finalizeBuffer(buf, 0.86f);
 			return buf;
@@ -1209,6 +1257,285 @@ struct SoundBank {
 			mixVoice(buf, 0.00f, makeImpactThud(360.0f, 90.0f, 0.03f, 0.18f, 24.0f, 0.85f, 1306), 0.9f);
 			mixVoice(buf, 0.01f, makeChimeNote(1480.0f, 0.20f, 22.0f, 0.5f), 0.45f);
 			finalizeBuffer(buf, 0.84f);
+			return buf;
+		});
+
+		// 11. ADDITIONAL UI, CARD, STATUS & SYSTEM SFX
+		ensureAndLoad(cardCancel, "Sounds/SFX/Hand/card_cancel.wav", []() {
+			int n = (int)(0.20f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+			std::mt19937 rng(1401);
+			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
+			SVFilter bp;
+			for (int i = 0; i < n; ++i) {
+				float u = (float)i / n;
+				buf[i] = bp.process(nd(rng), 1600.0f - 1050.0f * u, 0.6f, 1) * std::sin(kPi * u) * 0.7f;
+			}
+			mixVoice(buf, 0.02f, makeImpactThud(320.0f, 140.0f, 0.03f, 0.12f, 32.0f, 0.3f, 1402), 0.55f);
+			finalizeBuffer(buf, 0.68f);
+			return buf;
+		});
+
+		ensureAndLoad(menuOpen, "Sounds/SFX/UI/menu_open.wav", []() {
+			std::vector<float> buf((int)(0.22f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeChimeNote(493.88f, 0.14f, 18.0f, 0.2f), 0.45f);
+			mixVoice(buf, 0.04f, makeChimeNote(659.25f, 0.17f, 16.0f, 0.25f), 0.55f);
+			finalizeBuffer(buf, 0.60f);
+			return buf;
+		});
+
+		ensureAndLoad(draftToggle, "Sounds/SFX/Hand/draft_toggle.wav", []() {
+			auto buf = makeImpactThud(760.0f, 310.0f, 0.015f, 0.07f, 62.0f, 0.3f, 1403);
+			mixVoice(buf, 0.00f, makeChimeNote(920.0f, 0.055f, 55.0f, 0.2f), 0.35f);
+			finalizeBuffer(buf, 0.62f, 0.001f, 0.01f);
+			return buf;
+		});
+
+		ensureAndLoad(errorBuzz, "Sounds/SFX/UI/error_buzz.wav", []() {
+			std::vector<float> buf((int)(0.24f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeImpactThud(195.0f, 125.0f, 0.05f, 0.09f, 32.0f, 0.35f, 1404), 0.8f);
+			mixVoice(buf, 0.09f, makeImpactThud(160.0f, 95.0f, 0.06f, 0.12f, 26.0f, 0.35f, 1405), 0.9f);
+			finalizeBuffer(buf, 0.68f);
+			return buf;
+		});
+
+		ensureAndLoad(chatPing, "Sounds/SFX/UI/chat_ping.wav", []() {
+			auto buf = makeChimeNote(740.0f, 0.11f, 34.0f, 0.12f);
+			finalizeBuffer(buf, 0.48f, 0.002f, 0.015f);
+			return buf;
+		});
+
+		ensureAndLoad(lobbyJoin, "Sounds/SFX/UI/lobby_join.wav", []() {
+			std::vector<float> buf((int)(0.34f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeChimeNote(523.25f, 0.22f, 15.0f, 0.2f), 0.6f);
+			mixVoice(buf, 0.08f, makeChimeNote(659.25f, 0.25f, 13.0f, 0.25f), 0.72f);
+			finalizeBuffer(buf, 0.65f);
+			return buf;
+		});
+
+		ensureAndLoad(matchStart, "Sounds/SFX/UI/match_start.wav", []() {
+			int n = (int)(1.25f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+			mixVoice(buf, 0.00f, makeImpactThud(108.0f, 44.0f, 0.18f, 0.85f, 4.5f, 0.45f, 1406), 0.95f);
+			mixVoice(buf, 0.00f, makeChimeNote(110.0f, 1.15f, 3.0f, 0.55f), 0.65f);
+			mixVoice(buf, 0.04f, makeChimeNote(164.81f, 1.10f, 3.2f, 0.45f), 0.55f);
+			addEchoTail(buf, 0.18f, 0.48f, 0.45f);
+			finalizeBuffer(buf, 0.88f);
+			return buf;
+		});
+
+		ensureAndLoad(spellMiss, "Sounds/SFX/Cards/spell_miss.wav", []() {
+			int n = (int)(0.26f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+			std::mt19937 rng(1407);
+			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
+			SVFilter lp;
+			for (int i = 0; i < n; ++i) {
+				float u = (float)i / n;
+				buf[i] = lp.process(nd(rng), 650.0f * (1.0f - 0.65f * u) + 120.0f, 0.65f, 0) * std::exp(-u * 4.5f);
+			}
+			finalizeBuffer(buf, 0.62f);
+			return buf;
+		});
+
+		ensureAndLoad(shieldAbsorb, "Sounds/SFX/Cards/shield_absorb.wav", []() {
+			std::vector<float> buf((int)(0.24f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeImpactThud(540.0f, 220.0f, 0.02f, 0.10f, 36.0f, 0.55f, 1408), 0.72f);
+			mixVoice(buf, 0.00f, makeChimeNote(1320.0f, 0.19f, 20.0f, 0.55f), 0.55f);
+			finalizeBuffer(buf, 0.78f);
+			return buf;
+		});
+
+		ensureAndLoad(statusBurnTick, "Sounds/SFX/Cards/status_burn_tick.wav", []() {
+			int n = (int)(0.36f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+			std::mt19937 rng(1409);
+			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
+			SVFilter bp, lp;
+			for (int i = 0; i < n; ++i) {
+				float u = (float)i / n;
+				float crack = (rng() % 110 == 0) ? nd(rng) * 3.0f : 0.0f;
+				float sizzle = bp.process(nd(rng) * 0.6f + crack, 2100.0f, 0.55f, 1);
+				float warmth = lp.process(nd(rng), 360.0f, 0.6f, 0) * 0.6f;
+				buf[i] = (sizzle + warmth) * std::sin(kPi * u);
+			}
+			finalizeBuffer(buf, 0.72f);
+			return buf;
+		});
+
+		ensureAndLoad(statusExtinguish, "Sounds/SFX/Cards/status_extinguish.wav", []() {
+			int n = (int)(0.42f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+			std::mt19937 rng(1410);
+			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
+			SVFilter hp;
+			for (int i = 0; i < n; ++i) {
+				float u = (float)i / n;
+				buf[i] = hp.process(nd(rng), 3200.0f - 1800.0f * u, 0.7f, 2) * std::pow(1.0f - u, 1.4f);
+			}
+			finalizeBuffer(buf, 0.66f);
+			return buf;
+		});
+
+		ensureAndLoad(statusParalyze, "Sounds/SFX/Cards/status_paralyze.wav", []() {
+			int n = (int)(0.30f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+			std::mt19937 rng(1411);
+			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
+			SVFilter bp;
+			float car = 0.0f, mod = 0.0f;
+			for (int i = 0; i < n; ++i) {
+				float t = (float)i / kSampleRate;
+				mod += kTwoPi * 78.0f / kSampleRate;
+				car += kTwoPi * (420.0f + 260.0f * std::sin(mod)) / kSampleRate;
+				buf[i] = (std::sin(car) * 0.55f + bp.process(nd(rng), 2800.0f, 0.5f, 1) * 0.45f) * std::exp(-t * 9.5f);
+			}
+			finalizeBuffer(buf, 0.76f);
+			return buf;
+		});
+
+		ensureAndLoad(regenTick, "Sounds/SFX/Cards/regen_tick.wav", []() {
+			auto buf = makeChimeNote(1046.50f, 0.32f, 11.0f, 0.22f);
+			finalizeBuffer(buf, 0.55f);
+			return buf;
+		});
+
+		ensureAndLoad(sleepWake, "Sounds/SFX/Cards/sleep_wake.wav", []() {
+			std::vector<float> buf((int)(0.26f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeChimeNote(587.33f, 0.14f, 18.0f, 0.25f), 0.6f);
+			mixVoice(buf, 0.06f, makeChimeNote(880.00f, 0.18f, 15.0f, 0.25f), 0.7f);
+			finalizeBuffer(buf, 0.68f);
+			return buf;
+		});
+
+		ensureAndLoad(formBreak, "Sounds/SFX/Cards/form_break.wav", []() {
+			std::vector<float> buf((int)(0.45f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeImpactThud(280.0f, 52.0f, 0.05f, 0.26f, 16.0f, 0.95f, 1412), 0.9f);
+			mixVoice(buf, 0.02f, makeChimeNote(1240.0f, 0.22f, 19.0f, 0.6f), 0.45f);
+			mixVoice(buf, 0.07f, makeChimeNote(880.0f, 0.26f, 16.0f, 0.5f), 0.40f);
+			finalizeBuffer(buf, 0.84f);
+			return buf;
+		});
+
+		ensureAndLoad(suddenDeath, "Sounds/SFX/UI/sudden_death.wav", []() {
+			std::vector<float> buf((int)(1.15f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeImpactThud(92.0f, 34.0f, 0.16f, 0.90f, 4.0f, 0.25f, 1413), 0.95f);
+			mixVoice(buf, 0.00f, makeChimeNote(98.0f, 1.05f, 3.0f, 0.35f), 0.7f);
+			mixVoice(buf, 0.02f, makeChimeNote(103.83f, 0.95f, 3.4f, 0.3f), 0.45f);
+			finalizeBuffer(buf, 0.88f);
+			return buf;
+		});
+
+		ensureAndLoad(achievementUnlock, "Sounds/SFX/UI/achievement.wav", []() {
+			std::vector<float> buf((int)(0.95f * kSampleRate), 0.0f);
+			float notes[] = { 783.99f, 987.77f, 1174.66f, 1567.98f };
+			for (int k = 0; k < 4; ++k)
+				mixVoice(buf, k * 0.075f, makeChimeNote(notes[k], 0.62f, 6.2f, 0.4f), 0.7f);
+			addEchoTail(buf, 0.11f, 0.45f, 0.45f);
+			finalizeBuffer(buf, 0.80f);
+			return buf;
+		});
+
+		ensureAndLoad(levelUp, "Sounds/SFX/UI/level_up.wav", []() {
+			std::vector<float> buf((int)(1.15f * kSampleRate), 0.0f);
+			float notes[] = { 523.25f, 659.25f, 783.99f, 1046.50f, 1318.51f };
+			for (int k = 0; k < 5; ++k)
+				mixVoice(buf, k * 0.08f, makeChimeNote(notes[k], 0.75f, 5.2f, 0.42f), 0.7f);
+			addEchoTail(buf, 0.12f, 0.48f, 0.5f);
+			finalizeBuffer(buf, 0.82f);
+			return buf;
+		});
+
+		ensureAndLoad(mapSave, "Sounds/SFX/UI/map_save.wav", []() {
+			std::vector<float> buf((int)(0.38f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeImpactThud(380.0f, 140.0f, 0.03f, 0.12f, 28.0f, 0.35f, 1414), 0.7f);
+			mixVoice(buf, 0.06f, makeChimeNote(659.25f, 0.28f, 12.0f, 0.25f), 0.65f);
+			finalizeBuffer(buf, 0.70f);
+			return buf;
+		});
+
+		ensureAndLoad(equipSkin, "Sounds/SFX/UI/equip_skin.wav", []() {
+			int n = (int)(0.22f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+			std::mt19937 rng(1415);
+			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
+			SVFilter bp;
+			for (int i = 0; i < n; ++i) {
+				float u = (float)i / n;
+				buf[i] = bp.process(nd(rng), 950.0f + 900.0f * u, 0.65f, 1) * std::sin(kPi * u) * 0.65f;
+			}
+			mixVoice(buf, 0.07f, makeChimeNote(980.0f, 0.12f, 28.0f, 0.3f), 0.45f);
+			finalizeBuffer(buf, 0.68f);
+			return buf;
+		});
+
+		ensureAndLoad(amnesia, "Sounds/SFX/Cards/amnesia.wav", []() {
+			int n = (int)(0.68f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+			float p1 = 0.0f, p2 = 0.0f;
+			for (int i = 0; i < n; ++i) {
+				float u = (float)i / n;
+				float f = 760.0f * std::exp(-u * 1.4f) + 120.0f;
+				p1 += kTwoPi * f / kSampleRate;
+				p2 += kTwoPi * (f * 1.414f) / kSampleRate;
+				buf[i] = (std::sin(p1) * 0.65f + std::sin(p2) * 0.35f) * std::sin(kPi * u);
+			}
+			addEchoTail(buf, 0.13f, 0.48f, 0.5f);
+			finalizeBuffer(buf, 0.78f);
+			return buf;
+		});
+
+		ensureAndLoad(buffCast, "Sounds/SFX/Cards/buff_cast.wav", []() {
+			std::vector<float> buf((int)(0.52f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeChimeNote(392.00f, 0.42f, 7.5f, 0.35f), 0.6f);
+			mixVoice(buf, 0.06f, makeChimeNote(587.33f, 0.42f, 7.5f, 0.35f), 0.65f);
+			mixVoice(buf, 0.12f, makeChimeNote(783.99f, 0.38f, 8.0f, 0.35f), 0.55f);
+			finalizeBuffer(buf, 0.76f);
+			return buf;
+		});
+
+		ensureAndLoad(sprintDash, "Sounds/SFX/Cards/sprint_dash.wav", []() {
+			int n = (int)(0.30f * kSampleRate);
+			std::vector<float> buf(n, 0.0f);
+			std::mt19937 rng(1416);
+			std::uniform_real_distribution<float> nd(-1.0f, 1.0f);
+			SVFilter bp;
+			for (int i = 0; i < n; ++i) {
+				float u = (float)i / n;
+				buf[i] = bp.process(nd(rng), 650.0f + 2600.0f * u, 0.45f, 1) * std::pow(std::sin(kPi * u), 0.7f);
+			}
+			finalizeBuffer(buf, 0.78f);
+			return buf;
+		});
+
+		ensureAndLoad(earthquakeCrash, "Sounds/SFX/Cards/earthquake_crash.wav", []() {
+			auto buf = makeImpactThud(125.0f, 30.0f, 0.08f, 0.38f, 11.0f, 0.95f, 1417);
+			finalizeBuffer(buf, 0.90f);
+			return buf;
+		});
+
+		ensureAndLoad(assistantReroll, "Sounds/SFX/Cards/assistant_reroll.wav", []() {
+			std::vector<float> buf((int)(0.32f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeImpactThud(980.0f, 320.0f, 0.015f, 0.06f, 65.0f, 0.4f, 1418), 0.7f);
+			mixVoice(buf, 0.08f, makeChimeNote(987.77f, 0.16f, 18.0f, 0.3f), 0.65f);
+			mixVoice(buf, 0.13f, makeChimeNote(1318.51f, 0.18f, 16.0f, 0.35f), 0.75f);
+			finalizeBuffer(buf, 0.72f);
+			return buf;
+		});
+
+		ensureAndLoad(golemForge, "Sounds/SFX/Cards/golem_forge.wav", []() {
+			std::vector<float> buf((int)(0.48f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeImpactThud(150.0f, 36.0f, 0.07f, 0.34f, 12.0f, 0.85f, 1419), 0.92f);
+			mixVoice(buf, 0.03f, makeChimeNote(440.0f, 0.38f, 11.0f, 0.6f), 0.50f);
+			finalizeBuffer(buf, 0.84f);
+			return buf;
+		});
+
+		ensureAndLoad(initiativeTie, "Sounds/SFX/UI/initiative_tie.wav", []() {
+			std::vector<float> buf((int)(0.34f * kSampleRate), 0.0f);
+			mixVoice(buf, 0.00f, makeImpactThud(185.0f, 80.0f, 0.05f, 0.16f, 22.0f, 0.35f, 1420), 0.85f);
+			mixVoice(buf, 0.14f, makeImpactThud(210.0f, 92.0f, 0.05f, 0.18f, 20.0f, 0.35f, 1421), 0.92f);
+			finalizeBuffer(buf, 0.80f);
 			return buf;
 		});
 	}

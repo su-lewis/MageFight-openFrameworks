@@ -6314,6 +6314,7 @@ static void unlockAchievement(const std::string & achId, bool isHeadless, bool i
 		SteamAPI_ISteamUserStats_SetAchievement((intptr_t)SteamUserStats(), achId.c_str());
 		SteamAPI_ISteamUserStats_StoreStats((intptr_t)SteamUserStats());
 	}
+	playSfx(s_sfx.achievementUnlock, 0.68f, 1.0f, 1.0f);
 	ofLogNotice("Achievements") << "Unlocked: " << achId;
 }
 
@@ -8501,7 +8502,7 @@ static void triggerOpponentCancelVfx(int cardIndex = -1) {
 	float uiS = std::clamp((float)ofGetHeight() / 1080.0f, 0.7f, 1.3f);
 	s_opponentCancelVfx.cardW = 140.0f * uiS;
 	s_opponentCancelVfx.cardH = s_opponentCancelVfx.cardW * kCardAspectRatio;
-	// TODO: Add opponent card-cancel SFX here in the future (intentionally silent for now).
+	playSfx(s_sfx.cardCancel, 0.48f);
 }
 
 static void drawOpponentCancelVfx(const ofTrueTypeFont & uiFont, const ofTrueTypeFont & titleFont) {
@@ -10430,6 +10431,9 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 	}
 
 	int finalDamageTaken = remaining;
+	if (finalDamageTaken <= 0 && dmg > 0 && !target.inGhostForm) {
+		playSfxAtTile(s_sfx.shieldAbsorb, target.x, target.y, 0.58f);
+	}
 
 	if (isMultiplayer) {
 	}
@@ -10565,6 +10569,7 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 				rm.data.status.duration = 0;
 				processEffectOp(rm); // Execute immediately
 			}
+			playSfxAtTile(s_sfx.sleepWake, target.x, target.y, 0.55f);
 			queueFloatingTextVisual(gridToWorld(target.x, target.y) + glm::vec3(0, 1.2f, 0), "Woken Up!", ofColor::white);
 		}
 
@@ -10572,6 +10577,7 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 			int breakLimit = (target.tortoiseFormCard.formBreakDamage > 0) ? target.tortoiseFormCard.formBreakDamage : 5;
 			target.tortoiseDamageTaken += remaining;
 			if (target.tortoiseDamageTaken >= breakLimit) {
+				playSfxAtTile(s_sfx.formBreak, target.x, target.y, 0.70f);
 				target.inTortoiseForm = false; // Force it off immediately
 				EffectOp rm = {};
 				rm.type = EffectOpType::REMOVE_STATUS;
@@ -10588,6 +10594,7 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 			int breakLimit = (target.ghostFormCard.formBreakDamage > 0) ? target.ghostFormCard.formBreakDamage : 4;
 			target.ghostDamageTaken += remaining;
 			if (target.ghostDamageTaken >= breakLimit) {
+				playSfxAtTile(s_sfx.formBreak, target.x, target.y, 0.68f, 1.15f, 1.28f);
 				target.inGhostForm = false; // Force it off immediately
 				EffectOp rm = {};
 				rm.type = EffectOpType::REMOVE_STATUS;
@@ -10897,6 +10904,7 @@ void ofApp::applyDamageWithMitigationsQueued(Player & target, int baseDamage, Da
 			int breakLimit = (target.ghostFormCard.formBreakDamage > 0) ? target.ghostFormCard.formBreakDamage : 4;
 			target.ghostDamageTaken += remaining;
 			if (target.ghostDamageTaken >= breakLimit) {
+				playSfxAtTile(s_sfx.formBreak, target.x, target.y, 0.68f, 1.15f, 1.28f);
 				target.inGhostForm = false; // Force it off immediately
 				EffectOp rm = {};
 				rm.type = EffectOpType::REMOVE_STATUS;
@@ -15937,7 +15945,7 @@ void ofApp::setup() {
 		diceMaterial.setEmissiveColor(ofColor(0, 0, 0));
 
 		// --- BALANCED CONTRAST DUNGEON LIGHTING ---
-		ofSetGlobalAmbientColor(ofColor(100, 105, 124));
+		ofSetGlobalAmbientColor(ofColor(122, 124, 138));
 
 		lights.clear();
 
@@ -15960,14 +15968,14 @@ void ofApp::setup() {
 		rimLight.enable();
 		lights.push_back(rimLight);
 
-		// Player Camera Light (Gentle full-board fill)
+		// Player Camera Light (Disabled: eliminates flickering light in top-left)
 		headlight.setup();
 		headlight.setPointLight();
 		headlight.setAttenuation(1.0f, 0.0f, 0.0f);
 
 		// --- LIGHTING SETUP ---
 		uiLight.disable();
-		headlight.enable();
+		headlight.disable();
 		keyLight.enable();
 		rimLight.enable();
 		ofDisableLighting();
@@ -17066,6 +17074,9 @@ void ofApp::update() {
 		// Clamp match XP reward to reasonable limits (Min 100 XP completion)
 		earnedXP = std::clamp(earnedXP, 100, 2500);
 		lastMatchXPResult = steamManager.addXP(earnedXP);
+		if (lastMatchXPResult.leveledUp) {
+			playSfx(s_sfx.levelUp, 0.72f, 1.0f, 1.0f);
+		}
 	}
 
 	// --- ALWAYS AUTO-SAVE REPLAY ON GAME END (KEEP ONLY LAST 10) ---
@@ -20919,14 +20930,21 @@ void ofApp::draw2DMenuBackground() {
 		int startTabIdx = s_bookInPauseMode ? 3 : 0; // Pause book only shows Options (3) and Menu (4)
 
 		bool tabHovered[5] = { false, false, false, false, false };
+		int curHovBookmark = -1;
 		if (s_bookState == BOOK_IDLE_OPEN) {
 			for (int i = startTabIdx; i < 5; ++i) {
 				bool isHov = (s_bookmarkAnimFrame[i] > 3.2f) ? tabs[i].rect.inside(mx, my) : isBookmarkHovered(i, mx, my);
 				if (isHov) {
 					tabHovered[i] = true;
+					curHovBookmark = i;
 				}
 			}
 		}
+		static int s_lastHoveredBookmark = -1;
+		if (curHovBookmark != -1 && curHovBookmark != s_lastHoveredBookmark) {
+			playSfx(s_sfx.uiHover, 0.42f, 0.96f, 1.04f);
+		}
+		s_lastHoveredBookmark = curHovBookmark;
 
 		float dt = ofGetLastFrameTime();
 		if (dt > 0.1f) dt = 0.016f;
@@ -24739,19 +24757,7 @@ void ofApp::prepareGameVisualState() {
 	cam.lookAt(cameraCurrentLookAt + cameraShakeOffset * 0.5f);
 
 	float time = ofGetElapsedTimef();
-	float flicker = ofNoise(time * 0.6f);
-	float intensity = ofMap(flicker, 0, 1, 0.8f, 1.3f);
-	float wiggleX = ofNoise(time * 0.4f, 0) * 15.0f - 7.5f;
-	float wiggleY = ofNoise(time * 0.4f, 100) * 10.0f - 5.0f;
-	// Camera torch extended with zero distance falloff to cover the entire board evenly
-	headlight.setDiffuseColor(ofColor(
-		(int)(36.0f * intensity),
-		(int)(26.0f * intensity),
-		(int)(16.0f * intensity)));
-	headlight.setSpecularColor(ofColor(0, 0, 0));
-	glm::vec3 camPosLight = cam.getPosition();
-	headlight.setPosition(glm::vec3(camPosLight.x + wiggleX, std::max(75.0f, camPosLight.y + 32.0f), camPosLight.z + wiggleY));
-	headlight.setAttenuation(1.0f, 0.0f, 0.0f);
+	headlight.disable();
 
 	float scale = (ofGetHeight() / 1080.0f) * g_settingsUIScale;
 	float btnWidth = 260.0f * scale;
@@ -26378,6 +26384,7 @@ void ofApp::updateGameLogic() {
 							triggerCameraShake(0.11f, 0.25f);
 						}
 
+						playSfxAtTile(s_sfx.earthquakeCrash, currentPos[i].x, currentPos[i].y, 0.72f);
 						// DIRECTLY APPLY CRASH DAMAGE
 						int pidx = earthquakeUnits[i].playerIndex;
 						if (pidx >= 0 && pidx < (int)players.size()) {
@@ -27403,7 +27410,7 @@ void ofApp::drawGame() {
 		ofEnableLighting();
 		// --- MINIMAL LIGHTING SETUP ---
 		uiLight.disable();
-		headlight.enable();
+		headlight.disable();
 		keyLight.setPosition(g_boardCenterWorld + glm::vec3(25.0f, 130.0f, 40.0f));
 		rimLight.setPosition(g_boardCenterWorld + glm::vec3(-35.0f, 80.0f, -45.0f));
 		rimLight.enable();
@@ -37264,7 +37271,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 		if (button == OF_MOUSE_BUTTON_RIGHT && isCurrentPlayerLocal() && canCancelCurrentCardInteraction()) {
 			if (isMultiplayer) sendMenuState(0, -1, 99, interactingCardIndex);
 			cancelAllTargeting();
-			playHandFeedbackSfx(0.78f, 0.10f);
+			playSfx(s_sfx.cardCancel, 0.55f);
 			return;
 		}
 		if (cardInteractionState == CARD_INTERACTION_STATE_MENU || cardInteractionState == CARD_INTERACTION_STATE_STATUS) {
@@ -37370,6 +37377,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 					}
 
 					if (missingSpawns) {
+						playSfx(s_sfx.errorBuzz, 0.50f);
 						s_mapEditorErrorMsg = "Cannot save: Missing spawn points for " + missingList + "!";
 						s_mapEditorErrorTime = ofGetElapsedTimef();
 						return;
@@ -37385,6 +37393,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 					mj["compact"] = compactStr;
 					ofSaveJson(dir + "/" + s_mapEditorName + ".json", mj);
 
+					playSfx(s_sfx.mapSave, 0.62f);
 					s_activeCustomMapEncoding = compactStr;
 					s_mapEditorErrorMsg = "Arena saved successfully!";
 					s_mapEditorErrorTime = ofGetElapsedTimef();
@@ -37527,6 +37536,9 @@ void ofApp::mousePressed(int x, int y, int button) {
 					if (isPlayerSkinUnlocked(def, getEffectiveLocalLevel(steamManager))) {
 						s_equippedPlayerSkin = def.name;
 						saveCampaignProgress();
+						playSfx(s_sfx.equipSkin, 0.62f);
+					} else {
+						playSfx(s_sfx.errorBuzz, 0.48f);
 					}
 					return;
 				}
@@ -40476,7 +40488,7 @@ void ofApp::mouseReleased(int x, int y, int button) {
 		if (isCurrentPlayerLocal() && canCancelCurrentCardInteraction()) {
 			if (isMultiplayer) sendMenuState(0, -1, 99, interactingCardIndex);
 			cancelAllTargeting();
-			playHandFeedbackSfx(0.78f, 0.10f);
+			playSfx(s_sfx.cardCancel, 0.55f);
 			return;
 		}
 		if (playerAction == PIECE_SELECTED) {
@@ -40987,6 +40999,7 @@ void ofApp::keyPressed(int key) {
 				if (chatHistory.size() > static_cast<size_t>(maxChatMessages)) {
 					chatHistory.erase(chatHistory.begin());
 				}
+				playSfx(s_sfx.chatPing, 0.35f, 1.02f, 1.08f);
 			}
 
 			// Always scroll to latest message & close chat on Enter (unless in lobby)
@@ -41847,6 +41860,7 @@ void ofApp::startNewTurn() {
 		int newHP = startingPlayer.health / 2; // 15->7->3->1->0
 		int loss = startingPlayer.health - newHP;
 		if (loss > 0) {
+			playSfx(s_sfx.suddenDeath, 0.72f, 1.0f, 1.0f);
 			EffectOp fatOp = {};
 			fatOp.type = EffectOpType::MODIFY_STAT;
 			fatOp.data.modifyStat.targetIndex = currentPlayerIndex;
@@ -41871,6 +41885,7 @@ void ofApp::startNewTurn() {
 			op.data.modifyStat.delta = 1;
 			op.data.modifyStat.deltaFromSlot = -1;
 			processEffectOp(op);
+			playSfxAtTile(s_sfx.regenTick, startingPlayer.x, startingPlayer.y, 0.48f);
 			queueFloatingTextVisual(gridToWorld(startingPlayer.x, startingPlayer.y), "+1 Regen", ofColor::green);
 		}
 	}
@@ -41888,12 +41903,14 @@ void ofApp::startNewTurn() {
 
 			if (flip == 1) { // Tails: 3 damage
 				startingPlayer.fireHeadsCount = 0;
+				playSfxAtTile(s_sfx.statusBurnTick, startingPlayer.x, startingPlayer.y, 0.58f);
 				int applied = applyDamageWithMitigations(players[currentPlayerIndex], 3, DAMAGE_FIRE, -1);
 				if (applied > 0)
 					queueFloatingTextVisual(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "-" + ofToString(applied) + " Fire", ofColor::red);
 			} else { // Heads: 0 damage, 2 in a row extinguishes
 				startingPlayer.fireHeadsCount++;
 				if (startingPlayer.fireHeadsCount >= 2) {
+					playSfxAtTile(s_sfx.statusExtinguish, startingPlayer.x, startingPlayer.y, 0.55f);
 					startingPlayer.onFire = false;
 					startingPlayer.fireHeadsCount = 0;
 					EffectOp rm = {};
@@ -41911,6 +41928,7 @@ void ofApp::startNewTurn() {
 		} else {
 			std::vector<int> rawFire;
 			int rollResult = resolveDiceRollDetailed(1, 6, rawFire);
+			playSfxAtTile(s_sfx.statusBurnTick, startingPlayer.x, startingPlayer.y, 0.58f);
 			int applied = applyDamageWithMitigations(players[currentPlayerIndex], rollResult, DAMAGE_FIRE, -1);
 			queueVisualDiceRoll(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y) + glm::vec3(0, 1.0f, 0), 1, 6, rawFire, rollResult, PURPOSE_DEBUG, currentPlayerIndex, 1.0f, "Fire Damage Roll");
 
@@ -41918,6 +41936,7 @@ void ofApp::startNewTurn() {
 				queueFloatingTextVisual(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "-" + ofToString(applied) + " Fire", ofColor::red);
 
 			if (rollResult == 1 || rollResult == 2) {
+				playSfxAtTile(s_sfx.statusExtinguish, startingPlayer.x, startingPlayer.y, 0.55f);
 				startingPlayer.onFire = false;
 				EffectOp rm = {};
 				rm.type = EffectOpType::REMOVE_STATUS;
@@ -41948,6 +41967,7 @@ void ofApp::startNewTurn() {
 
 		startingPlayer.poisonReduction += 1;
 		if (startingPlayer.poisonReduction >= 6) {
+			playSfxAtTile(s_sfx.statusExtinguish, startingPlayer.x, startingPlayer.y, 0.50f);
 			startingPlayer.isPoisoned = false;
 			EffectOp rm = {};
 			rm.type = EffectOpType::REMOVE_STATUS;
@@ -41971,6 +41991,7 @@ void ofApp::startNewTurn() {
 		if (flip == 2) {
 			startingPlayer.paralysisHeadsCount++;
 			if (startingPlayer.paralysisHeadsCount >= 2) {
+				playSfxAtTile(s_sfx.sleepWake, startingPlayer.x, startingPlayer.y, 0.55f);
 				startingPlayer.isParalyzed = false;
 				EffectOp rm = {};
 				rm.type = EffectOpType::REMOVE_STATUS;
@@ -41985,6 +42006,7 @@ void ofApp::startNewTurn() {
 			}
 		} else {
 			startingPlayer.paralysisHeadsCount = 0;
+			playSfxAtTile(s_sfx.statusParalyze, startingPlayer.x, startingPlayer.y, 0.60f);
 			if (g_modifierExperimentalBalancing) {
 				startingPlayer.paralysisHalfAPThisTurn = true;
 				queueFloatingTextVisual(gridToWorld(startingPlayer.x, startingPlayer.y), "Paralyzed! (1/2 AP)", ofColor::yellow);
@@ -42165,7 +42187,7 @@ void ofApp::continueNewTurn() {
 
 	// --- PLAY TURN START SOUND ---
 	if (!headless && !isFastForwarding && isMyTurn()) {
-		playSfx(s_sfx.turnStart, 0.80f, 0.96f, 1.02f);
+		playSfx(s_sfx.turnStart, 0.96f, 1.0f, 1.0f);
 	}
 
 	hasDrawnCardsThisTurn = false;
@@ -42626,6 +42648,7 @@ void ofApp::handleCardDragToPlay(int cardIndex) {
 	// Validate AP Cost
 	int costToPay = getEffectiveCardCostForPlayer(caster, card);
 	if (currentAP < costToPay) {
+		playSfx(s_sfx.errorBuzz, 0.50f);
 		queueFloatingTextVisual(gridToWorld(caster.x, caster.y), "Not enough AP", ofColor::red);
 		draggedCardIndex = -1;
 		return;
@@ -42670,8 +42693,8 @@ void ofApp::handleCardDragToPlay(int cardIndex) {
 		interactingCardType = card.type;
 		interactionTargetIndex = -1;
 		interactionMenuChoice.clear();
+		playSfx(s_sfx.menuOpen, 0.52f);
 		updateCardInteractionState(CARD_INTERACTION_STATE_MENU, cardIndex, card.type);
-
 		if (isMultiplayer) {
 			sendMenuState(cardTypeToMenuType(card.type), -1, -1, cardIndex);
 		}
@@ -44951,6 +44974,7 @@ void ofApp::simulationTick() {
 		if (!s_initiativeTieRounds.empty()) {
 			const int TIE_DISPLAY_FRAMES = headless ? 1 : (int)std::round(2.2f / SIMULATION_TIMESTEP);
 			if (initiativeTimerFrames >= TIE_DISPLAY_FRAMES) {
+				playSfx(s_sfx.initiativeTie, 0.65f, 1.0f, 1.0f);
 				addGameLog("Initiative Tie! Re-rolling tied players...");
 				activeDiceRolls.clear();
 				visualEvents.erase(std::remove_if(visualEvents.begin(), visualEvents.end(),
@@ -45136,6 +45160,7 @@ void ofApp::simulationTick() {
 							s_enemyExhaustedThisMatch = true;
 						}
 					}
+					playSfxAtTile(s_sfx.suddenDeath, players[i].x, players[i].y, 0.60f, 0.90f, 0.98f);
 					queueFloatingTextVisual(gridToWorld(players[i].x, players[i].y), "Out of Cards!", ofColor::purple);
 				}
 			}
@@ -46398,6 +46423,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			}
 			int luckBonus = gCaster.luck + computePassiveLuck(currentPlayerIndex);
 
+			playSfxAtTile(s_sfx.golemForge, destX, destY, 0.72f);
 			beginEffectSequence();
 			std::vector<int> rawHp;
 			int finalHp = applyLuckToDiceRoll(resolveDiceRollDetailed(hpDiceNum, hpDiceSides, rawHp), hpDiceNum, hpDiceSides, luckBonus) + hpFlat;
@@ -47297,12 +47323,15 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			auto it = std::find(selectedDraftIndices.begin(), selectedDraftIndices.end(), poolIdx);
 			if (it != selectedDraftIndices.end()) {
 				selectedDraftIndices.erase(it);
+				playSfx(s_sfx.draftToggle, 0.45f, 0.85f, 0.92f);
 				ofLogNotice("Lockstep") << "CMD_DRAFT_ACTION: deselected poolIdx=" << poolIdx << " for draftPlayer=" << draftPlayerIdx;
 			} else {
 				if ((int)selectedDraftIndices.size() < requiredPicks) {
 					selectedDraftIndices.push_back(poolIdx);
+					playSfx(s_sfx.draftToggle, 0.50f, 1.05f, 1.15f);
 					ofLogNotice("Lockstep") << "CMD_DRAFT_ACTION: selected poolIdx=" << poolIdx << " for draftPlayer=" << draftPlayerIdx;
 				} else {
+					playSfx(s_sfx.errorBuzz, 0.40f);
 					ofLogNotice("Lockstep") << "CMD_DRAFT_ACTION: selection ignored (already at required picks) poolIdx=" << poolIdx;
 				}
 			}
@@ -47412,6 +47441,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 					}
 				}
 
+				playSfx(s_sfx.matchStart, 0.72f, 1.0f, 1.0f);
 				isMultiplayer = true;
 				g_inLobby = false; // Exit lobby visually
 				isWaitingForMenuTransition = false;
@@ -47962,6 +47992,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			queueEffect(applyBonus);
 
 			queueVisualDiceRoll(gridToWorld(players[assistantIndex].x, players[assistantIndex].y) + glm::vec3(0, 1.0f, 0), rerollNum, rerollSides, rawReroll, bonus, PURPOSE_BONUS_AP, currentPlayerIndex, 1.0f);
+			playSfxAtTile(s_sfx.assistantReroll, players[assistantIndex].x, players[assistantIndex].y, 0.65f);
 			queueFloatingTextVisual(gridToWorld(players[assistantIndex].x, players[assistantIndex].y), "Reroll!", ofColor::gold);
 			break;
 		}
@@ -48410,6 +48441,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 				}
 			}
 			if (targetIdx == -1) {
+				playSfxAtTile(s_sfx.spellMiss, impactTile.x, impactTile.y, 0.55f);
 				queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y), "Missed", ofColor::white);
 				opComplete = true;
 				break;
@@ -51316,6 +51348,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					target.sleepTurnsRemaining = dur;
 					break;
 				case STATUS_PARALYZED:
+					if (!target.isParalyzed) playSfxAtTile(s_sfx.statusParalyze, target.x, target.y, 0.58f);
 					target.isParalyzed = true;
 					if (dur > 0)
 						target.paralysisHeadsCount = dur;
@@ -54562,11 +54595,24 @@ CardPlayResult ofApp::playCard(int cardIndex, int targetX, int targetY) {
 		if (playedCard.type == CARD_FIREBALL) {
 			if (s_sfxFireball.isLoaded()) {
 				s_sfxFireball.setPan(0.0f);
-				s_sfxFireball.setVolume(sfxVol * 0.8f); // Fireball is naturally loud
-				s_sfxFireball.setSpeed(0.70f); // Turn the harsh crackle into a deep retro boom
+				s_sfxFireball.setVolume(sfxVol * 0.8f);
+				s_sfxFireball.setSpeed(0.70f);
 				s_sfxFireball.play();
 				s_sfxFireball.setPan(0.0f);
 			}
+		} else if (playedCard.type == CARD_SPRINT) {
+			playSfxAtTile(s_sfx.sprintDash, currentPlayer.x, currentPlayer.y, 0.65f);
+		} else if (playedCard.type == CARD_AMNESIA) {
+			playSfxAtTile(s_sfx.amnesia, currentPlayer.x, currentPlayer.y, 0.65f);
+		} else if (playedCard.type == CARD_FORTIFY) {
+			playSfxAtTile(s_sfx.golemForge, currentPlayer.x, currentPlayer.y, 0.68f);
+		} else if (playedCard.type == CARD_STRENGTHEN_ELEMENTS || playedCard.type == CARD_NECROMANCER_S_BLESSING
+			|| playedCard.type == CARD_FLURRY_OF_FISTS || playedCard.type == CARD_DARK_SHIELD
+			|| playedCard.type == CARD_DOUBLE_HANDED || playedCard.type == CARD_STUDY
+			|| playedCard.type == CARD_TRAIN || playedCard.type == CARD_BLOCKING_BOON
+			|| playedCard.type == CARD_CONSTITUTION_BOON || playedCard.type == CARD_SPARK_OF_GENIUS
+			|| playedCard.type == CARD_RENEWED_INSPIRATION) {
+			playSfxAtTile(s_sfx.buffCast, currentPlayer.x, currentPlayer.y, 0.60f);
 		}
 
 		// Ensure authoritative AP struct matches the displayed/current AP
@@ -65426,6 +65472,7 @@ void ofApp::processNetworkPackets() {
 						}
 					}
 					broadcastLobbyState(steamManager);
+					playSfx(s_sfx.lobbyJoin, 0.50f);
 				}
 				continue;
 			}
@@ -65688,6 +65735,7 @@ void ofApp::processNetworkPackets() {
 				chatHistory.push_back(msg);
 				if (chatHistory.size() > static_cast<size_t>(maxChatMessages)) chatHistory.erase(chatHistory.begin());
 				lastChatInteractionTime = ofGetElapsedTimef();
+				playSfx(s_sfx.chatPing, 0.42f, 0.94f, 1.02f);
 				continue;
 			}
 
