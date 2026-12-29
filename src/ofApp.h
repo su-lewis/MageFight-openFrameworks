@@ -2644,7 +2644,7 @@ private:
 	bool draggingWasActive = false;
 	std::string diceRollResultText = "";
 	float diceRollResultStartTime = 0.0f;
-	float diceRollResultDuration = 3.5f;
+	float diceRollResultDuration = 2.5f;
 
 	bool isDebugMode = true;
 	bool isSpawningUnit = false;

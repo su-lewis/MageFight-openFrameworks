@@ -8624,6 +8624,109 @@ static std::vector<ofRectangle> computeDraftStyleMenuRects(int count, float base
 	return rects;
 }
 
+// ==============================================================================
+// --- STANDARDIZED IN-GAME HUD TEXT LAYOUT (ALL RESOLUTIONS & UI SCALES) ---
+// ==============================================================================
+struct GameHudTextLayout {
+	float w = 1920.0f;
+	float h = 1080.0f;
+	float hudU = 1.0f;      // Resolution unit
+	float uiPref = 1.0f;    // User UI scale preference (clamped)
+	float topBarBottomY = 102.0f;
+	float diceLabelY = 132.0f;
+	float instructionY = 172.0f;
+	float diceResultY = 222.0f;
+	float decisionBarY = 212.0f;
+	float turnBannerY = 390.0f;
+	float maxBannerW = 1600.0f;
+};
+
+static GameHudTextLayout getGameHudTextLayout(bool turnTimerEnabled) {
+	GameHudTextLayout L;
+	L.w = std::max(320.0f, (float)ofGetWidth());
+	L.h = std::max(240.0f, (float)ofGetHeight());
+	float scale1080 = L.h / 1080.0f;
+	L.hudU = std::clamp(std::min(L.w / 1920.0f, scale1080), 0.52f, 1.45f);
+	L.uiPref = std::clamp(g_settingsUIScale, 0.72f, 1.32f);
+	L.topBarBottomY = (turnTimerEnabled ? 16.0f * scale1080 : 6.0f * scale1080) + (82.0f * scale1080);
+	L.diceLabelY = L.topBarBottomY + std::max(18.0f, 26.0f * L.hudU);
+	L.instructionY = L.topBarBottomY + std::max(44.0f, 64.0f * L.hudU);
+	L.decisionBarY = L.instructionY + std::max(28.0f, 38.0f * L.hudU);
+	L.diceResultY = L.instructionY + std::max(34.0f, 48.0f * L.hudU);
+	L.turnBannerY = L.h * 0.36f;
+	L.maxBannerW = L.w * 0.86f;
+	return L;
+}
+
+static float fitHudTextScale(const ofTrueTypeFont & font, const std::string & text, float desiredScale, float maxW, float maxH) {
+	if (text.empty() || !font.isLoaded()) return 0.5f;
+	ofRectangle b = font.getStringBoundingBox(text, 0, 0);
+	float s = desiredScale;
+	if (b.width > 0.0f && maxW > 0.0f) s = std::min(s, maxW / b.width);
+	if (b.height > 0.0f && maxH > 0.0f) s = std::min(s, maxH / b.height);
+	if (s >= 0.5f) {
+		return std::max(0.5f, std::floor(s * 8.0f) / 8.0f);
+	}
+	return std::max(0.22f, s);
+}
+
+static void drawHudFittedTextCentered(const ofTrueTypeFont & font,
+	const std::string & text,
+	float cx,
+	float cy,
+	float desiredScale,
+	float maxW,
+	float maxH,
+	const ofColor & fillColor,
+	int outlinePx = 2,
+	const ofColor & outlineColor = ofColor::black,
+	bool withPill = false,
+	const ofColor & pillBg = ofColor(16, 18, 26, 168),
+	const ofColor & pillBorder = ofColor(212, 168, 72, 120)) {
+	if (!g_renderText || text.empty() || !font.isLoaded()) return;
+	float s = fitHudTextScale(font, text, desiredScale, maxW, maxH);
+	ofRectangle b = font.getStringBoundingBox(text, 0, 0);
+	float drawnW = b.width * s;
+	float drawnH = b.height * s;
+
+	if (withPill && drawnW > 2.0f && drawnH > 2.0f) {
+		float padX = std::clamp(drawnH * 0.72f, 10.0f, 22.0f);
+		float padY = std::clamp(drawnH * 0.34f, 5.0f, 11.0f);
+		ofRectangle pr(cx - drawnW * 0.5f - padX, cy - drawnH * 0.5f - padY, drawnW + padX * 2.0f, drawnH + padY * 2.0f);
+		ofColor bg = pillBg;
+		bg.a = (uint8_t)std::min((int)bg.a, (int)fillColor.a);
+		ofSetColor(bg);
+		ofDrawRectRounded(pr, std::min(10.0f, pr.height * 0.42f));
+		if (pillBorder.a > 0) {
+			ofNoFill();
+			ofSetLineWidth(1.4f);
+			ofColor br = pillBorder;
+			br.a = (uint8_t)std::min((int)br.a, (int)fillColor.a);
+			ofSetColor(br);
+			ofDrawRectRounded(pr, std::min(10.0f, pr.height * 0.42f));
+			ofFill();
+		}
+	}
+
+	float bx = std::round(cx - (b.x + b.width * 0.5f) * s);
+	float by = std::round(cy - (b.y + b.height * 0.5f) * s);
+	TEXT_PASS_BEGIN()
+	ofPushMatrix();
+	ofTranslate(bx, by);
+	ofScale(s, s);
+	if (outlinePx > 0) {
+		ofSetColor(outlineColor);
+		int offsets[8][2] = { { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 }, { 1, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 } };
+		for (auto & off : offsets) {
+			font.drawString(text, (float)(off[0] * outlinePx), (float)(off[1] * outlinePx));
+		}
+	}
+	ofSetColor(fillColor);
+	font.drawString(text, 0, 0);
+	ofPopMatrix();
+	TEXT_PASS_END()
+}
+
 static void drawDraftStyleCardMenu(
 	const ofTrueTypeFont & uiFont,
 	const ofTrueTypeFont & titleFont,
@@ -8670,9 +8773,9 @@ static void drawDraftStyleCardMenu(
 		drawPixelTextCentered(uiFont, "Decision " + ofToString(decisionSecs) + "s", (float)ofGetWidth() * 0.5f, barY - 12.0f * uiScale, 0.85f * uiScale, whiteA, 2, outA);
 	}
 
-	drawPixelTextCentered(titleFont, header, (float)ofGetWidth() * 0.5f, titleY, 1.15f * uiScale, whiteA, 2, outA);
+	drawHudFittedTextCentered(titleFont, header, (float)ofGetWidth() * 0.5f, titleY, 1.15f * uiScale, (float)ofGetWidth() * 0.86f, std::max(20.0f, 44.0f * uiScale), whiteA, 2, outA, false);
 	if (!subText.empty()) {
-		drawPixelTextCentered(uiFont, subText, (float)ofGetWidth() * 0.5f, subY, 1.0f * uiScale, subA, 2, outA);
+		drawHudFittedTextCentered(uiFont, subText, (float)ofGetWidth() * 0.5f, subY, 1.0f * uiScale, (float)ofGetWidth() * 0.84f, std::max(16.0f, 30.0f * uiScale), subA, 2, outA, false);
 	}
 
 	int mx = ofGetMouseX();
@@ -19304,16 +19407,7 @@ void ofApp::draw() {
 					msg = "Kobold: Choose adjacent empty tile (" + ofToString(koboldsRemainingToPlace) + " left)";
 				}
 				if (!msg.empty()) {
-					ofRectangle bbox = titleFont.getStringBoundingBox(msg, 0, 0);
-					float tx = (ofGetWidth() / 2.0f) - (bbox.width / 2.0f);
-					float ty = ofGetHeight() * 0.12f;
-					ofSetColor(0, 0, 0, 255);
-					SafeDrawText(titleFont, msg, tx + 2, ty + 2);
-					SafeDrawText(titleFont, msg, tx - 2, ty - 2);
-					SafeDrawText(titleFont, msg, tx + 2, ty - 2);
-					SafeDrawText(titleFont, msg, tx - 2, ty + 2);
-					ofSetColor(ofColor::white);
-					SafeDrawText(titleFont, msg, tx, ty);
+					drawInstructionText(msg);
 				}
 			}
 
@@ -19354,13 +19448,14 @@ void ofApp::draw() {
 				if (!msg.empty()) drawInstructionText(msg);
 
 				if (opponentDecisionTimerActive) {
+					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
 					float elapsed = (float)((int)(simulationFrame - opponentDecisionStartFrame));
 					float remaining = std::max(0.0f, (float)opponentDecisionDurationFrames - elapsed);
 					float pct = (opponentDecisionDurationFrames > 0) ? (remaining / (float)opponentDecisionDurationFrames) : 0.0f;
-					float barW = 240.0f * scale;
-					float barH = 12.0f * scale;
-					float barX = ofGetWidth() * 0.5f - barW * 0.5f;
-					float barY = ofGetHeight() * 0.25f + 25.0f * scale;
+					float barW = std::clamp(240.0f * L.hudU, 150.0f, L.w * 0.40f);
+					float barH = std::clamp(12.0f * L.hudU, 8.0f, 16.0f);
+					float barX = L.w * 0.5f - barW * 0.5f;
+					float barY = L.decisionBarY;
 
 					ofSetColor(20, 20, 30, 220);
 					ofDrawRectRounded(barX - 4.0f, barY - 4.0f, barW + 8.0f, barH + 8.0f, 6.0f);
@@ -19372,33 +19467,29 @@ void ofApp::draw() {
 
 					int secs = (int)std::ceil(remaining / turnTimerFramesPerSecond);
 					std::string decisionText = _L("UI_DECISION", "Decision ") + ofToString(secs) + "s";
-					drawPixelTextCentered(uiFont, decisionText, ofGetWidth() * 0.5f, barY + barH + 14.0f * scale, 1.0f * scale, ofColor::white, 2, ofColor::black);
+					drawHudFittedTextCentered(uiFont, decisionText, L.w * 0.5f, barY + barH + std::max(10.0f, 14.0f * L.hudU), 0.90f * L.hudU * L.uiPref, barW + 80.0f, 24.0f, ofColor::white, 2, ofColor::black);
 				}
 			}
 
 			// --- DICE ROLL RESULT TEXT ---
-			if (!diceRollResultText.empty() && (ofGetElapsedTimef() - diceRollResultStartTime) < 5.0f) {
-				ofRectangle bbox = titleFont.getStringBoundingBox(diceRollResultText, 0, 0);
-				float tx = (ofGetWidth() / 2.0f) - (bbox.width / 2.0f);
-				float ty = ofGetHeight() * 0.25f;
-				ofSetColor(0, 0, 0, 255);
-				SafeDrawText(titleFont, diceRollResultText, tx + 2, ty + 2);
-				ofSetColor(ofColor::gold);
-				SafeDrawText(titleFont, diceRollResultText, tx, ty);
+			if (!diceRollResultText.empty() && (ofGetElapsedTimef() - diceRollResultStartTime) < diceRollResultDuration) {
+				GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+				float resY = opponentDecisionTimerActive ? (L.decisionBarY + std::max(44.0f, 58.0f * L.hudU)) : L.diceResultY;
+				drawHudFittedTextCentered(titleFont, diceRollResultText, L.w * 0.5f, resY, 0.95f * L.hudU * L.uiPref, L.maxBannerW, std::max(18.0f, 38.0f * L.hudU), ofColor::gold, 2, ofColor::black, true, ofColor(16, 18, 28, 178), ofColor(255, 215, 0, 155));
 			}
 
 			// --- TURN START BANNER ---
 			if (!turnBannerText.empty()) {
 				float bannerElapsed = ofGetElapsedTimef() - turnBannerStartTime;
 				if (bannerElapsed < 1.6f) {
+					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
 					float t = bannerElapsed / 1.6f;
 					float alpha = (t < 0.2f) ? (t / 0.2f) : ((t > 0.8f) ? (1.0f - (t - 0.8f) / 0.2f) : 1.0f);
-					float scale = 1.8f + 0.2f * sin(t * PI);
+					float bannerSc = (1.55f + 0.16f * sin(t * PI)) * L.hudU * L.uiPref;
 
 					ofColor c = turnBannerColor;
 					c.a = (int)(alpha * 255.0f);
-
-					drawPixelTextCentered(titleFont, turnBannerText, ofGetWidth() / 2.0f, ofGetHeight() * 0.38f, scale, c, 3, ofColor(0, 0, 0, (int)(alpha * 220.0f)));
+					drawHudFittedTextCentered(titleFont, turnBannerText, L.w * 0.5f, L.turnBannerY, bannerSc, L.maxBannerW, std::max(28.0f, 84.0f * L.hudU), c, 3, ofColor(0, 0, 0, (int)(alpha * 220.0f)));
 				}
 			}
 
@@ -19415,17 +19506,13 @@ void ofApp::draw() {
 			if (currentPlayerIndex != -1 && !players.empty()) {
 				Player & currentPlayer = players[currentPlayerIndex];
 				if (currentPlayer.bonusTurns > 0) {
+					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
 					string msg = "Extra Turns: " + ofToString(currentPlayer.bonusTurns);
-					ofRectangle bbox = titleFont.getStringBoundingBox(msg, 0, 0);
-					float tx = endTurnButtonRect.getRight() + 20 * scale;
-					float ty = endTurnButtonRect.getCenter().y + bbox.height / 2;
-					ofSetColor(0, 0, 0, 255);
-					SafeDrawText(titleFont, msg, tx + 2, ty + 2);
-					SafeDrawText(titleFont, msg, tx - 2, ty - 2);
-					SafeDrawText(titleFont, msg, tx + 2, ty - 2);
-					SafeDrawText(titleFont, msg, tx - 2, ty + 2);
-					ofSetColor(ofColor::white);
-					SafeDrawText(titleFont, msg, tx, ty);
+					float maxExtraW = std::max(80.0f, (L.w - endTurnButtonRect.getRight()) - 24.0f);
+					float extraSc = fitHudTextScale(titleFont, msg, 0.78f * L.hudU * L.uiPref, maxExtraW, std::max(16.0f, endTurnButtonRect.height * 0.65f));
+					ofRectangle eb = titleFont.getStringBoundingBox(msg, 0, 0);
+					float ecx = endTurnButtonRect.getRight() + 14.0f + (eb.width * extraSc * 0.5f);
+					drawHudFittedTextCentered(titleFont, msg, ecx, endTurnButtonRect.getCenter().y, extraSc, maxExtraW, std::max(16.0f, endTurnButtonRect.height * 0.70f), ofColor::white, 2, ofColor::black);
 				}
 			}
 
@@ -19445,10 +19532,8 @@ void ofApp::draw() {
 					}
 				}
 				if (anyDiceVisible) {
-					ofPushMatrix();
-					float fixedY = (20 * scale) + (60 * scale) + (50 * scale);
-					drawDiceLabel(currentDiceLabel, ofColor(255, 215, 0), fixedY);
-					ofPopMatrix();
+					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+					drawDiceLabel(currentDiceLabel, ofColor(255, 215, 0), L.diceLabelY);
 				}
 			}
 
@@ -20910,6 +20995,265 @@ static void drawBookSectionUnderline(const ofTrueTypeFont & font, const std::str
 	yPos = lineY + (font.getLineHeight() * nextTextScale * 0.85f) + 8.0f;
 }
 
+// ==============================================================================
+// --- SHARED ILLUMINATED GRIMOIRE UI HELPERS ---
+// ==============================================================================
+static const ofColor kBookInk(34, 24, 18);
+static const ofColor kBookInkMuted(96, 78, 60);
+static const ofColor kBookGold(168, 122, 42);
+static const ofColor kBookGoldBright(212, 168, 72);
+static const ofColor kBookCrimson(138, 36, 26);
+
+static inline float getBookUnit(const BookPageArea & pa) {
+	return std::clamp(std::min(pa.leftPage.width, pa.leftPage.height) / 290.0f, 0.55f, 1.85f);
+}
+
+static inline float getBookUiPref() {
+	return std::clamp(g_settingsUIScale, 0.70f, 1.35f);
+}
+
+// Respects UI scale preference, NEVER rounds up past (maxW, maxH),
+// and drops below 0.5x when space is tight so text never overflows the parchment.
+static float fitBookTextScale(const ofTrueTypeFont & font, const std::string & text, float desiredScale, float maxW, float maxH) {
+	if (text.empty() || !font.isLoaded()) return 0.5f;
+	ofRectangle b = font.getStringBoundingBox(text, 0, 0);
+	float s = desiredScale;
+	if (b.width > 0.0f && maxW > 0.0f) s = std::min(s, maxW / b.width);
+	if (b.height > 0.0f && maxH > 0.0f) s = std::min(s, maxH / b.height);
+	if (s >= 0.5f) {
+		return std::max(0.5f, std::floor(s * 8.0f) / 8.0f);
+	}
+	return std::max(0.22f, s);
+}
+
+static void drawBookTextFittedCentered(const ofTrueTypeFont & font, const std::string & text, float cx, float cy, float scale, const ofColor & col, int outlinePx = 0, const ofColor & outlineCol = ofColor::black) {
+	if (!g_renderText || text.empty() || !font.isLoaded()) return;
+	ofRectangle b = font.getStringBoundingBox(text, 0, 0);
+	float bx = std::round(cx - (b.x + b.width * 0.5f) * scale);
+	float by = std::round(cy - (b.y + b.height * 0.5f) * scale);
+	TEXT_PASS_BEGIN()
+	ofPushMatrix();
+	ofTranslate(bx, by);
+	ofScale(scale, scale);
+	if (outlinePx > 0) {
+		ofSetColor(outlineCol);
+		int offsets[8][2] = { { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 }, { 1, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 } };
+		for (auto & off : offsets) {
+			font.drawString(text, (float)(off[0] * outlinePx), (float)(off[1] * outlinePx));
+		}
+	}
+	ofSetColor(col);
+	font.drawString(text, 0, 0);
+	ofPopMatrix();
+	TEXT_PASS_END()
+}
+
+static void drawBookTextFittedLeft(const ofTrueTypeFont & font, const std::string & text, float leftX, float cy, float scale, const ofColor & col) {
+	if (!g_renderText || text.empty() || !font.isLoaded()) return;
+	ofRectangle b = font.getStringBoundingBox(text, 0, 0);
+	float bx = std::round(leftX - b.x * scale);
+	float by = std::round(cy - (b.y + b.height * 0.5f) * scale);
+	TEXT_PASS_BEGIN()
+	ofPushMatrix();
+	ofTranslate(bx, by);
+	ofScale(scale, scale);
+	ofSetColor(col);
+	font.drawString(text, 0, 0);
+	ofPopMatrix();
+	TEXT_PASS_END()
+}
+
+static void drawBookTextFittedRight(const ofTrueTypeFont & font, const std::string & text, float rightX, float cy, float scale, const ofColor & col) {
+	if (!g_renderText || text.empty() || !font.isLoaded()) return;
+	ofRectangle b = font.getStringBoundingBox(text, 0, 0);
+	float bx = std::round(rightX - (b.x + b.width) * scale);
+	float by = std::round(cy - (b.y + b.height * 0.5f) * scale);
+	TEXT_PASS_BEGIN()
+	ofPushMatrix();
+	ofTranslate(bx, by);
+	ofScale(scale, scale);
+	ofSetColor(col);
+	font.drawString(text, 0, 0);
+	ofPopMatrix();
+	TEXT_PASS_END()
+}
+
+static void drawBookDiamond(float cx, float cy, float r, const ofColor & fillCol, const ofColor & borderCol, float borderW = 1.0f) {
+	ofSetColor(fillCol);
+	ofDrawTriangle(cx, cy - r, cx + r, cy, cx - r, cy);
+	ofDrawTriangle(cx, cy + r, cx + r, cy, cx - r, cy);
+	if (borderW > 0.0f && borderCol.a > 0) {
+		ofSetColor(borderCol);
+		ofSetLineWidth(borderW);
+		ofDrawLine(cx, cy - r, cx + r, cy);
+		ofDrawLine(cx + r, cy, cx, cy + r);
+		ofDrawLine(cx, cy + r, cx - r, cy);
+		ofDrawLine(cx - r, cy, cx, cy - r);
+	}
+}
+
+static void drawBookOrnamentRule(float cx, float y, float halfW, float u, const ofColor & lineCol, const ofColor & gemCol) {
+	float gap = std::max(4.0f, 6.5f * u);
+	ofSetColor(lineCol);
+	ofSetLineWidth(std::max(1.0f, 1.4f * u));
+	if (halfW > gap + 2.0f) {
+		ofDrawLine(cx - halfW, y, cx - gap, y);
+		ofDrawLine(cx + gap, y, cx + halfW, y);
+	}
+	drawBookDiamond(cx, y, std::max(2.2f, 3.6f * u), gemCol, kBookInk, std::max(0.8f, 1.0f * u));
+	drawBookDiamond(cx - halfW, y, std::max(1.4f, 2.0f * u), lineCol, ofColor(0, 0, 0, 0), 0.0f);
+	drawBookDiamond(cx + halfW, y, std::max(1.4f, 2.0f * u), lineCol, ofColor(0, 0, 0, 0), 0.0f);
+}
+
+static void drawBookPageFrame(const ofRectangle & page, float u) {
+	float outerPad = std::max(2.0f, 3.5f * u);
+	float innerPad = outerPad + std::max(2.5f, 4.0f * u);
+	ofRectangle outer(page.x + outerPad, page.y + outerPad, page.width - outerPad * 2.0f, page.height - outerPad * 2.0f);
+	ofRectangle inner(page.x + innerPad, page.y + innerPad, page.width - innerPad * 2.0f, page.height - innerPad * 2.0f);
+
+	ofNoFill();
+	ofSetLineWidth(std::max(1.0f, 1.5f * u));
+	ofSetColor(kBookInk, 85);
+	ofDrawRectRounded(outer, std::max(2.0f, 4.0f * u));
+
+	ofSetLineWidth(std::max(0.8f, 1.0f * u));
+	ofSetColor(kBookGold, 118);
+	ofDrawRectRounded(inner, std::max(1.5f, 3.0f * u));
+	ofFill();
+
+	float cr = std::max(2.0f, 3.0f * u);
+	drawBookDiamond(outer.x, outer.y, cr, kBookGoldBright, kBookInk, 0.9f);
+	drawBookDiamond(outer.getRight(), outer.y, cr, kBookGoldBright, kBookInk, 0.9f);
+	drawBookDiamond(outer.x, outer.getBottom(), cr, kBookGoldBright, kBookInk, 0.9f);
+	drawBookDiamond(outer.getRight(), outer.getBottom(), cr, kBookGoldBright, kBookInk, 0.9f);
+}
+
+// Styled header with underline + small diamond ornament; advances yPos cleanly.
+static void drawBookSectionHeaderBar(const ofTrueTypeFont & font, const std::string & title, float x, float w, float & yPos, float h, float u, float uiPref, const ofColor & gemCol = kBookCrimson, bool centered = false) {
+	float sc = fitBookTextScale(font, title, (centered ? 1.32f : 1.08f) * u * uiPref, w * (centered ? 0.88f : 0.96f), h * 0.72f);
+	if (centered) {
+		drawBookTextFittedCentered(font, title, x + w * 0.5f, yPos + h * 0.36f, sc, kBookInk);
+		drawBookOrnamentRule(x + w * 0.5f, yPos + h * 0.84f, w * 0.44f, u, ofColor(kBookInk, 120), gemCol);
+	} else {
+		drawBookTextFittedLeft(font, title, x + std::max(2.0f, 4.0f * u), yPos + h * 0.38f, sc, kBookInk);
+		float ruleY = yPos + h * 0.84f;
+		ofSetColor(kBookInk, 125);
+		ofSetLineWidth(std::max(1.0f, 1.4f * u));
+		ofDrawLine(x, ruleY, x + w, ruleY);
+		drawBookDiamond(x + std::max(2.0f, 3.0f * u), ruleY, std::max(2.0f, 3.0f * u), gemCol, kBookInk, 0.8f);
+	}
+	yPos += h + std::max(4.0f, 6.0f * u);
+}
+
+static void drawBookCard(const ofRectangle & r, float u, bool hov, bool selected, const ofColor & accentCol = kBookGold, const ofColor & activeFill = ofColor(244, 228, 186, 210)) {
+	float cr = std::max(2.0f, 4.5f * u);
+	ofSetColor(kBookInk, (hov || selected) ? 44 : 22);
+	ofDrawRectRounded(r.x + 1.0f, r.y + 1.5f, r.width, r.height, cr);
+
+	if (selected) {
+		ofSetColor(activeFill);
+	} else if (hov) {
+		ofSetColor(250, 238, 204, 220);
+	} else {
+		ofSetColor(246, 234, 198, 145);
+	}
+	ofDrawRectRounded(r, cr);
+
+	ofNoFill();
+	ofSetLineWidth((selected || hov) ? std::max(1.3f, 1.8f * u) : std::max(0.9f, 1.2f * u));
+	ofSetColor(selected ? kBookInk : ofColor(kBookInk, hov ? 210 : 145));
+	ofDrawRectRounded(r, cr);
+	if (selected || hov) {
+		float bi = std::max(1.8f, 2.4f * u);
+		if (r.width > bi * 3.0f && r.height > bi * 3.0f) {
+			ofSetLineWidth(std::max(0.7f, 0.9f * u));
+			ofSetColor(selected ? accentCol : kBookGoldBright, 175);
+			ofDrawRectRounded(r.x + bi, r.y + bi, r.width - bi * 2.0f, r.height - bi * 2.0f, std::max(1.0f, 2.5f * u));
+		}
+	}
+	ofFill();
+}
+
+static void drawBookStyledStepperRow(const ofTrueTypeFont & font, const std::string & label, ofRectangle & leftB, ofRectangle & rightB, float x, float w, float y, float h, float u, float uiPref, int mx, int my, bool enabled = true) {
+	float arrowW = std::clamp(h * 0.95f, 18.0f, 32.0f);
+	ofRectangle rowR(x, y, w, h);
+	leftB.set(x, y, arrowW, h);
+	rightB.set(x + w - arrowW, y, arrowW, h);
+	bool hovL = enabled && leftB.inside(mx, my);
+	bool hovR = enabled && rightB.inside(mx, my);
+
+	drawBookCard(rowR, u, hovL || hovR, false, kBookGold);
+
+	// Subtle arrow dividers
+	ofSetColor(kBookInk, 65);
+	ofSetLineWidth(1.0f);
+	ofDrawLine(leftB.getRight(), leftB.y + 3.0f, leftB.getRight(), leftB.getBottom() - 3.0f);
+	ofDrawLine(rightB.x, rightB.y + 3.0f, rightB.x, rightB.getBottom() - 3.0f);
+
+	if (hovL) {
+		ofSetColor(kBookGold, 75);
+		ofDrawRectRounded(leftB, std::max(2.0f, 3.5f * u));
+	}
+	if (hovR) {
+		ofSetColor(kBookGold, 75);
+		ofDrawRectRounded(rightB, std::max(2.0f, 3.5f * u));
+	}
+
+	float arrowSc = fitBookTextScale(font, "<", 0.95f * u * uiPref, arrowW * 0.72f, h * 0.72f);
+	ofColor arrowColL = !enabled ? ofColor(kBookInkMuted, 130) : (hovL ? kBookCrimson : kBookInk);
+	ofColor arrowColR = !enabled ? ofColor(kBookInkMuted, 130) : (hovR ? kBookCrimson : kBookInk);
+	drawBookTextFittedCentered(font, "<", leftB.getCenter().x, leftB.getCenter().y, arrowSc, arrowColL);
+	drawBookTextFittedCentered(font, ">", rightB.getCenter().x, rightB.getCenter().y, arrowSc, arrowColR);
+
+	float labelMaxW = std::max(16.0f, w - arrowW * 2.0f - 8.0f);
+	float labelSc = fitBookTextScale(font, label, 0.88f * u * uiPref, labelMaxW, h * 0.68f);
+	drawBookTextFittedCentered(font, label, rowR.getCenter().x, rowR.getCenter().y, labelSc, enabled ? kBookInk : kBookInkMuted);
+}
+
+static void drawBookStyledToggleRow(const ofTrueTypeFont & font, const std::string & label, ofRectangle & rect, float x, float w, float y, float h, float u, float uiPref, int mx, int my, bool isOn, const ofColor & onColor = ofColor(42, 118, 52)) {
+	rect.set(x, y, w, h);
+	bool hov = rect.inside(mx, my);
+	ofColor onFill(onColor.r, onColor.g, onColor.b, hov ? 68 : 44);
+	drawBookCard(rect, u, hov, isOn, onColor, ofColor(224, 236, 212, 210));
+	if (isOn) {
+		ofSetColor(onFill);
+		ofDrawRectRounded(rect, std::max(2.0f, 4.5f * u));
+	}
+	float labelSc = fitBookTextScale(font, label, 0.88f * u * uiPref, std::max(16.0f, w - 12.0f), h * 0.68f);
+	drawBookTextFittedCentered(font, label, rect.getCenter().x, rect.getCenter().y, labelSc, isOn ? ofColor(24, 62, 28) : kBookInk);
+}
+
+static void drawBookActionButton(const ofTrueTypeFont & font, const std::string & label, ofRectangle & rect, float u, float uiPref, int mx, int my, const ofColor & accentCol, bool enabled = true, float desiredScale = 1.05f) {
+	bool hov = enabled && rect.inside(mx, my);
+	float cr = std::max(2.5f, 5.0f * u);
+	ofSetColor(kBookInk, hov ? 48 : 26);
+	ofDrawRectRounded(rect.x + 1.5f, rect.y + 2.0f, rect.width, rect.height, cr);
+
+	if (!enabled) {
+		ofSetColor(145, 138, 128, 70);
+	} else {
+		ofSetColor(accentCol, hov ? 85 : 50);
+	}
+	ofDrawRectRounded(rect, cr);
+
+	ofNoFill();
+	ofSetLineWidth(hov ? std::max(1.5f, 2.2f * u) : std::max(1.1f, 1.6f * u));
+	ofSetColor(enabled ? kBookInk : ofColor(kBookInkMuted, 135));
+	ofDrawRectRounded(rect, cr);
+	if (enabled) {
+		float bi = std::max(1.8f, 2.4f * u);
+		if (rect.width > bi * 3.0f && rect.height > bi * 3.0f) {
+			ofSetLineWidth(std::max(0.7f, 0.9f * u));
+			ofSetColor(hov ? kBookGoldBright : accentCol, 195);
+			ofDrawRectRounded(rect.x + bi, rect.y + bi, rect.width - bi * 2.0f, rect.height - bi * 2.0f, std::max(1.5f, 3.0f * u));
+		}
+	}
+	ofFill();
+
+	float sc = fitBookTextScale(font, label, desiredScale * u * uiPref, std::max(16.0f, rect.width - 14.0f), rect.height * 0.68f);
+	drawBookTextFittedCentered(font, label, rect.getCenter().x, rect.getCenter().y, sc, enabled ? kBookInk : kBookInkMuted);
+}
+
 void ofApp::draw2DMenuBackground() {
 	if (g_isSecondPass) return;
 
@@ -21090,18 +21434,72 @@ void ofApp::draw2DMenuBackground() {
 			}
 		}
 
-		// Compute uniform text scale based on the widest label ("Options") and extended width (frame 7)
-		float uniformTextScale = 1.25f;
+		// Measure solid ribbon center & height for each row from the sprite pixels so text is dead-center
+		static bool s_bookmarkSolidMeasured = false;
+		static float s_bookmarkSolidCxFrac[6] = { 0.46f, 0.46f, 0.48f, 0.46f, 0.46f, 0.46f };
+		static float s_bookmarkSolidCyFrac[6] = { 0.32f, 0.47f, 0.62f, 0.50f, 0.52f, 0.66f };
+		static float s_bookmarkSolidHFrac[6] = { 0.68f, 0.68f, 0.68f, 0.68f, 0.68f, 0.68f };
+		if (!s_bookmarkSolidMeasured && s_bookmarksImg.isAllocated()) {
+			const ofPixels & pix = s_bookmarksImg.getPixels();
+			int imgH = pix.getHeight();
+			for (int r = 0; r < 6; ++r) {
+				const BookmarkSpriteSlice & sl = s_bookmarkSlices[r][7];
+				if (sl.w <= 0) continue;
+				int y0 = std::max(0, (int)std::floor(r * srcRowH));
+				int y1 = std::min(imgH, (int)std::ceil((r + 1) * srcRowH));
+				int maxColH = 0;
+				std::vector<std::tuple<int, int, int, int>> cols;
+				for (int x = sl.x; x < sl.x + sl.w && x < (int)pix.getWidth(); ++x) {
+					int minY = -1, maxY = -1;
+					for (int y = y0; y < y1; ++y) {
+						if (pix.getColor(x, y).a > 180) {
+							if (minY < 0) minY = y;
+							maxY = y;
+						}
+					}
+					if (minY >= 0) {
+						int ch = maxY - minY + 1;
+						if (ch > maxColH) maxColH = ch;
+						cols.emplace_back(x - sl.x, minY - y0, maxY - y0, ch);
+					}
+				}
+				if (maxColH > 0) {
+					int sx0 = sl.w, sx1 = 0, sy0 = (int)srcRowH, sy1 = 0;
+					for (auto & c : cols) {
+						if (std::get<3>(c) >= maxColH - 1) {
+							sx0 = std::min(sx0, std::get<0>(c));
+							sx1 = std::max(sx1, std::get<0>(c));
+							sy0 = std::min(sy0, std::get<1>(c));
+							sy1 = std::max(sy1, std::get<2>(c));
+						}
+					}
+					if (sx1 >= sx0 && sy1 >= sy0) {
+						s_bookmarkSolidCxFrac[r] = ((sx0 + sx1 + 1) * 0.5f) / (float)sl.w;
+						s_bookmarkSolidCyFrac[r] = ((sy0 + sy1 + 1) * 0.5f) / srcRowH;
+						s_bookmarkSolidHFrac[r] = (float)(sy1 - sy0 + 1) / srcRowH;
+					}
+				}
+			}
+			s_bookmarkSolidMeasured = true;
+		}
+
+		// Compute uniform text scale based on the widest label ("Options") and solid ribbon height
+		float uniformTextScale = 1.25f * std::clamp(g_settingsUIScale, 0.75f, 1.25f);
 		{
 			float maxRibbonW = std::round((float)s_bookmarkSlices[0][7].w * scaleMultiplier);
-			float maxAllowedW = maxRibbonW * 0.76f;
-			float maxAllowedH = rowH * 0.68f;
+			float maxAllowedW = std::max(1.0f, maxRibbonW * 0.76f);
+			float maxAllowedH = std::max(1.0f, rowH * 0.56f);
 			for (int i = startTabIdx; i < 5; ++i) {
 				ofRectangle tb = uiFont.getStringBoundingBox(tabs[i].label, 0, 0);
 				if (tb.width > 0.0f) uniformTextScale = std::min(uniformTextScale, maxAllowedW / tb.width);
-				if (tb.height > 0.0f) uniformTextScale = std::min(uniformTextScale, maxAllowedH / tb.height);
+				float thisH = std::max(1.0f, rowH * s_bookmarkSolidHFrac[tabs[i].row] * 0.74f);
+				if (tb.height > 0.0f) uniformTextScale = std::min(uniformTextScale, std::min(maxAllowedH, thisH) / tb.height);
 			}
-			uniformTextScale = std::max(0.80f, uniformTextScale);
+			if (uniformTextScale >= 0.5f) {
+				uniformTextScale = std::max(0.5f, std::floor(uniformTextScale * 8.0f) / 8.0f);
+			} else {
+				uniformTextScale = std::max(0.25f, uniformTextScale);
+			}
 		}
 
 		// Draw each active bookmark using its exact cropped sprite slice
@@ -21110,19 +21508,21 @@ void ofApp::draw2DMenuBackground() {
 			ofSetColor(thisHovered ? ofColor(255, 255, 255, 255) : ofColor(220, 220, 220, 255));
 
 			int curCol = std::clamp((int)std::round(s_bookmarkAnimFrame[i]), 0, 7);
-			const BookmarkSpriteSlice & slice = s_bookmarkSlices[tabs[i].row][curCol];
+			int rowIdx = tabs[i].row;
+			const BookmarkSpriteSlice & slice = s_bookmarkSlices[rowIdx][curCol];
 
-			float tabDrawX = getBookmarkAnchorLeftX(tabs[i].row);
-			float tabDrawY = std::round(dstY + ((float)tabs[i].row * rowH));
+			float tabDrawX = getBookmarkAnchorLeftX(rowIdx);
+			float tabDrawY = std::round(dstY + ((float)rowIdx * rowH));
 			float tabDrawW = std::round((float)slice.w * scaleMultiplier);
 
 			s_bookmarksImg.drawSubsection(tabDrawX, tabDrawY, tabDrawW, rowH, (float)slice.x, tabs[i].srcY, (float)slice.w, srcRowH);
 
-			// Centered larger text inside the solid portion of the extended bookmark
+			// Dead-centered text inside the actual opaque body of each extended ribbon
 			if (s_bookmarkAnimFrame[i] >= 6.2f && (s_bookState == BOOK_IDLE_OPEN || s_bookState == BOOK_TURNING_LEFT || s_bookState == BOOK_TURNING_RIGHT)) {
-				float tabCenterX = tabDrawX + (tabDrawW * 0.45f);
-				float tabCenterY = tabDrawY + (rowH * 0.50f);
-				drawPixelTextCentered(uiFont, tabs[i].label, tabCenterX, tabCenterY, uniformTextScale, ofColor::white, 2, ofColor::black);
+				float tabCenterX = tabDrawX + (tabDrawW * s_bookmarkSolidCxFrac[rowIdx]);
+				float tabCenterY = tabDrawY + (rowH * s_bookmarkSolidCyFrac[rowIdx]);
+				int outlinePx = (uniformTextScale >= 0.70f) ? 2 : 1;
+				drawBookTextFittedCentered(uiFont, tabs[i].label, tabCenterX, tabCenterY, uniformTextScale, ofColor::white, outlinePx, ofColor::black);
 			}
 		}
 
@@ -21302,50 +21702,197 @@ void ofApp::drawMainMenu() {
 	}
 
 	BookPageArea pa = getBookPageArea();
-	ofColor ink(25, 22, 20);
-	int mx = ofGetMouseX();
-	int my = ofGetMouseY();
+	const int mx = ofGetMouseX();
+	const int my = ofGetMouseY();
 
+	// Illuminated grimoire palette (warm sepia, aged gold, deep crimson, parchment tint)
+	const ofColor ink(34, 24, 18);
+	const ofColor inkMuted(96, 78, 60);
+	const ofColor gold(168, 122, 42);
+	const ofColor goldBright(212, 168, 72);
+	const ofColor crimson(138, 36, 26);
+
+	// Proportional unit relative to page size so everything scales cleanly from tiny windows to 4K
+	const float pageMinDim = std::min(pa.leftPage.width, pa.leftPage.height);
+	const float u = std::clamp(pageMinDim / 290.0f, 0.55f, 1.85f);
+	const float uiPref = std::clamp(g_settingsUIScale, 0.70f, 1.35f);
+
+	// Safe text-fit helper: respects UI scale preference, NEVER rounds up past (maxW, maxH),
+	// and can drop below 0.5x when space is very tight so text never spills off the parchment.
+	auto computeFitScale = [&](const std::string & text, float desiredScale, float maxW, float maxH) -> float {
+		if (text.empty() || !uiFont.isLoaded()) return 0.5f;
+		ofRectangle b = uiFont.getStringBoundingBox(text, 0, 0);
+		float s = desiredScale;
+		if (b.width > 0.0f && maxW > 0.0f) s = std::min(s, maxW / b.width);
+		if (b.height > 0.0f && maxH > 0.0f) s = std::min(s, maxH / b.height);
+		if (s >= 0.5f) {
+			return std::max(0.5f, std::floor(s * 8.0f) / 8.0f);
+		}
+		return std::max(0.22f, s);
+	};
+
+	auto drawFittedTextCentered = [&](const std::string & text, float cx, float cy, float scale, const ofColor & col, int outlinePx = 0, const ofColor & outlineCol = ofColor::black) {
+		if (!g_renderText || text.empty() || !uiFont.isLoaded()) return;
+		ofRectangle b = uiFont.getStringBoundingBox(text, 0, 0);
+		float bx = std::round(cx - (b.x + b.width * 0.5f) * scale);
+		float by = std::round(cy - (b.y + b.height * 0.5f) * scale);
+		TEXT_PASS_BEGIN()
+		ofPushMatrix();
+		ofTranslate(bx, by);
+		ofScale(scale, scale);
+		if (outlinePx > 0) {
+			ofSetColor(outlineCol);
+			int offsets[8][2] = { { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 }, { 1, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 } };
+			for (auto & off : offsets) {
+				uiFont.drawString(text, (float)(off[0] * outlinePx), (float)(off[1] * outlinePx));
+			}
+		}
+		ofSetColor(col);
+		uiFont.drawString(text, 0, 0);
+		ofPopMatrix();
+		TEXT_PASS_END()
+	};
+
+	auto drawFittedTextLeft = [&](const std::string & text, float leftX, float cy, float scale, const ofColor & col) {
+		if (!g_renderText || text.empty() || !uiFont.isLoaded()) return;
+		ofRectangle b = uiFont.getStringBoundingBox(text, 0, 0);
+		float bx = std::round(leftX - b.x * scale);
+		float by = std::round(cy - (b.y + b.height * 0.5f) * scale);
+		TEXT_PASS_BEGIN()
+		ofPushMatrix();
+		ofTranslate(bx, by);
+		ofScale(scale, scale);
+		ofSetColor(col);
+		uiFont.drawString(text, 0, 0);
+		ofPopMatrix();
+		TEXT_PASS_END()
+	};
+
+	auto drawDiamond = [&](float cx, float cy, float r, const ofColor & fillCol, const ofColor & borderCol, float borderW = 1.0f) {
+		ofSetColor(fillCol);
+		ofDrawTriangle(cx, cy - r, cx + r, cy, cx - r, cy);
+		ofDrawTriangle(cx, cy + r, cx + r, cy, cx - r, cy);
+		if (borderW > 0.0f && borderCol.a > 0) {
+			ofSetColor(borderCol);
+			ofSetLineWidth(borderW);
+			ofDrawLine(cx, cy - r, cx + r, cy);
+			ofDrawLine(cx + r, cy, cx, cy + r);
+			ofDrawLine(cx, cy + r, cx - r, cy);
+			ofDrawLine(cx - r, cy, cx, cy - r);
+		}
+	};
+
+	auto drawOrnamentRule = [&](float cx, float y, float halfW, const ofColor & lineCol, const ofColor & gemCol) {
+		float gap = std::max(4.0f, 7.0f * u);
+		ofSetColor(lineCol);
+		ofSetLineWidth(std::max(1.0f, 1.5f * u));
+		ofDrawLine(cx - halfW, y, cx - gap, y);
+		ofDrawLine(cx + gap, y, cx + halfW, y);
+		drawDiamond(cx, y, std::max(2.5f, 4.0f * u), gemCol, ink, std::max(0.8f, 1.0f * u));
+		drawDiamond(cx - halfW, y, std::max(1.5f, 2.2f * u), lineCol, ofColor(0, 0, 0, 0), 0.0f);
+		drawDiamond(cx + halfW, y, std::max(1.5f, 2.2f * u), lineCol, ofColor(0, 0, 0, 0), 0.0f);
+	};
+
+	auto drawPageFrame = [&](const ofRectangle & page) {
+		float outerPad = std::max(2.0f, 4.0f * u);
+		float innerPad = outerPad + std::max(3.0f, 4.5f * u);
+		ofRectangle outer(page.x + outerPad, page.y + outerPad, page.width - outerPad * 2.0f, page.height - outerPad * 2.0f);
+		ofRectangle inner(page.x + innerPad, page.y + innerPad, page.width - innerPad * 2.0f, page.height - innerPad * 2.0f);
+
+		ofNoFill();
+		ofSetLineWidth(std::max(1.0f, 1.6f * u));
+		ofSetColor(ink, 85);
+		ofDrawRectRounded(outer, std::max(2.0f, 4.0f * u));
+
+		ofSetLineWidth(std::max(0.8f, 1.0f * u));
+		ofSetColor(gold, 120);
+		ofDrawRectRounded(inner, std::max(1.5f, 3.0f * u));
+		ofFill();
+
+		// Corner diamond flourishes
+		float cr = std::max(2.0f, 3.2f * u);
+		drawDiamond(outer.x, outer.y, cr, goldBright, ink, 0.9f);
+		drawDiamond(outer.getRight(), outer.y, cr, goldBright, ink, 0.9f);
+		drawDiamond(outer.x, outer.getBottom(), cr, goldBright, ink, 0.9f);
+		drawDiamond(outer.getRight(), outer.getBottom(), cr, goldBright, ink, 0.9f);
+	};
+
+	// Subtle hover pulse
+	float pulse = 0.5f + 0.5f * std::sin(ofGetElapsedTimef() * 3.5f);
+
+	// Draw matching illuminated borders on both pages
+	drawPageFrame(pa.leftPage);
+	drawPageFrame(pa.rightPage);
+
+	// =========================================================================
+	// LEFT PAGE: ILLUMINATED TITLE FOLIO + RANK & ELO CREST + EDITION FOOTER
+	// =========================================================================
 	if (!s_mainMenuTitleImg.isAllocated()) {
 		loadMainMenuTitleImg();
 	}
 
-	// =========================================================================
-	// LEFT PAGE: TITLE IMAGE + RANK & ELO BADGE + BUILD DATE / VERSION
-	// =========================================================================
-	float titleAreaTop = pa.leftPage.y + 12.0f;
-	float titleMaxH = pa.leftPage.height * 0.62f;
+	const float lPadX = std::max(10.0f, 18.0f * u);
+	const float lInnerW = std::max(40.0f, pa.leftPage.width - lPadX * 2.0f);
+	const float lCenterX = pa.leftPage.getCenter().x;
+
+	const float lTopPad = std::max(8.0f, 14.0f * u);
+	const float footerH = std::clamp(pa.leftPage.height * 0.085f, 16.0f, 34.0f);
+	const float footerY = pa.leftPage.getBottom() - std::max(8.0f, 12.0f * u) - footerH * 0.5f;
+
+	const float badgeH = std::clamp(pa.leftPage.height * 0.19f, 38.0f, 82.0f);
+	const float badgeGap = std::max(6.0f, 10.0f * u);
+	const float badgeBottom = footerY - footerH * 0.5f - std::max(6.0f, 10.0f * u);
+	const float badgeY = badgeBottom - badgeH;
+
+	const float divY = badgeY - badgeGap;
+	const float titleAreaTop = pa.leftPage.y + lTopPad;
+	const float titleMaxH = std::max(28.0f, divY - titleAreaTop - std::max(6.0f, 10.0f * u));
+
+	// Subtle warm golden aura behind the title art so it feels illuminated
+	ofSetColor(235, 192, 95, (int)(20 + pulse * 14));
+	ofDrawEllipse(lCenterX, titleAreaTop + titleMaxH * 0.52f, lInnerW * 0.86f, titleMaxH * 0.78f);
 
 	if (s_mainMenuTitleImg.isAllocated()) {
 		float imgW = s_mainMenuTitleImg.getWidth();
 		float imgH = s_mainMenuTitleImg.getHeight();
-		float maxW = std::max(40.0f, pa.leftPage.width - 24.0f);
-
-		float titleScale = std::min(maxW / std::max(1.0f, imgW), titleMaxH / std::max(1.0f, imgH));
+		float titleScale = std::min(lInnerW / std::max(1.0f, imgW), titleMaxH / std::max(1.0f, imgH));
 		float drawTitleW = std::round(imgW * titleScale);
 		float drawTitleH = std::round(imgH * titleScale);
-		float drawTitleX = std::round(pa.leftPage.getCenter().x - drawTitleW * 0.5f);
+		float drawTitleX = std::round(lCenterX - drawTitleW * 0.5f);
 		float drawTitleY = std::round(titleAreaTop + (titleMaxH - drawTitleH) * 0.5f);
 
 		ofSetColor(255, 255, 255, 255);
 		s_mainMenuTitleImg.draw(drawTitleX, drawTitleY, drawTitleW, drawTitleH);
 	} else {
-		drawPixelTextCentered(uiFont, "MAGEFIGHT", pa.leftPage.getCenter().x, titleAreaTop + titleMaxH * 0.5f, 2.0f, ink);
+		float fallbackScale = computeFitScale("MAGEFIGHT", 2.2f * u * uiPref, lInnerW, titleMaxH * 0.7f);
+		drawFittedTextCentered("MAGEFIGHT", lCenterX, titleAreaTop + titleMaxH * 0.5f, fallbackScale, ink, 1, goldBright);
 	}
 
-	// Rank & ELO Badge Plaque
-	float badgeY = titleAreaTop + titleMaxH + 16.0f;
-	float badgeW = pa.leftPage.width - 32.0f;
-	float badgeH = 46.0f;
-	float badgeX = std::round(pa.leftPage.getCenter().x - badgeW * 0.5f);
+	// Decorative filigree divider between title and heraldic rank plaque
+	drawOrnamentRule(lCenterX, divY, lInnerW * 0.44f, ofColor(ink, 115), goldBright);
+
+	// Heraldic Rank & ELO Plaque
+	float badgeW = lInnerW;
+	float badgeX = std::round(lCenterX - badgeW * 0.5f);
 	ofRectangle rankPlaque(badgeX, badgeY, badgeW, badgeH);
 
-	ofSetColor(40, 30, 25, 18);
-	ofDrawRectRounded(rankPlaque, 6.0f);
+	// Subtle drop shadow + warm vellum fill
+	ofSetColor(ink, 28);
+	ofDrawRectRounded(rankPlaque.x + 2.0f, rankPlaque.y + 2.0f, rankPlaque.width, rankPlaque.height, std::max(3.0f, 6.0f * u));
+	ofSetColor(246, 234, 196, 175);
+	ofDrawRectRounded(rankPlaque, std::max(3.0f, 6.0f * u));
+	ofSetColor(gold, 28);
+	ofDrawRectRounded(rankPlaque, std::max(3.0f, 6.0f * u));
+
+	// Double border on plaque
 	ofNoFill();
-	ofSetLineWidth(1.5f);
-	ofSetColor(ink, 110);
-	ofDrawRectRounded(rankPlaque, 6.0f);
+	ofSetLineWidth(std::max(1.2f, 2.0f * u));
+	ofSetColor(ink, 185);
+	ofDrawRectRounded(rankPlaque, std::max(3.0f, 6.0f * u));
+	ofSetLineWidth(std::max(0.8f, 1.0f * u));
+	ofSetColor(gold, 175);
+	float pInset = std::max(2.0f, 3.0f * u);
+	ofDrawRectRounded(rankPlaque.x + pInset, rankPlaque.y + pInset, rankPlaque.width - pInset * 2.0f, rankPlaque.height - pInset * 2.0f, std::max(2.0f, 4.0f * u));
 	ofFill();
 
 	int localElo = steamManager.getLocalElo();
@@ -21353,25 +21900,63 @@ void ofApp::drawMainMenu() {
 	auto rank = getMageRank(displayElo);
 	int localLvl = getEffectiveLocalLevel(steamManager);
 
-	std::string rankStr = "Lv." + std::to_string(localLvl) + "  " + rank.first;
-	std::string eloStr = std::to_string(displayElo) + " ELO";
-	drawPixelTextCentered(uiFont, rankStr, rankPlaque.getCenter().x, rankPlaque.y + 19.0f, 0.95f, ink);
-	drawPixelTextCentered(uiFont, eloStr, rankPlaque.getCenter().x, rankPlaque.y + 36.0f, 0.85f, ofColor(135, 45, 20));
+	// Rank crest diamond on left edge + mirrored small diamond on right
+	float crestR = std::clamp(badgeH * 0.16f, 4.0f, 9.0f);
+	float crestXOffset = std::max(8.0f, 13.0f * u);
+	drawDiamond(rankPlaque.x + crestXOffset, rankPlaque.getCenter().y, crestR, rank.second, ink, std::max(1.0f, 1.3f * u));
+	drawDiamond(rankPlaque.getRight() - crestXOffset, rankPlaque.getCenter().y, crestR * 0.72f, goldBright, ink, std::max(0.8f, 1.0f * u));
 
-	// Version & Build Date Footer
-	float footerY = pa.leftPage.getBottom() - 10.0f;
+	float plaqueTextMaxW = std::max(20.0f, rankPlaque.width - (crestXOffset + crestR + std::max(6.0f, 8.0f * u)) * 2.0f);
+	std::string rankLine = rank.first;
+	std::string metaLine = "Lv." + std::to_string(localLvl) + "  •  " + std::to_string(displayElo) + " ELO";
+
+	float rankScale = computeFitScale(rankLine, 1.15f * u * uiPref, plaqueTextMaxW, badgeH * 0.42f);
+	float metaScale = computeFitScale(metaLine, 0.85f * u * uiPref, plaqueTextMaxW, badgeH * 0.30f);
+
+	drawFittedTextCentered(rankLine, rankPlaque.getCenter().x, rankPlaque.y + badgeH * 0.34f, rankScale, ink);
+	drawFittedTextCentered(metaLine, rankPlaque.getCenter().x, rankPlaque.y + badgeH * 0.72f, metaScale, crimson);
+
+	// Edition & Build Footer (strictly fitted)
 	std::string versionStr = "v1.0.0  •  Dec 01, 2026";
-	drawPixelTextCentered(uiFont, versionStr, pa.leftPage.getCenter().x, footerY, 0.75f, ofColor(105, 100, 95));
+	float verScale = computeFitScale(versionStr, 0.75f * u * uiPref, lInnerW, footerH * 0.80f);
+	drawFittedTextCentered(versionStr, lCenterX, footerY, verScale, inkMuted);
 
 	// =========================================================================
-	// RIGHT PAGE: CLEAN, SPACIOUS DEDICATED MENU (DUPLICATES REMOVED)
+	// RIGHT PAGE: ILLUMINATED GRIMOIRE INDEX MENU
 	// =========================================================================
-	float rightX = pa.rightPage.x + 16.0f;
-	float rightW = pa.rightPage.width - 32.0f;
-	float btnH = std::clamp(pa.rightPage.height * 0.14f, 48.0f, 64.0f);
-	float btnGap = std::clamp(pa.rightPage.height * 0.045f, 16.0f, 26.0f);
-	float buttonsTotalH = (4.0f * btnH) + (3.0f * btnGap);
-	float curY = std::round(pa.rightPage.getCenter().y - (buttonsTotalH * 0.5f));
+	const float rPadX = std::max(10.0f, 16.0f * u);
+	const float rightX = pa.rightPage.x + rPadX;
+	const float rightW = std::max(40.0f, pa.rightPage.width - rPadX * 2.0f);
+	const float rCenterX = pa.rightPage.getCenter().x;
+
+	// Header section ("GRIMOIRE") with flanking filigree rule
+	float headerTop = pa.rightPage.y + std::max(10.0f, 16.0f * u);
+	float headerH = std::clamp(pa.rightPage.height * 0.11f, 20.0f, 44.0f);
+	std::string headerTitle = "GRIMOIRE";
+	float headerScale = computeFitScale(headerTitle, 1.40f * u * uiPref, rightW * 0.82f, headerH * 0.78f);
+	drawFittedTextCentered(headerTitle, rCenterX, headerTop + headerH * 0.38f, headerScale, ink, 0);
+
+	float headerRuleY = headerTop + headerH * 0.88f;
+	drawOrnamentRule(rCenterX, headerRuleY, rightW * 0.45f, ofColor(ink, 125), crimson);
+
+	// Subtle footer ornament on right page
+	float rightFooterY = pa.rightPage.getBottom() - std::max(12.0f, 18.0f * u);
+	std::string rightFooterHint = "Select a chapter";
+	float hintScale = computeFitScale(rightFooterHint, 0.70f * u * uiPref, rightW * 0.85f, std::clamp(pa.rightPage.height * 0.055f, 10.0f, 20.0f));
+	drawFittedTextCentered(rightFooterHint, rCenterX, rightFooterY, hintScale, ofColor(inkMuted, 175));
+
+	// Compute button stack strictly inside the remaining vertical space
+	float stackTop = headerRuleY + std::max(8.0f, 12.0f * u);
+	float stackBottom = rightFooterY - std::max(12.0f, 18.0f * u);
+	float stackAvailH = std::max(80.0f, stackBottom - stackTop);
+
+	const int numBtns = 4;
+	float btnGap = std::clamp(stackAvailH * 0.048f, 5.0f, 16.0f);
+	float btnH = (stackAvailH - btnGap * (numBtns - 1)) / (float)numBtns;
+	btnH = std::clamp(btnH, 22.0f, 78.0f);
+
+	float totalStackH = numBtns * btnH + (numBtns - 1) * btnGap;
+	float curY = std::round(stackTop + (stackAvailH - totalStackH) * 0.5f);
 
 	s_mainMenuMapEditorBtn.set(rightX, curY, rightW, btnH);
 	curY += (btnH + btnGap);
@@ -21381,142 +21966,191 @@ void ofApp::drawMainMenu() {
 	curY += (btnH + btnGap);
 	mainMenuQuitButton.set(rightX, curY, rightW, btnH);
 
-	float btnTextScale = std::clamp(btnH / 44.0f, 1.0f, 1.30f);
-	auto drawBookButton = [&](ofRectangle & r, const std::string & label, const char * btnId) {
-		bool hov = r.inside(mx, my);
-		ofSetColor(hov ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 18));
-		ofDrawRectRounded(r, 6.0f);
-		ofNoFill();
-		ofSetLineWidth(2.5f);
-		ofSetColor(ink);
-		ofDrawRectRounded(r, 6.0f);
-		ofFill();
+	// Show subtitles only when buttons are tall enough to read them comfortably
+	bool showSubtitles = (btnH >= 42.0f);
 
-		drawPixelTextCentered(uiFont, label, r.getCenter().x, r.getCenter().y, btnTextScale, ink);
+	struct MenuBtnStyle {
+		ofRectangle * rect;
+		std::string title;
+		std::string subtitle;
+		ofColor accent;
+		ofColor hoverTint;
 	};
 
-	drawBookButton(s_mainMenuMapEditorBtn, "Map Editor", "mm_map_editor");
-	drawBookButton(s_mainMenuCustomisationBtn, "Customisation", "mm_custom");
-	drawBookButton(s_mainMenuReplaysBtn, "Replays", "mm_replays");
-	drawBookButton(mainMenuQuitButton, "Quit Game", "mm_quit");
+	MenuBtnStyle menuBtns[4] = {
+		{ &s_mainMenuMapEditorBtn, "Map Editor", "Forge & manage arenas", ofColor(42, 108, 128), ofColor(218, 232, 226) },
+		{ &s_mainMenuCustomisationBtn, "Customisation", "Skins, cloaks & style", ofColor(112, 58, 138), ofColor(232, 218, 232) },
+		{ &s_mainMenuReplaysBtn, "Replays", "Review past duels", ofColor(156, 106, 36), ofColor(244, 230, 194) },
+		{ &mainMenuQuitButton, "Quit Game", "Close the grimoire", crimson, ofColor(238, 206, 198) }
+	};
+
+	// Precompute exact horizontal margins used inside each button so text never touches the gem or hover chevron
+	const float btnSpineW = std::clamp(rightW * 0.025f, 3.0f, 6.0f);
+	const float btnGemOffset = btnSpineW + std::max(9.0f, 12.0f * u);
+	const float btnGemR = std::clamp(btnH * 0.12f, 2.8f, 5.8f);
+	const float btnTextLeftOffset = btnGemOffset + btnGemR + std::max(7.0f, 9.0f * u);
+	const float btnRightReserve = std::max(18.0f, 22.0f * u);
+	const float btnHoverNudge = std::round(2.5f * u);
+	float commonTitleMaxW = std::max(24.0f, rightW - btnHoverNudge - btnTextLeftOffset - btnRightReserve);
+	float commonTitleMaxH = showSubtitles ? (btnH * 0.44f) : (btnH * 0.64f);
+	float uniformBtnTitleScale = 1.25f * u * uiPref;
+	for (int i = 0; i < numBtns; ++i) {
+		uniformBtnTitleScale = std::min(uniformBtnTitleScale, computeFitScale(menuBtns[i].title, 1.25f * u * uiPref, commonTitleMaxW, commonTitleMaxH));
+	}
+
+	float commonSubScale = 0.72f * u * uiPref;
+	if (showSubtitles) {
+		for (int i = 0; i < numBtns; ++i) {
+			commonSubScale = std::min(commonSubScale, computeFitScale(menuBtns[i].subtitle, 0.72f * u * uiPref, commonTitleMaxW, btnH * 0.28f));
+		}
+	}
+
+	static int s_lastMainMenuBtnHover = -1;
+	int curHovBtn = -1;
+
+	for (int i = 0; i < numBtns; ++i) {
+		ofRectangle & r = *menuBtns[i].rect;
+		bool hov = r.inside(mx, my);
+		if (hov) curHovBtn = i;
+
+		float nudgeX = hov ? btnHoverNudge : 0.0f;
+		ofRectangle dr(r.x + nudgeX, r.y, r.width - nudgeX, r.height);
+		float cornerR = std::max(2.5f, 5.0f * u);
+
+		// Subtle paper drop shadow
+		ofSetColor(ink, hov ? 50 : 26);
+		ofDrawRectRounded(dr.x + 1.5f, dr.y + 2.0f, dr.width, dr.height, cornerR);
+
+		// Parchment card fill
+		if (hov) {
+			ofSetColor(menuBtns[i].hoverTint, 225);
+		} else {
+			ofSetColor(248, 236, 200, 140);
+		}
+		ofDrawRectRounded(dr, cornerR);
+
+		// Left colored semantic spine bar
+		ofSetColor(menuBtns[i].accent, hov ? 245 : 175);
+		ofDrawRectRounded(dr.x + 1.0f, dr.y + 1.0f, btnSpineW, dr.height - 2.0f, std::max(1.5f, 2.5f * u));
+
+		// Double border frame
+		ofNoFill();
+		ofSetLineWidth(hov ? std::max(1.6f, 2.2f * u) : std::max(1.1f, 1.5f * u));
+		ofSetColor(hov ? ink : ofColor(ink, 175));
+		ofDrawRectRounded(dr, cornerR);
+
+		ofSetLineWidth(std::max(0.7f, 0.9f * u));
+		ofSetColor(hov ? goldBright : ofColor(gold, 130));
+		float bi = std::max(2.0f, 2.6f * u);
+		ofDrawRectRounded(dr.x + bi, dr.y + bi, dr.width - bi * 2.0f, dr.height - bi * 2.0f, std::max(1.5f, 3.0f * u));
+		ofFill();
+
+		// Left bookmark diamond emblem
+		float gemX = dr.x + btnGemOffset;
+		drawDiamond(gemX, dr.getCenter().y, btnGemR, hov ? goldBright : menuBtns[i].accent, ink, 0.9f);
+
+		// Title & optional subtitle
+		float textLeftX = dr.x + btnTextLeftOffset;
+		if (showSubtitles) {
+			drawFittedTextLeft(menuBtns[i].title, textLeftX, dr.y + dr.height * 0.37f, uniformBtnTitleScale, hov ? ofColor(20, 14, 10) : ink);
+			drawFittedTextLeft(menuBtns[i].subtitle, textLeftX, dr.y + dr.height * 0.72f, commonSubScale, hov ? menuBtns[i].accent : inkMuted);
+		} else {
+			drawFittedTextLeft(menuBtns[i].title, textLeftX, dr.getCenter().y, uniformBtnTitleScale, hov ? ofColor(20, 14, 10) : ink);
+		}
+
+		// Hover indicator chevron on right edge
+		if (hov) {
+			float chevX = dr.getRight() - std::max(10.0f, 14.0f * u);
+			float chevY = dr.getCenter().y;
+			float chevS = std::clamp(dr.height * 0.13f, 3.0f, 6.0f);
+			ofSetColor(menuBtns[i].accent);
+			ofSetLineWidth(std::max(1.5f, 2.0f * u));
+			ofDrawLine(chevX - chevS * 0.7f, chevY - chevS, chevX + chevS * 0.3f, chevY);
+			ofDrawLine(chevX + chevS * 0.3f, chevY, chevX - chevS * 0.7f, chevY + chevS);
+		}
+	}
+
+	if (curHovBtn != -1 && curHovBtn != s_lastMainMenuBtnHover) {
+		playSfx(s_sfx.uiHover, 0.38f, 0.96f, 1.04f);
+	}
+	s_lastMainMenuBtnHover = curHovBtn;
 }
 //--------------------------------------------------------------
 void ofApp::drawSettingsMenu() {
 	if (s_bookState != BOOK_IDLE_OPEN) return;
 
 	BookPageArea pa = getBookPageArea();
-	ofColor ink(25, 22, 20);
-	int mx = ofGetMouseX();
-	int my = ofGetMouseY();
+	const int mx = ofGetMouseX();
+	const int my = ofGetMouseY();
+	const float u = getBookUnit(pa);
+	const float uiPref = getBookUiPref();
+
+	// Matching illuminated grimoire borders on both pages
+	drawBookPageFrame(pa.leftPage, u);
+	drawBookPageFrame(pa.rightPage, u);
+
+	const float padX = std::max(9.0f, 14.0f * u);
+	const float topPad = std::max(8.0f, 12.0f * u);
+	const float botPad = std::max(8.0f, 12.0f * u);
 
 	// =========================================================================
-	// LEFT PAGE: TITLE, VIDEO & AUDIO
+	// LEFT PAGE: SETTINGS HEADER, VIDEO & AUDIO
 	// =========================================================================
-	float leftX = pa.leftPage.x + 8.0f;
-	float rowW = pa.leftPage.width - 16.0f;
-	float lY = pa.leftPage.y + 24.0f;
+	float leftX = pa.leftPage.x + padX;
+	float rowW = std::max(40.0f, pa.leftPage.width - padX * 2.0f);
+	float lY = pa.leftPage.y + topPad;
 
-	drawBookSectionUnderline(uiFont, "SETTINGS", leftX, lY, kBookHeaderScale, kBookSubheaderScale, 130.0f, ink);
+	float titleH = std::clamp(pa.leftPage.height * 0.105f, 20.0f, 40.0f);
+	float secH = std::clamp(pa.leftPage.height * 0.072f, 16.0f, 28.0f);
+	float leftAvail = std::max(80.0f, (pa.leftPage.getBottom() - botPad) - lY - titleH - secH * 2.0f - 26.0f * u);
+	int leftRows = settingsUseVSync ? 6 : 7;
+	float rowGap = std::clamp(leftAvail * 0.028f, 3.0f, 8.0f);
+	float btnH = std::clamp((leftAvail - rowGap * (leftRows - 1)) / (float)leftRows, 18.0f, 36.0f);
 
-	float btnH = 28.0f;
-	float arrowW = 28.0f;
-
-	auto drawBookSectionHeader = [&](const std::string & head, float & curYPos, float xPos, float lineW) {
-		drawBookSectionUnderline(uiFont, head, xPos, curYPos, kBookSubheaderScale, kBookBodyScale, lineW, ink);
-	};
+	drawBookSectionHeaderBar(uiFont, "OPTIONS", leftX, rowW, lY, titleH, u, uiPref, kBookCrimson, true);
+	lY += std::max(2.0f, 4.0f * u);
 
 	// --- VIDEO SECTION ---
-	drawBookSectionHeader("VIDEO", lY, leftX, 70.0f);
+	drawBookSectionHeaderBar(uiFont, "VIDEO", leftX, rowW, lY, secH, u, uiPref, ofColor(42, 108, 128), false);
 
 	// 1. Language selector
-	settingsLangLeftButton.set(leftX, lY, arrowW, btnH);
-	settingsLangRightButton.set(leftX + rowW - arrowW, lY, arrowW, btnH);
-	bool hovLangL = settingsLangLeftButton.inside(mx, my);
-	bool hovLangR = settingsLangRightButton.inside(mx, my);
-
-	ofSetColor(hovLangL ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-	ofDrawRectRounded(settingsLangLeftButton, 3.0f);
-	drawPixelTextCentered(uiFont, "<", settingsLangLeftButton.getCenter().x, settingsLangLeftButton.getCenter().y, kBookSubheaderScale, ink);
-
-	ofSetColor(hovLangR ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-	ofDrawRectRounded(settingsLangRightButton, 3.0f);
-	drawPixelTextCentered(uiFont, ">", settingsLangRightButton.getCenter().x, settingsLangRightButton.getCenter().y, kBookSubheaderScale, ink);
-
 	std::string langLabel = "Language: " + g_availableLanguageNames[g_currentLanguageIndex];
-	drawPixelTextCentered(uiFont, langLabel, leftX + (rowW * 0.5f), lY + btnH * 0.5f, kBookBodyScale, ink);
-	lY += (btnH + 8.0f);
+	drawBookStyledStepperRow(uiFont, langLabel, settingsLangLeftButton, settingsLangRightButton, leftX, rowW, lY, btnH, u, uiPref, mx, my);
+	lY += btnH + rowGap;
 
 	// 2. Display mode (Fullscreen / Borderless / Windowed)
 	std::string winModeStr = (g_windowModeState == 1) ? "Fullscreen" : ((g_windowModeState == 2) ? "Borderless" : "Windowed");
 	settingsFullscreenButton.set(leftX, lY, rowW, btnH);
-	bool fsHov = settingsFullscreenButton.inside(mx, my);
-	ofSetColor(fsHov ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-	ofDrawRectRounded(settingsFullscreenButton, 4.0f);
-	ofNoFill();
-	ofSetLineWidth(1.0f);
-	ofSetColor(ink, 100);
-	ofDrawRectRounded(settingsFullscreenButton, 4.0f);
-	ofFill();
-	drawPixelTextCentered(uiFont, "Display: " + winModeStr, settingsFullscreenButton.getCenter().x, settingsFullscreenButton.getCenter().y, kBookBodyScale, ink);
-	lY += (btnH + 8.0f);
+	drawBookCard(settingsFullscreenButton, u, settingsFullscreenButton.inside(mx, my), false, kBookGold);
+	{
+		std::string dispTxt = "Display: " + winModeStr;
+		float sc = fitBookTextScale(uiFont, dispTxt, 0.88f * u * uiPref, std::max(16.0f, rowW - 12.0f), btnH * 0.68f);
+		drawBookTextFittedCentered(uiFont, dispTxt, settingsFullscreenButton.getCenter().x, settingsFullscreenButton.getCenter().y, sc, kBookInk);
+	}
+	lY += btnH + rowGap;
 
 	// 3. Framerate Preset selector (when VSync is OFF)
 	if (!settingsUseVSync) {
-		settingsFpsLeftBtn.set(leftX, lY, arrowW, btnH);
-		settingsFpsRightBtn.set(leftX + rowW - arrowW, lY, arrowW, btnH);
-		bool hovFpsL = settingsFpsLeftBtn.inside(mx, my);
-		bool hovFpsR = settingsFpsRightBtn.inside(mx, my);
-
-		ofSetColor(hovFpsL ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-		ofDrawRectRounded(settingsFpsLeftBtn, 3.0f);
-		drawPixelTextCentered(uiFont, "<", settingsFpsLeftBtn.getCenter().x, settingsFpsLeftBtn.getCenter().y, kBookSubheaderScale, ink);
-
-		ofSetColor(hovFpsR ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-		ofDrawRectRounded(settingsFpsRightBtn, 3.0f);
-		drawPixelTextCentered(uiFont, ">", settingsFpsRightBtn.getCenter().x, settingsFpsRightBtn.getCenter().y, kBookSubheaderScale, ink);
-
 		int curFps = s_fpsPresets[std::clamp(s_currentFpsIndex, 0, (int)s_fpsPresets.size() - 1)];
 		std::string fpsTxt = (curFps == 0) ? "Max FPS: Unlimited" : ("Max FPS: " + std::to_string(curFps));
-		drawPixelTextCentered(uiFont, fpsTxt, leftX + (rowW * 0.5f), lY + btnH * 0.5f, kBookBodyScale, ink);
-		lY += (btnH + 8.0f);
+		drawBookStyledStepperRow(uiFont, fpsTxt, settingsFpsLeftBtn, settingsFpsRightBtn, leftX, rowW, lY, btnH, u, uiPref, mx, my);
+		lY += btnH + rowGap;
 	} else {
 		settingsFpsLeftBtn.set(0, 0, 0, 0);
 		settingsFpsRightBtn.set(0, 0, 0, 0);
 	}
 
 	// 4. VSync toggle
-	settingsVSyncBox.set(leftX, lY, rowW, btnH);
-	bool vsHov = settingsVSyncBox.inside(mx, my);
-	ofSetColor(settingsUseVSync ? ofColor(30, 110, 40, 40) : (vsHov ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12)));
-	ofDrawRectRounded(settingsVSyncBox, 4.0f);
-	ofNoFill();
-	ofSetLineWidth(1.0f);
-	ofSetColor(ink, 100);
-	ofDrawRectRounded(settingsVSyncBox, 4.0f);
-	ofFill();
-	drawPixelTextCentered(uiFont, std::string("VSync: ") + (settingsUseVSync ? "ON" : "OFF"), settingsVSyncBox.getCenter().x, settingsVSyncBox.getCenter().y, kBookBodyScale, ink);
-	lY += (btnH + 18.0f);
+	drawBookStyledToggleRow(uiFont, std::string("VSync: ") + (settingsUseVSync ? "ON" : "OFF"), settingsVSyncBox, leftX, rowW, lY, btnH, u, uiPref, mx, my, settingsUseVSync);
+	lY += btnH + std::max(6.0f, 10.0f * u);
 
 	// --- AUDIO SECTION ---
-	drawBookSectionHeader("AUDIO", lY, leftX, 70.0f);
+	drawBookSectionHeaderBar(uiFont, "AUDIO", leftX, rowW, lY, secH, u, uiPref, ofColor(156, 106, 36), false);
 
 	auto drawBookAudioStepper = [&](ofRectangle & leftB, ofRectangle & rightB, const std::string & label, float val) {
-		leftB.set(leftX, lY, arrowW, btnH);
-		rightB.set(leftX + rowW - arrowW, lY, arrowW, btnH);
-		bool hovL = leftB.inside(mx, my);
-		bool hovR = rightB.inside(mx, my);
-
-		ofSetColor(hovL ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-		ofDrawRectRounded(leftB, 3.0f);
-		drawPixelTextCentered(uiFont, "<", leftB.getCenter().x, leftB.getCenter().y, kBookSubheaderScale, ink);
-
-		ofSetColor(hovR ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-		ofDrawRectRounded(rightB, 3.0f);
-		drawPixelTextCentered(uiFont, ">", rightB.getCenter().x, rightB.getCenter().y, kBookSubheaderScale, ink);
-
 		std::string txt = label + ": " + std::to_string((int)std::round(val * 100.0f)) + "%";
-		drawPixelTextCentered(uiFont, txt, leftX + (rowW * 0.5f), lY + btnH * 0.5f, kBookBodyScale, ink);
-		lY += (btnH + 8.0f);
+		drawBookStyledStepperRow(uiFont, txt, leftB, rightB, leftX, rowW, lY, btnH, u, uiPref, mx, my);
+		lY += btnH + rowGap;
 	};
 
 	drawBookAudioStepper(settingsAudioMasterLeftBtn, settingsAudioMasterRightBtn, "Master", settingsMasterVolume);
@@ -21526,70 +22160,27 @@ void ofApp::drawSettingsMenu() {
 	// =========================================================================
 	// RIGHT PAGE: GAMEPLAY & CONTROLS
 	// =========================================================================
-	float rightX = pa.rightPage.x + 8.0f;
-	float rightW = pa.rightPage.width - 16.0f;
-	float rY = pa.rightPage.y + 24.0f;
+	float rightX = pa.rightPage.x + padX;
+	float rightW = std::max(40.0f, pa.rightPage.width - padX * 2.0f);
+	float rY = pa.rightPage.y + topPad;
 
 	// --- GAMEPLAY SECTION ---
-	drawBookSectionHeader("GAMEPLAY", rY, rightX, 90.0f);
-
-	// 1. In-World HP Mode
-	settingsInWorldHPLeftBtn.set(rightX, rY, arrowW, btnH);
-	settingsInWorldHPRightBtn.set(rightX + rightW - arrowW, rY, arrowW, btnH);
-	bool hovHpL = settingsInWorldHPLeftBtn.inside(mx, my);
-	bool hovHpR = settingsInWorldHPRightBtn.inside(mx, my);
-
-	ofSetColor(hovHpL ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-	ofDrawRectRounded(settingsInWorldHPLeftBtn, 3.0f);
-	drawPixelTextCentered(uiFont, "<", settingsInWorldHPLeftBtn.getCenter().x, settingsInWorldHPLeftBtn.getCenter().y, kBookSubheaderScale, ink);
-
-	ofSetColor(hovHpR ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-	ofDrawRectRounded(settingsInWorldHPRightBtn, 3.0f);
-	drawPixelTextCentered(uiFont, ">", settingsInWorldHPRightBtn.getCenter().x, settingsInWorldHPRightBtn.getCenter().y, kBookSubheaderScale, ink);
+	drawBookSectionHeaderBar(uiFont, "GAMEPLAY", rightX, rightW, rY, secH, u, uiPref, ofColor(112, 58, 138), false);
 
 	const char * hpModes[] = { "In-World HP: Always", "In-World HP: Hover", "In-World HP: Off" };
-	drawPixelTextCentered(uiFont, hpModes[std::clamp(settingsInWorldHPMode, 0, 2)], rightX + (rightW * 0.5f), rY + btnH * 0.5f, kBookBodyScale, ink);
-	rY += (btnH + 8.0f);
-
-	// 2. UI Scale Stepper
-	settingsUIScaleLeftBtn.set(rightX, rY, arrowW, btnH);
-	settingsUIScaleRightBtn.set(rightX + rightW - arrowW, rY, arrowW, btnH);
-	bool hovScaleL = settingsUIScaleLeftBtn.inside(mx, my);
-	bool hovScaleR = settingsUIScaleRightBtn.inside(mx, my);
-
-	ofSetColor(hovScaleL ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-	ofDrawRectRounded(settingsUIScaleLeftBtn, 3.0f);
-	drawPixelTextCentered(uiFont, "<", settingsUIScaleLeftBtn.getCenter().x, settingsUIScaleLeftBtn.getCenter().y, kBookSubheaderScale, ink);
-
-	ofSetColor(hovScaleR ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-	ofDrawRectRounded(settingsUIScaleRightBtn, 3.0f);
-	drawPixelTextCentered(uiFont, ">", settingsUIScaleRightBtn.getCenter().x, settingsUIScaleRightBtn.getCenter().y, kBookSubheaderScale, ink);
+	drawBookStyledStepperRow(uiFont, hpModes[std::clamp(settingsInWorldHPMode, 0, 2)], settingsInWorldHPLeftBtn, settingsInWorldHPRightBtn, rightX, rightW, rY, btnH, u, uiPref, mx, my);
+	rY += btnH + rowGap;
 
 	std::string scaleTxt = "UI Scale: " + std::to_string((int)std::round(settingsUIScale * 100.0f)) + "%";
-	drawPixelTextCentered(uiFont, scaleTxt, rightX + (rightW * 0.5f), rY + btnH * 0.5f, kBookBodyScale, ink);
-	rY += (btnH + 8.0f);
-
-	// 3. Movement Mode Toggle (Path vs 1-Tile Always On)
-	s_settingsMoveModeLeftBtn.set(rightX, rY, arrowW, btnH);
-	s_settingsMoveModeRightBtn.set(rightX + rightW - arrowW, rY, arrowW, btnH);
-	bool hovMoveL = s_settingsMoveModeLeftBtn.inside(mx, my);
-	bool hovMoveR = s_settingsMoveModeRightBtn.inside(mx, my);
-
-	ofSetColor(hovMoveL ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-	ofDrawRectRounded(s_settingsMoveModeLeftBtn, 3.0f);
-	drawPixelTextCentered(uiFont, "<", s_settingsMoveModeLeftBtn.getCenter().x, s_settingsMoveModeLeftBtn.getCenter().y, kBookSubheaderScale, ink);
-
-	ofSetColor(hovMoveR ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 12));
-	ofDrawRectRounded(s_settingsMoveModeRightBtn, 3.0f);
-	drawPixelTextCentered(uiFont, ">", s_settingsMoveModeRightBtn.getCenter().x, s_settingsMoveModeRightBtn.getCenter().y, kBookSubheaderScale, ink);
+	drawBookStyledStepperRow(uiFont, scaleTxt, settingsUIScaleLeftBtn, settingsUIScaleRightBtn, rightX, rightW, rY, btnH, u, uiPref, mx, my);
+	rY += btnH + rowGap;
 
 	std::string moveModeTxt = s_settingsOneTileMove ? "Movement: 1-Tile" : "Movement: Path";
-	drawPixelTextCentered(uiFont, moveModeTxt, rightX + (rightW * 0.5f), rY + btnH * 0.5f, kBookBodyScale, ink);
-	rY += (btnH + 12.0f);
+	drawBookStyledStepperRow(uiFont, moveModeTxt, s_settingsMoveModeLeftBtn, s_settingsMoveModeRightBtn, rightX, rightW, rY, btnH, u, uiPref, mx, my);
+	rY += btnH + std::max(6.0f, 10.0f * u);
 
 	// --- CONTROLS REFERENCE TABLE ---
-	rY += 6.0f;
-	drawBookSectionHeader("CONTROLS", rY, rightX, 110.0f);
+	drawBookSectionHeaderBar(uiFont, "CONTROLS", rightX, rightW, rY, secH, u, uiPref, kBookCrimson, false);
 
 	std::vector<std::pair<std::string, std::string>> keys = {
 		{ "Left Click", "Play cards / Move unit" },
@@ -21601,11 +22192,26 @@ void ofApp::drawSettingsMenu() {
 		{ "Right Click", "Cancel selection" }
 	};
 
-	float descColX = rightX + std::max(124.0f, rightW * 0.36f);
+	float ctrlAvailH = std::max(40.0f, (pa.rightPage.getBottom() - botPad) - rY);
+	float ctrlRowH = ctrlAvailH / (float)keys.size();
+	float keyColW = rightW * 0.36f;
+	float descColX = rightX + keyColW + std::max(6.0f, 8.0f * u);
+	float descMaxW = std::max(20.0f, rightW - keyColW - std::max(10.0f, 12.0f * u));
+
+	float uniformKeySc = 0.80f * u * uiPref;
+	float uniformDescSc = 0.78f * u * uiPref;
 	for (const auto & kp : keys) {
-		drawPixelTextBaseline(uiFont, kp.first + ":", rightX + 4.0f, rY, kBookBodyScale, ink);
-		drawPixelTextBaseline(uiFont, kp.second, descColX, rY, kBookBodyScale, ofColor(70, 65, 60));
-		rY += 23.0f;
+		uniformKeySc = std::min(uniformKeySc, fitBookTextScale(uiFont, kp.first + ":", 0.80f * u * uiPref, keyColW - 4.0f, ctrlRowH * 0.74f));
+		uniformDescSc = std::min(uniformDescSc, fitBookTextScale(uiFont, kp.second, 0.78f * u * uiPref, descMaxW, ctrlRowH * 0.74f));
+	}
+
+	for (size_t i = 0; i < keys.size(); ++i) {
+		ofRectangle rowR(rightX, rY, rightW, ctrlRowH - 1.5f);
+		ofSetColor(kBookInk, (i % 2 == 0) ? 16 : 6);
+		ofDrawRectRounded(rowR, 2.5f);
+		drawBookTextFittedLeft(uiFont, keys[i].first + ":", rightX + 4.0f, rowR.getCenter().y, uniformKeySc, kBookInk);
+		drawBookTextFittedLeft(uiFont, keys[i].second, descColX, rowR.getCenter().y, uniformDescSc, kBookInkMuted);
+		rY += ctrlRowH;
 	}
 }
 
@@ -21879,53 +22485,65 @@ void ofApp::drawSingleplayerMenu() {
 	}
 
 	BookPageArea pa = getBookPageArea();
-	ofColor ink(25, 22, 20);
-	int mx = ofGetMouseX();
-	int my = ofGetMouseY();
+	const int mx = ofGetMouseX();
+	const int my = ofGetMouseY();
+	const float u = getBookUnit(pa);
+	const float uiPref = getBookUiPref();
+
+	drawBookPageFrame(pa.leftPage, u);
+	drawBookPageFrame(pa.rightPage, u);
+
+	const float padX = std::max(9.0f, 14.0f * u);
+	const float topPad = std::max(8.0f, 12.0f * u);
+	const float botPad = std::max(8.0f, 12.0f * u);
 
 	// =========================================================================
-	// LEFT PAGE: SOLO MODE SELECTION + DROPDOWN CAMPAIGN LEVELS (1..15)
+	// LEFT PAGE: SOLO MODE SELECTION + CAMPAIGN STAGES (1..15)
 	// =========================================================================
-	float leftX = pa.leftPage.x + 8.0f;
-	float leftW = pa.leftPage.width - 16.0f;
-	float lY = pa.leftPage.y + 24.0f;
+	float leftX = pa.leftPage.x + padX;
+	float leftW = std::max(40.0f, pa.leftPage.width - padX * 2.0f);
+	float lY = pa.leftPage.y + topPad;
+	float titleH = std::clamp(pa.leftPage.height * 0.105f, 20.0f, 40.0f);
 
-	drawBookSectionUnderline(uiFont, "SOLO", leftX, lY, kBookHeaderScale, kBookBodyScale, 110.0f, ink);
-	lY += 4.0f;
+	drawBookSectionHeaderBar(uiFont, "SOLO", leftX, leftW, lY, titleH, u, uiPref, ofColor(42, 118, 52), true);
+	lY += std::max(2.0f, 4.0f * u);
 
-	float btnH = (s_soloMode == 2) ? 40.0f : std::clamp(pa.leftPage.height * 0.14f, 44.0f, 58.0f);
-	float btnGap = (s_soloMode == 2) ? 8.0f : std::clamp(pa.leftPage.height * 0.04f, 12.0f, 18.0f);
+	float btnH = (s_soloMode == 2)
+		? std::clamp(pa.leftPage.height * 0.105f, 24.0f, 42.0f)
+		: std::clamp(pa.leftPage.height * 0.135f, 28.0f, 56.0f);
+	float btnGap = (s_soloMode == 2)
+		? std::clamp(pa.leftPage.height * 0.018f, 4.0f, 9.0f)
+		: std::clamp(pa.leftPage.height * 0.032f, 6.0f, 16.0f);
 
-	auto drawSoloModeBtn = [&](ofRectangle & r, const std::string & label, bool isSelected, const char * btnId) {
+	auto drawSoloModeBtn = [&](ofRectangle & r, const std::string & label, bool isSelected, const ofColor & accentCol) {
 		bool hov = r.inside(mx, my);
-		if (isSelected) {
-			ofSetColor(40, 30, 25, 48);
-		} else {
-			ofSetColor(hov ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
-		}
-		ofDrawRectRounded(r, 6.0f);
-		ofNoFill();
-		ofSetLineWidth(isSelected ? 3.0f : 2.0f);
-		ofSetColor(ink, isSelected ? 255 : 185);
-		ofDrawRectRounded(r, 6.0f);
-		ofFill();
+		drawBookCard(r, u, hov, isSelected, accentCol, ofColor(246, 232, 192, 230));
+		float spineW = std::clamp(r.width * 0.025f, 3.0f, 6.0f);
+		ofSetColor(accentCol, (isSelected || hov) ? 245 : 155);
+		ofDrawRectRounded(r.x + 1.0f, r.y + 1.0f, spineW, r.height - 2.0f, 2.0f);
 
-		std::string disp = isSelected ? ("> " + label) : label;
-		drawPixelTextCentered(uiFont, disp, r.getCenter().x, r.getCenter().y, 1.05f, ink);
+		float gemX = r.x + spineW + std::max(8.0f, 11.0f * u);
+		float gemR = std::clamp(r.height * 0.13f, 2.5f, 5.2f);
+		drawBookDiamond(gemX, r.getCenter().y, gemR, isSelected ? kBookGoldBright : accentCol, kBookInk, 0.85f);
+
+		float textLeftX = gemX + gemR + std::max(6.0f, 8.0f * u);
+		float sc = fitBookTextScale(uiFont, label, 1.05f * u * uiPref, std::max(20.0f, r.getRight() - textLeftX - 8.0f), r.height * 0.66f);
+		drawBookTextFittedLeft(uiFont, label, textLeftX, r.getCenter().y, sc, kBookInk);
 	};
 
-	// 1. Campaign Button (Now Active!)
+	// 1. Campaign Button
 	s_soloCampaignBtn.set(leftX, lY, leftW, btnH);
-	drawSoloModeBtn(s_soloCampaignBtn, "Campaign", s_soloMode == 2, "sp_btn_campaign");
+	drawSoloModeBtn(s_soloCampaignBtn, "Campaign", s_soloMode == 2, kBookCrimson);
 	lY += (btnH + btnGap);
 
 	// Dropdown: All 15 Campaign Level Numbers when Campaign is open
 	if (s_soloMode == 2) {
 		const int cols = 5;
 		const int rows = 3;
-		float cellGap = 6.0f;
+		float cellGap = std::max(3.0f, 5.0f * u);
 		float cellW = (leftW - (cols - 1) * cellGap) / (float)cols;
-		float cellH = std::clamp((pa.leftPage.height * 0.30f) / (float)rows, 28.0f, 36.0f);
+		float gridMaxH = std::max(60.0f, (pa.leftPage.getBottom() - botPad) - lY - (btnH + btnGap) * 2.0f - 8.0f);
+		float cellH = std::clamp((gridMaxH - (rows - 1) * cellGap) / (float)rows, 18.0f, 38.0f);
 
 		for (int i = 0; i < 15; ++i) {
 			int lvNum = i + 1;
@@ -21942,42 +22560,44 @@ void ofApp::drawSingleplayerMenu() {
 			bool doneNorm = s_campaignCompletedNormal.count(lvNum) > 0;
 			bool doneChal = s_campaignCompletedChallenge.count(lvNum) > 0;
 			bool hov = unlocked && s_campaignLevelBtns[i].inside(mx, my);
+
 			if (!unlocked) {
-				ofSetColor(90, 85, 80, 22);
+				ofSetColor(90, 85, 80, 26);
 			} else if (doneChal) {
-				ofSetColor((hov || isSelected) ? ofColor(225, 175, 35, 120) : ofColor(210, 160, 25, 80));
+				ofSetColor((hov || isSelected) ? ofColor(225, 175, 35, 130) : ofColor(210, 160, 25, 82));
 			} else if (doneNorm) {
-				ofSetColor((hov || isSelected) ? ofColor(45, 160, 60, 110) : ofColor(40, 135, 55, 70));
+				ofSetColor((hov || isSelected) ? ofColor(45, 160, 60, 115) : ofColor(40, 135, 55, 72));
 			} else if (isSelected) {
-				ofSetColor(isBoss ? ofColor(165, 55, 25, 65) : ofColor(40, 30, 25, 55));
+				ofSetColor(isBoss ? ofColor(165, 55, 25, 72) : ofColor(40, 30, 25, 62));
 			} else {
-				ofSetColor(hov ? ofColor(40, 30, 25, 38) : ofColor(40, 30, 25, 16));
+				ofSetColor(hov ? ofColor(40, 30, 25, 42) : ofColor(246, 234, 198, 150));
 			}
-			ofDrawRectRounded(s_campaignLevelBtns[i], 4.0f);
+			ofDrawRectRounded(s_campaignLevelBtns[i], std::max(2.0f, 4.0f * u));
 
 			ofNoFill();
-			ofSetLineWidth(isSelected ? 2.8f : (isBoss || doneChal || doneNorm ? 1.8f : 1.0f));
-			ofColor borderCol = !unlocked ? ofColor(125, 120, 115, 110)
-										  : (isSelected ? ink
+			ofSetLineWidth(isSelected ? std::max(1.8f, 2.5f * u) : ((isBoss || doneChal || doneNorm) ? 1.6f : 1.0f));
+			ofColor borderCol = !unlocked ? ofColor(125, 120, 115, 115)
+										  : (isSelected ? kBookInk
 														: (doneChal ? ofColor(175, 125, 15, 235)
 																	: (doneNorm ? ofColor(30, 115, 45, 220)
-																				: (isBoss ? ofColor(150, 45, 20, 220) : ink))));
+																				: (isBoss ? ofColor(150, 45, 20, 220) : ofColor(kBookInk, 155)))));
 			ofSetColor(borderCol);
-			ofDrawRectRounded(s_campaignLevelBtns[i], 4.0f);
+			ofDrawRectRounded(s_campaignLevelBtns[i], std::max(2.0f, 4.0f * u));
 			ofFill();
 
 			ofColor numCol = !unlocked ? ofColor(135, 130, 125)
 									   : (doneChal ? ofColor(120, 75, 10)
 												   : (doneNorm ? ofColor(15, 75, 25)
-															   : (isBoss ? ofColor(145, 35, 15) : ink)));
-			drawPixelTextCentered(uiFont, std::to_string(lvNum), s_campaignLevelBtns[i].getCenter().x, s_campaignLevelBtns[i].getCenter().y, 0.95f, numCol);
+															   : (isBoss ? ofColor(145, 35, 15) : kBookInk)));
+			std::string numStr = std::to_string(lvNum);
+			float numSc = fitBookTextScale(uiFont, numStr, 0.92f * u * uiPref, cellW * 0.72f, cellH * 0.68f);
+			drawBookTextFittedCentered(uiFont, numStr, s_campaignLevelBtns[i].getCenter().x, s_campaignLevelBtns[i].getCenter().y, numSc, numCol);
 
-			// Small Star badge in top-right corner if Challenge completed
 			if (doneChal) {
-				drawCampaignStar(cx + cellW - 7.0f, cy + 7.0f, 5.0f, 2.2f, ofColor::gold, ink);
+				drawCampaignStar(cx + cellW - 6.0f, cy + 6.0f, std::clamp(cellH * 0.16f, 3.0f, 5.5f), std::clamp(cellH * 0.08f, 1.5f, 2.4f), ofColor::gold, kBookInk);
 			}
 		}
-		lY += rows * (cellH + cellGap) + 6.0f;
+		lY += rows * (cellH + cellGap) + std::max(4.0f, 6.0f * u);
 	} else {
 		for (int i = 0; i < 15; ++i)
 			s_campaignLevelBtns[i].set(0, 0, 0, 0);
@@ -21989,53 +22609,73 @@ void ofApp::drawSingleplayerMenu() {
 
 	// 3. Local Versus
 	mainMenuLocalPvPButton.set(leftX, lY, leftW, btnH);
-	lY += (btnH + btnGap + 10.0f);
+	lY += (btnH + btnGap + std::max(4.0f, 8.0f * u));
 
-	drawSoloModeBtn(singleplayerNewGameButton, "Versus Bot", s_soloMode == 0, "sp_btn_vs_bot");
-	drawSoloModeBtn(mainMenuLocalPvPButton, "Local Versus", s_soloMode == 1, "sp_btn_local_vs");
+	drawSoloModeBtn(singleplayerNewGameButton, "Versus Bot", s_soloMode == 0, ofColor(42, 108, 128));
+	drawSoloModeBtn(mainMenuLocalPvPButton, "Local Versus", s_soloMode == 1, ofColor(112, 58, 138));
 
 	if (s_soloMode != 2) {
 		const char * modeHint = (s_soloMode == 0)
 			? "Battle up to 3 AI opponents with custom rules and modifiers."
 			: "Pass & play with 2-4 local players and optional AI bots.";
-		auto hintLines = wrapTextScaled(uiFont, modeHint, leftW - 8.0f, kBookBodyScale);
+		float hintAvailH = std::max(18.0f, (pa.leftPage.getBottom() - botPad) - lY);
+		float hintSc = std::clamp(0.84f * u * uiPref, 0.45f, 1.05f);
+		auto hintLines = wrapTextScaled(uiFont, modeHint, leftW - 12.0f, hintSc);
+		float lineH = std::max(12.0f, uiFont.getLineHeight() * hintSc * 0.90f);
+		while (hintLines.size() * lineH > hintAvailH && hintSc > 0.35f) {
+			hintSc -= 0.08f;
+			hintLines = wrapTextScaled(uiFont, modeHint, leftW - 12.0f, hintSc);
+			lineH = std::max(10.0f, uiFont.getLineHeight() * hintSc * 0.90f);
+		}
 		for (const auto & hl : hintLines) {
-			drawPixelTextBaseline(uiFont, hl, leftX + 4.0f, lY, kBookBodyScale, ofColor(70, 65, 60));
-			lY += 22.0f;
+			if (lY + lineH > pa.leftPage.getBottom() - botPad) break;
+			drawBookTextFittedLeft(uiFont, hl, leftX + 6.0f, lY + lineH * 0.5f, hintSc, kBookInkMuted);
+			lY += lineH;
 		}
 	}
 
 	// =========================================================================
 	// RIGHT PAGE: CAMPAIGN LEVEL BRIEFING OR OFFLINE GAME LOBBY
 	// =========================================================================
-	float rightX = pa.rightPage.x + 8.0f;
-	float rightW = pa.rightPage.width - 16.0f;
-	float rY = pa.rightPage.y + 24.0f;
+	float rightX = pa.rightPage.x + padX;
+	float rightW = std::max(40.0f, pa.rightPage.width - padX * 2.0f);
+	float rY = pa.rightPage.y + topPad;
+	float actionBtnH = std::clamp(pa.rightPage.height * 0.10f, 24.0f, 40.0f);
+	float actionBtnY = pa.rightPage.getBottom() - botPad - actionBtnH;
 
 	if (s_soloMode == 2) {
 		const CampaignLevelDef * lv = getCampaignLevelDef(s_selectedCampaignLevel);
 		if (!lv) return;
 
 		std::string stageHdr = "STAGE " + std::to_string(lv->levelNumber) + ": " + lv->title;
-		drawBookSectionUnderline(uiFont, stageHdr, rightX, rY, kBookSubheaderScale, kBookBodyScale, rightW * 0.78f, ink);
-		rY -= 10.0f;
+		float secH = std::clamp(pa.rightPage.height * 0.085f, 18.0f, 34.0f);
+		drawBookSectionHeaderBar(uiFont, stageHdr, rightX, rightW, rY, secH, u, uiPref, kBookCrimson, false);
 
 		int activeBossHP = (s_campaignChallengeActive) ? lv->challenge.bossMaxHP : lv->bossMaxHP;
 		std::string bossLine = "Boss: " + lv->bossName + " (" + std::to_string(activeBossHP) + " HP)";
-		drawPixelTextBaseline(uiFont, bossLine, rightX + 4.0f, rY + 14.0f, 0.90f, ofColor(135, 35, 20));
-		rY += 24.0f;
+		float bossLineH = std::clamp(pa.rightPage.height * 0.055f, 13.0f, 22.0f);
+		float bossSc = fitBookTextScale(uiFont, bossLine, 0.88f * u * uiPref, rightW - 8.0f, bossLineH * 0.85f);
+		drawBookTextFittedLeft(uiFont, bossLine, rightX + 4.0f, rY + bossLineH * 0.5f, bossSc, kBookCrimson);
+		rY += bossLineH + 2.0f;
 
-		// Questline Instruction
-		auto qLines = wrapTextScaled(uiFont, lv->questInstruction, rightW - 8.0f, 0.85f);
+		// Questline Instruction (wrapped & fitted)
+		float qSc = std::clamp(0.76f * u * uiPref, 0.42f, 0.95f);
+		auto qLines = wrapTextScaled(uiFont, lv->questInstruction, rightW - 8.0f, qSc);
+		float qLineH = std::max(10.0f, uiFont.getLineHeight() * qSc * 0.88f);
 		for (size_t qi = 0; qi < qLines.size() && qi < 3; ++qi) {
-			drawPixelTextBaseline(uiFont, qLines[qi], rightX + 4.0f, rY + 12.0f, 0.85f, ofColor(65, 60, 55));
-			rY += 18.0f;
+			drawBookTextFittedLeft(uiFont, qLines[qi], rightX + 4.0f, rY + qLineH * 0.5f, qSc, kBookInkMuted);
+			rY += qLineH;
 		}
-		rY += 8.0f;
+		rY += std::max(4.0f, 8.0f * u);
 
 		// Middle Row: Map Preview (Left) + Boss Deck & Permanent Deck Piles (Right)
-		float mapW = std::clamp(rightW * 0.50f, 110.0f, 190.0f);
+		float mapW = std::clamp(rightW * 0.48f, 70.0f, 185.0f);
 		float mapH = mapW * ((float)BOARD_HEIGHT / (float)BOARD_WIDTH);
+		float maxMapH = std::max(48.0f, (actionBtnY - rY) * 0.48f);
+		if (mapH > maxMapH) {
+			mapH = maxMapH;
+			mapW = mapH * ((float)BOARD_WIDTH / (float)BOARD_HEIGHT);
+		}
 		MapEditorTile thumbGrid[BOARD_WIDTH][BOARD_HEIGHT];
 		std::string targetMapName = (s_campaignChallengeActive && !lv->challenge.mapName.empty()) ? lv->challenge.mapName : lv->mapName;
 		std::string mapEnc = findCampaignMapEncoding(targetMapName);
@@ -22045,17 +22685,16 @@ void ofApp::drawSingleplayerMenu() {
 			initMapEditorGrid();
 			memcpy(thumbGrid, s_mapGrid, sizeof(thumbGrid));
 		}
-		drawMapThumbnail(rightX + 4.0f, rY, mapW, mapH, thumbGrid);
+		drawMapThumbnail(rightX + 2.0f, rY, mapW, mapH, thumbGrid);
 
-		// Two Hoverable Deck Piles beside Map Preview: Boss Deck + Permanent Deck
-		float pilesX = rightX + mapW + 14.0f;
-		float pilesW = rightW - mapW - 18.0f;
-		float pileW = std::min((pilesW - 10.0f) * 0.5f, mapH * 0.68f);
+		float pilesX = rightX + mapW + std::max(8.0f, 12.0f * u);
+		float pilesW = std::max(30.0f, rightW - mapW - std::max(10.0f, 14.0f * u));
+		float pileW = std::min((pilesW - 8.0f) * 0.5f, mapH * 0.68f);
 		float pileH = pileW * (kCardPixelHeight / kCardPixelWidth);
 		float pileY = rY + std::max(0.0f, (mapH - pileH) * 0.5f);
 
 		s_campaignBossDeckRect.set(pilesX, pileY, pileW, pileH);
-		s_campaignPermDeckRect.set(pilesX + pileW + 10.0f, pileY, pileW, pileH);
+		s_campaignPermDeckRect.set(pilesX + pileW + 8.0f, pileY, pileW, pileH);
 
 		const std::vector<int> & bossIDs = (s_campaignChallengeActive && !lv->challenge.bossDeckIDs.empty())
 			? lv->challenge.bossDeckIDs
@@ -22071,12 +22710,15 @@ void ofApp::drawSingleplayerMenu() {
 			}
 			ofNoFill();
 			ofSetLineWidth(hovered ? 2.4f : 1.2f);
-			ofSetColor(hovered ? ofColor(200, 145, 30) : ink, hovered ? 255 : 150);
+			ofSetColor(hovered ? kBookGoldBright : kBookInk, hovered ? 255 : 155);
 			ofDrawRectRounded(pr, 4.0f);
 			ofFill();
 
-			drawPixelTextCentered(uiFont, std::to_string(count), pr.getCenter().x, pr.getCenter().y, 1.0f, ofColor::white, 2, ofColor::black);
-			drawPixelTextCentered(uiFont, label, pr.getCenter().x, pr.getBottom() + 12.0f, 0.72f, ink);
+			std::string cntStr = std::to_string(count);
+			float cntSc = fitBookTextScale(uiFont, cntStr, 0.95f * u * uiPref, pr.width * 0.80f, pr.height * 0.50f);
+			drawBookTextFittedCentered(uiFont, cntStr, pr.getCenter().x, pr.getCenter().y, cntSc, ofColor::white, 2, ofColor::black);
+			float lblSc = fitBookTextScale(uiFont, label, 0.68f * u * uiPref, pr.width + 10.0f, 14.0f);
+			drawBookTextFittedCentered(uiFont, label, pr.getCenter().x, pr.getBottom() + 9.0f, lblSc, kBookInk);
 		};
 
 		bool hovBossPile = s_campaignBossDeckRect.inside(mx, my);
@@ -22084,7 +22726,6 @@ void ofApp::drawSingleplayerMenu() {
 		drawMiniPile(s_campaignBossDeckRect, (int)bossIDs.size(), "Boss Deck", hovBossPile || s_campaignInspectingPile == 2);
 		drawMiniPile(s_campaignPermDeckRect, (int)s_campaignPermanentDeckIDs.size(), "Perm. Deck", hovPermPile || s_campaignInspectingPile == 1);
 
-		// Update hover pile inspection state
 		if (hovPermPile && !s_campaignPermanentDeckIDs.empty()) {
 			if (s_campaignInspectingPile != 1) pileViewScrollOffset = 0.0f;
 			s_campaignInspectingPile = 1;
@@ -22101,59 +22742,48 @@ void ofApp::drawSingleplayerMenu() {
 			}
 		}
 
-		rY += std::max(mapH, pileH + 18.0f) + 12.0f;
+		rY += std::max(mapH, pileH + 16.0f) + std::max(6.0f, 10.0f * u);
 
-		// Challenge Toggle Box (Star symbol + "Challenge" + description underneath)
-		float chalBoxH = 34.0f;
-		s_campaignChallengeBtn.set(rightX + 4.0f, rY, rightW - 8.0f, chalBoxH);
+		// Challenge Toggle Box
+		float chalBoxH = std::clamp(pa.rightPage.height * 0.085f, 22.0f, 34.0f);
+		s_campaignChallengeBtn.set(rightX, rY, rightW, chalBoxH);
 		bool hovChal = s_campaignChallengeBtn.inside(mx, my);
-		ofSetColor(s_campaignChallengeActive ? ofColor(165, 55, 25, 55) : (hovChal ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15)));
-		ofDrawRectRounded(s_campaignChallengeBtn, 5.0f);
-		ofNoFill();
-		ofSetLineWidth(s_campaignChallengeActive ? 2.2f : 1.4f);
-		ofSetColor(s_campaignChallengeActive ? ofColor(150, 45, 20) : ink, 200);
-		ofDrawRectRounded(s_campaignChallengeBtn, 5.0f);
-		ofFill();
+		drawBookCard(s_campaignChallengeBtn, u, hovChal, s_campaignChallengeActive, kBookCrimson, ofColor(238, 206, 194, 225));
 
-		float starX = s_campaignChallengeBtn.x + 22.0f;
+		float starR = std::clamp(chalBoxH * 0.30f, 5.0f, 9.5f);
+		float starX = s_campaignChallengeBtn.x + starR + 9.0f;
 		float starY = s_campaignChallengeBtn.getCenter().y;
-		drawCampaignStar(starX, starY, 10.0f, 4.5f,
-			s_campaignChallengeActive ? ofColor::gold : ofColor(180, 175, 165), ink);
+		drawCampaignStar(starX, starY, starR, starR * 0.45f,
+			s_campaignChallengeActive ? ofColor::gold : ofColor(180, 175, 165), kBookInk);
 
 		std::string chalBtnTxt = s_campaignChallengeActive ? "Challenge: ON" : "Challenge";
-		drawPixelTextBaseline(uiFont, chalBtnTxt, starX + 18.0f, starY + 7.0f, 1.0f, s_campaignChallengeActive ? ofColor(135, 35, 15) : ink);
+		float chalSc = fitBookTextScale(uiFont, chalBtnTxt, 0.94f * u * uiPref, std::max(20.0f, s_campaignChallengeBtn.getRight() - (starX + starR + 14.0f)), chalBoxH * 0.68f);
+		drawBookTextFittedLeft(uiFont, chalBtnTxt, starX + starR + 8.0f, starY, chalSc, s_campaignChallengeActive ? kBookCrimson : kBookInk);
 
-		rY += chalBoxH + 16.0f;
-		auto chLines = wrapTextScaled(uiFont, lv->challenge.description, rightW - 12.0f, 0.82f);
+		rY += chalBoxH + std::max(4.0f, 6.0f * u);
+		float chSc = std::clamp(0.74f * u * uiPref, 0.40f, 0.92f);
+		auto chLines = wrapTextScaled(uiFont, lv->challenge.description, rightW - 8.0f, chSc);
+		float chLineH = std::max(10.0f, uiFont.getLineHeight() * chSc * 0.88f);
 		for (size_t ci = 0; ci < chLines.size() && ci < 2; ++ci) {
-			drawPixelTextBaseline(uiFont, chLines[ci], rightX + 6.0f, rY, 0.82f, ofColor(75, 65, 60));
-			rY += 18.0f;
+			if (rY + chLineH > actionBtnY - 4.0f) break;
+			drawBookTextFittedLeft(uiFont, chLines[ci], rightX + 4.0f, rY + chLineH * 0.5f, chSc, kBookInkMuted);
+			rY += chLineH;
 		}
 
-		// Start Level Button
-		float actionBtnH = 38.0f;
-		float actionBtnY = pa.rightPage.getBottom() - actionBtnH - 4.0f;
+		// Start Stage / Challenge Button
 		s_soloStartBtn.set(rightX, actionBtnY, rightW, actionBtnH);
-		bool hovStart = s_soloStartBtn.inside(mx, my);
-		ofSetColor(hovStart ? ofColor(30, 120, 40, 60) : ofColor(30, 120, 40, 35));
-		ofDrawRectRounded(s_soloStartBtn, 4.0f);
-		ofNoFill();
-		ofSetLineWidth(1.8f);
-		ofSetColor(ink);
-		ofDrawRectRounded(s_soloStartBtn, 4.0f);
-		ofFill();
 		std::string startLabel = s_campaignChallengeActive ? ("Start Challenge " + std::to_string(lv->levelNumber)) : ("Start Stage " + std::to_string(lv->levelNumber));
-		drawPixelTextCentered(uiFont, startLabel, s_soloStartBtn.getCenter().x, s_soloStartBtn.getCenter().y, kBookSubheaderScale, ink);
+		drawBookActionButton(uiFont, startLabel, s_soloStartBtn, u, uiPref, mx, my, ofColor(42, 128, 52), true, 1.08f);
 		return;
 	}
 
 	s_campaignInspectingPile = 0;
-	drawBookSectionUnderline(uiFont, "GAME LOBBY", rightX, rY, kBookHeaderScale, kBookBodyScale, 120.0f, ink);
-	rY -= 16.0f;
+	drawBookSectionHeaderBar(uiFont, "GAME LOBBY", rightX, rightW, rY, titleH, u, uiPref, kBookCrimson, true);
 
 	// 1. Players List
 	s_soloLobbyPlayerRows.clear();
-	float rowH = 28.0f;
+	float rowH = std::clamp(pa.rightPage.height * 0.068f, 18.0f, 28.0f);
+	float rowGap = std::clamp(pa.rightPage.height * 0.012f, 2.0f, 5.0f);
 	for (size_t i = 0; i < s_soloLobbyPlayers.size(); ++i) {
 		const auto & lp = s_soloLobbyPlayers[i];
 		ofRectangle rRow(rightX, rY, rightW, rowH);
@@ -22161,174 +22791,80 @@ void ofApp::drawSingleplayerMenu() {
 
 		bool canRemove = (s_soloLobbyPlayers.size() > 2 && i > 0);
 		bool hovRow = canRemove && rRow.inside(mx, my);
-		ofSetColor(hovRow ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12));
-		ofDrawRectRounded(rRow, 3.0f);
+		drawBookCard(rRow, u, hovRow, i == 0, kBookCrimson, ofColor(248, 232, 194, 210));
 
 		std::string tag = lp.isBot ? " [AI]" : "";
 		std::string nameStr = lp.name + tag;
-		drawPixelTextBaseline(uiFont, nameStr, rightX + 8.0f, rY + rowH * 0.72f, kBookBodyScale, (i == 0) ? ofColor(120, 40, 20) : ink);
+		float remReserve = hovRow ? std::max(44.0f, rightW * 0.28f) : 10.0f;
+		float nameSc = fitBookTextScale(uiFont, nameStr, 0.86f * u * uiPref, std::max(20.0f, rightW - remReserve - 10.0f), rowH * 0.68f);
+		drawBookTextFittedLeft(uiFont, nameStr, rightX + 8.0f, rRow.getCenter().y, nameSc, (i == 0) ? kBookCrimson : kBookInk);
 
 		if (hovRow) {
-			drawPixelTextBaseline(uiFont, "REMOVE", rightX + rightW - 78.0f, rY + rowH * 0.72f, kBookBodyScale, ofColor(180, 40, 40));
+			float remSc = fitBookTextScale(uiFont, "REMOVE", 0.78f * u * uiPref, remReserve - 6.0f, rowH * 0.64f);
+			drawBookTextFittedRight(uiFont, "REMOVE", rightX + rightW - 8.0f, rRow.getCenter().y, remSc, ofColor(175, 36, 30));
 		}
 
-		rY += (rowH + 5.0f);
+		rY += (rowH + rowGap);
 	}
 
 	// 2. Add AI Bot / Add Player Buttons
 	if (s_soloLobbyPlayers.size() < 4) {
+		float addH = std::clamp(rowH, 18.0f, 28.0f);
 		if (s_soloMode == 1) {
-			float halfAddW = (rightW - 8.0f) * 0.5f;
-			s_soloAddPlayerBtn.set(rightX, rY, halfAddW, 28.0f);
-			s_soloAddAIBtn.set(rightX + halfAddW + 8.0f, rY, halfAddW, 28.0f);
-
-			bool hovP = s_soloAddPlayerBtn.inside(mx, my);
-			bool hovAI = s_soloAddAIBtn.inside(mx, my);
-			ofSetColor(hovP ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
-			ofDrawRectRounded(s_soloAddPlayerBtn, 3.0f);
-			ofNoFill();
-			ofSetLineWidth(1.0f);
-			ofSetColor(ink, 120);
-			ofDrawRectRounded(s_soloAddPlayerBtn, 3.0f);
-			ofFill();
-			drawPixelTextCentered(uiFont, "+ Add Player", s_soloAddPlayerBtn.getCenter().x, s_soloAddPlayerBtn.getCenter().y, kBookBodyScale, ink);
-
-			ofSetColor(hovAI ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
-			ofDrawRectRounded(s_soloAddAIBtn, 3.0f);
-			ofNoFill();
-			ofSetLineWidth(1.0f);
-			ofSetColor(ink, 120);
-			ofDrawRectRounded(s_soloAddAIBtn, 3.0f);
-			ofFill();
-			drawPixelTextCentered(uiFont, "+ Add AI Bot", s_soloAddAIBtn.getCenter().x, s_soloAddAIBtn.getCenter().y, kBookBodyScale, ink);
+			float halfAddW = (rightW - 6.0f) * 0.5f;
+			s_soloAddPlayerBtn.set(rightX, rY, halfAddW, addH);
+			s_soloAddAIBtn.set(rightX + halfAddW + 6.0f, rY, halfAddW, addH);
+			drawBookActionButton(uiFont, "+ Add Player", s_soloAddPlayerBtn, u, uiPref, mx, my, ofColor(112, 58, 138), true, 0.86f);
+			drawBookActionButton(uiFont, "+ Add AI Bot", s_soloAddAIBtn, u, uiPref, mx, my, ofColor(42, 108, 128), true, 0.86f);
 		} else {
 			s_soloAddPlayerBtn.set(0, 0, 0, 0);
-			s_soloAddAIBtn.set(rightX, rY, rightW, 28.0f);
-			bool hovAI = s_soloAddAIBtn.inside(mx, my);
-			ofSetColor(hovAI ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
-			ofDrawRectRounded(s_soloAddAIBtn, 3.0f);
-			ofNoFill();
-			ofSetLineWidth(1.0f);
-			ofSetColor(ink, 120);
-			ofDrawRectRounded(s_soloAddAIBtn, 3.0f);
-			ofFill();
-			drawPixelTextCentered(uiFont, "+ Add AI Bot", s_soloAddAIBtn.getCenter().x, s_soloAddAIBtn.getCenter().y, kBookBodyScale, ink);
+			s_soloAddAIBtn.set(rightX, rY, rightW, addH);
+			drawBookActionButton(uiFont, "+ Add AI Bot", s_soloAddAIBtn, u, uiPref, mx, my, ofColor(42, 108, 128), true, 0.88f);
 		}
-		rY += 36.0f;
+		rY += addH + std::max(6.0f, 10.0f * u);
 	} else {
 		s_soloAddPlayerBtn.set(0, 0, 0, 0);
 		s_soloAddAIBtn.set(0, 0, 0, 0);
-		rY += 8.0f;
+		rY += std::max(4.0f, 6.0f * u);
 	}
 
 	// 3. Map Selector & Modifiers
-	rY += 14.0f;
-	drawBookSectionUnderline(uiFont, "MAP & MODIFIERS", rightX, rY, kBookSubheaderScale, kBookBodyScale, 150.0f, ink);
-	rY -= 14.0f;
+	float secH = std::clamp(pa.rightPage.height * 0.068f, 15.0f, 26.0f);
+	drawBookSectionHeaderBar(uiFont, "MAP & MODIFIERS", rightX, rightW, rY, secH, u, uiPref, kBookGold, false);
 
-	float modBtnH = 28.0f;
+	float modAvail = std::max(60.0f, actionBtnY - 6.0f - rY);
+	float modGap = std::clamp(modAvail * 0.045f, 3.0f, 6.0f);
+	float modBtnH = std::clamp((modAvail - modGap * 3.0f) / 4.0f, 18.0f, 28.0f);
 
 	// Map: < Default >
 	s_soloMapBtn.set(rightX, rY, rightW, modBtnH);
-	ofSetColor(40, 30, 25, 18);
-	ofDrawRectRounded(s_soloMapBtn, 3.0f);
-	ofNoFill();
-	ofSetLineWidth(1.0f);
-	ofSetColor(ink, 140);
-	ofDrawRectRounded(s_soloMapBtn, 3.0f);
-	ofFill();
-
-	s_soloMapLeftBtn.set(rightX - 4.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
-	s_soloMapRightBtn.set(rightX + rightW - 40.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
-	bool hovMapL = s_soloMapLeftBtn.inside(mx, my);
-	bool hovMapR = s_soloMapRightBtn.inside(mx, my);
-	drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_soloMapBtn.getCenter().y, kBookBodyScale, hovMapL ? ofColor(120, 40, 20) : ink);
-	drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_soloMapBtn.getCenter().y, kBookBodyScale, hovMapR ? ofColor(120, 40, 20) : ink);
 	std::string mapLabel = "Map: " + s_availableMaps[std::clamp(s_soloMapIndex, 0, (int)s_availableMaps.size() - 1)];
-	drawPixelTextCentered(uiFont, mapLabel, s_soloMapBtn.getCenter().x, s_soloMapBtn.getCenter().y, kBookBodyScale, ink);
+	drawBookStyledStepperRow(uiFont, mapLabel, s_soloMapLeftBtn, s_soloMapRightBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my);
+	rY += (modBtnH + modGap);
 
-	rY += (modBtnH + 6.0f);
+	float halfModW = (rightW - 6.0f) * 0.5f;
+	drawBookStyledToggleRow(uiFont, s_soloModFoW ? "Fog: ON" : "Fog: OFF", s_soloModFoWBtn, rightX, halfModW, rY, modBtnH, u, uiPref, mx, my, s_soloModFoW);
 
-	float halfModW = (rightW - 8.0f) * 0.5f;
-	s_soloModFoWBtn.set(rightX, rY, halfModW, modBtnH);
-	s_soloModCustomHpBtn.set(rightX + halfModW + 8.0f, rY, halfModW, modBtnH);
-
-	bool hovFoW = s_soloModFoWBtn.inside(mx, my);
-	ofSetColor(s_soloModFoW ? ofColor(30, 110, 40, 50) : (hovFoW ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
-	ofDrawRectRounded(s_soloModFoWBtn, 3.0f);
-	ofNoFill();
-	ofSetLineWidth(1.0f);
-	ofSetColor(ink, 140);
-	ofDrawRectRounded(s_soloModFoWBtn, 3.0f);
-	ofFill();
-	drawPixelTextCentered(uiFont, s_soloModFoW ? "Fog: ON" : "Fog: OFF", s_soloModFoWBtn.getCenter().x, s_soloModFoWBtn.getCenter().y, kBookBodyScale, ink);
-
-	bool hovHp = s_soloModCustomHpBtn.inside(mx, my);
-	ofSetColor(s_soloModCustomHp ? ofColor(30, 110, 40, 50) : (hovHp ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
-	ofDrawRectRounded(s_soloModCustomHpBtn, 3.0f);
-	ofNoFill();
-	ofSetLineWidth(1.0f);
-	ofSetColor(ink, 140);
-	ofDrawRectRounded(s_soloModCustomHpBtn, 3.0f);
-	ofFill();
+	s_soloModCustomHpBtn.set(rightX + halfModW + 6.0f, rY, halfModW, modBtnH);
 	std::string hpStr = s_soloModCustomHp ? (std::to_string(s_soloCustomStartingMaxHP) + " HP") : "HP: 15";
-	drawPixelTextCentered(uiFont, hpStr, s_soloModCustomHpBtn.getCenter().x, s_soloModCustomHpBtn.getCenter().y, kBookBodyScale, ink);
-
 	if (s_soloModCustomHp) {
-		s_soloModHpLeft.set(s_soloModCustomHpBtn.x - 4.0f, rY - 3.0f, 36.0f, modBtnH + 6.0f);
-		s_soloModHpRight.set(s_soloModCustomHpBtn.getRight() - 32.0f, rY - 3.0f, 36.0f, modBtnH + 6.0f);
-		bool hovHpL = s_soloModHpLeft.inside(mx, my);
-		bool hovHpR = s_soloModHpRight.inside(mx, my);
-		drawPixelTextCentered(uiFont, "<", s_soloModCustomHpBtn.x + 12.0f, s_soloModCustomHpBtn.getCenter().y, kBookBodyScale, hovHpL ? ofColor(120, 40, 20) : ink);
-		drawPixelTextCentered(uiFont, ">", s_soloModCustomHpBtn.getRight() - 12.0f, s_soloModCustomHpBtn.getCenter().y, kBookBodyScale, hovHpR ? ofColor(120, 40, 20) : ink);
+		drawBookStyledStepperRow(uiFont, hpStr, s_soloModHpLeft, s_soloModHpRight, s_soloModCustomHpBtn.x, s_soloModCustomHpBtn.width, rY, modBtnH, u, uiPref, mx, my);
 	} else {
 		s_soloModHpLeft.set(0, 0, 0, 0);
 		s_soloModHpRight.set(0, 0, 0, 0);
+		drawBookStyledToggleRow(uiFont, hpStr, s_soloModCustomHpBtn, s_soloModCustomHpBtn.x, s_soloModCustomHpBtn.width, rY, modBtnH, u, uiPref, mx, my, false);
 	}
-	rY += (modBtnH + 8.0f);
+	rY += (modBtnH + modGap);
 
 	s_soloModExpBalBtn.set(rightX, rY, rightW, modBtnH);
-	ofSetColor(40, 30, 25, 18);
-	ofDrawRectRounded(s_soloModExpBalBtn, 3.0f);
-	ofNoFill();
-	ofSetLineWidth(1.0f);
-	ofSetColor(ink, 140);
-	ofDrawRectRounded(s_soloModExpBalBtn, 3.0f);
-	ofFill();
+	drawBookStyledStepperRow(uiFont, s_soloModExpBal ? "Rules: Rebalanced" : "Rules: Classic", s_soloModRulesLeftBtn, s_soloModRulesRightBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my);
+	rY += (modBtnH + modGap);
 
-	s_soloModRulesLeftBtn.set(rightX - 4.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
-	s_soloModRulesRightBtn.set(rightX + rightW - 40.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
-	bool hovRulesL = s_soloModRulesLeftBtn.inside(mx, my);
-	bool hovRulesR = s_soloModRulesRightBtn.inside(mx, my);
-	drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, hovRulesL ? ofColor(120, 40, 20) : ink);
-	drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, hovRulesR ? ofColor(120, 40, 20) : ink);
-	drawPixelTextCentered(uiFont, s_soloModExpBal ? "Rules: Rebalanced" : "Rules: Classic", s_soloModExpBalBtn.getCenter().x, s_soloModExpBalBtn.getCenter().y, kBookBodyScale, ink);
-	rY += (modBtnH + 6.0f);
+	drawBookStyledToggleRow(uiFont, s_soloModSuddenDeath ? "Sudden Death (T40): ON" : "Sudden Death (T40): OFF", s_soloModSuddenDeathBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my, s_soloModSuddenDeath);
 
-	s_soloModSuddenDeathBtn.set(rightX, rY, rightW, modBtnH);
-	bool hovSD = s_soloModSuddenDeathBtn.inside(mx, my);
-	ofSetColor(s_soloModSuddenDeath ? ofColor(30, 110, 40, 50) : (hovSD ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
-	ofDrawRectRounded(s_soloModSuddenDeathBtn, 3.0f);
-	ofNoFill();
-	ofSetLineWidth(1.0f);
-	ofSetColor(ink, 140);
-	ofDrawRectRounded(s_soloModSuddenDeathBtn, 3.0f);
-	ofFill();
-	drawPixelTextCentered(uiFont, s_soloModSuddenDeath ? "Sudden Death (T40): ON" : "Sudden Death (T40): OFF", s_soloModSuddenDeathBtn.getCenter().x, s_soloModSuddenDeathBtn.getCenter().y, kBookBodyScale, ink);
-
-	// 4. Bottom Action Button: Start Game Only
-	float actionBtnH = 38.0f;
-	float actionBtnY = pa.rightPage.getBottom() - actionBtnH - 4.0f;
+	// 4. Bottom Action Button: Start Game
 	s_soloStartBtn.set(rightX, actionBtnY, rightW, actionBtnH);
-	bool hovStart = s_soloStartBtn.inside(mx, my);
-	ofSetColor(hovStart ? ofColor(30, 120, 40, 60) : ofColor(30, 120, 40, 35));
-	ofDrawRectRounded(s_soloStartBtn, 4.0f);
-	ofNoFill();
-	ofSetLineWidth(1.8f);
-	ofSetColor(ink);
-	ofDrawRectRounded(s_soloStartBtn, 4.0f);
-	ofFill();
-	drawPixelTextCentered(uiFont, "Start Game", s_soloStartBtn.getCenter().x, s_soloStartBtn.getCenter().y, kBookSubheaderScale, ink);
+	drawBookActionButton(uiFont, "Start Game", s_soloStartBtn, u, uiPref, mx, my, ofColor(42, 128, 52), true, 1.12f);
 }
 
 static int s_customWizardModelIdx = 0;
@@ -22840,21 +23376,30 @@ void ofApp::drawMultiplayerMenu() {
 	if (s_bookState != BOOK_IDLE_OPEN) return;
 
 	BookPageArea pa = getBookPageArea();
-	ofColor ink(25, 22, 20);
-	int mx = ofGetMouseX();
-	int my = ofGetMouseY();
+	const int mx = ofGetMouseX();
+	const int my = ofGetMouseY();
+	const float u = getBookUnit(pa);
+	const float uiPref = getBookUiPref();
+
+	drawBookPageFrame(pa.leftPage, u);
+	drawBookPageFrame(pa.rightPage, u);
+
+	const float padX = std::max(9.0f, 14.0f * u);
+	const float topPad = std::max(8.0f, 12.0f * u);
+	const float botPad = std::max(8.0f, 12.0f * u);
 
 	// =========================================================================
-	// LEFT PAGE: PROFILE, BIG HOST BUTTON & OPEN MATCHES
+	// LEFT PAGE: PROFILE, HOST BUTTON & OPEN MATCHES
 	// =========================================================================
-	float leftX = pa.leftPage.x + 8.0f;
-	float leftW = pa.leftPage.width - 16.0f;
-	float lY = pa.leftPage.y + 24.0f;
+	float leftX = pa.leftPage.x + padX;
+	float leftW = std::max(40.0f, pa.leftPage.width - padX * 2.0f);
+	float lY = pa.leftPage.y + topPad;
+	float titleH = std::clamp(pa.leftPage.height * 0.105f, 20.0f, 38.0f);
+	float secH = std::clamp(pa.leftPage.height * 0.072f, 16.0f, 26.0f);
 
-	drawBookSectionUnderline(uiFont, "ONLINE VERSUS", leftX, lY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
-	lY -= 12.0f;
+	drawBookSectionHeaderBar(uiFont, "ONLINE VERSUS", leftX, leftW, lY, titleH, u, uiPref, ofColor(42, 108, 128), true);
 
-	// Styled Profile Card with Level, Rank, ELO & XP Bar
+	// Heraldic Profile Card with Level, Rank, ELO & XP Bar
 	int curLvl = getEffectiveLocalLevel(steamManager);
 	int curXP = getEffectiveLocalXP(steamManager);
 	int nextReq = getEffectiveXPRequiredForLevel(steamManager, curLvl);
@@ -22863,169 +23408,137 @@ void ofApp::drawMultiplayerMenu() {
 	int displayElo = (curElo > 0) ? curElo : 1000;
 	auto rank = getMageRank(displayElo);
 
-	ofRectangle profileCard(leftX, lY, leftW, 42.0f);
-	ofSetColor(40, 30, 25, 16);
-	ofDrawRectRounded(profileCard, 5.0f);
-	ofNoFill();
-	ofSetLineWidth(1.0f);
-	ofSetColor(ink, 100);
-	ofDrawRectRounded(profileCard, 5.0f);
-	ofFill();
+	float profH = std::clamp(pa.leftPage.height * 0.13f, 30.0f, 48.0f);
+	ofRectangle profileCard(leftX, lY, leftW, profH);
+	drawBookCard(profileCard, u, false, true, kBookGold, ofColor(246, 234, 198, 195));
+
+	float crestR = std::clamp(profH * 0.16f, 3.5f, 6.5f);
+	float crestX = profileCard.x + crestR + 7.0f;
+	drawBookDiamond(crestX, profileCard.y + profH * 0.38f, crestR, rank.second, kBookInk, 0.9f);
 
 	std::string leftProf = "Lv." + std::to_string(curLvl) + "  " + rank.first;
 	std::string rightElo = std::to_string(displayElo) + " ELO";
-	float eloW = uiFont.getStringBoundingBox(rightElo, 0, 0).width;
-	drawPixelTextBaseline(uiFont, leftProf, leftX + 8.0f, lY + 21.0f, kBookBodyScale, ink);
-	drawPixelTextBaseline(uiFont, rightElo, leftX + leftW - eloW - 8.0f, lY + 21.0f, kBookBodyScale, ofColor(115, 50, 25));
+	float profTextLeftX = crestX + crestR + 6.0f;
+	float profInnerW = std::max(24.0f, profileCard.getRight() - profTextLeftX - 8.0f);
+	float eloReserve = profInnerW * 0.34f;
+	float profSc = fitBookTextScale(uiFont, leftProf, 0.86f * u * uiPref, profInnerW - eloReserve - 6.0f, profH * 0.44f);
+	float eloSc = fitBookTextScale(uiFont, rightElo, 0.84f * u * uiPref, eloReserve, profH * 0.44f);
+	drawBookTextFittedLeft(uiFont, leftProf, profTextLeftX, profileCard.y + profH * 0.38f, profSc, kBookInk);
+	drawBookTextFittedRight(uiFont, rightElo, profileCard.getRight() - 8.0f, profileCard.y + profH * 0.38f, eloSc, kBookCrimson);
 
-	// Sleek XP progress bar inside bottom of profile card
+	// XP progress bar inside bottom of profile card
 	float xpBarX = leftX + 8.0f;
-	float xpBarY = lY + 30.0f;
-	float xpBarW = leftW - 16.0f;
-	ofSetColor(40, 30, 25, 45);
-	ofDrawRectRounded(xpBarX, xpBarY, xpBarW, 5.0f, 2.0f);
-	ofSetColor(50, 125, 195, 200);
-	if (xpBarW * xpPct > 1.0f) ofDrawRectRounded(xpBarX, xpBarY, xpBarW * xpPct, 5.0f, 2.0f);
+	float xpBarH = std::clamp(profH * 0.14f, 4.0f, 7.0f);
+	float xpBarY = profileCard.getBottom() - xpBarH - std::max(5.0f, profH * 0.14f);
+	float xpBarW = std::max(20.0f, leftW - 16.0f);
+	ofSetColor(kBookInk, 48);
+	ofDrawRectRounded(xpBarX, xpBarY, xpBarW, xpBarH, 2.5f);
+	ofSetColor(46, 118, 178, 220);
+	if (xpBarW * xpPct > 1.5f) ofDrawRectRounded(xpBarX, xpBarY, xpBarW * xpPct, xpBarH, 2.5f);
 
-	lY += 54.0f;
+	lY += profH + std::max(6.0f, 10.0f * u);
 
-	// Big Full-Width Host a Game Button (matches Solo button sizing)
-	float hostBtnH = std::clamp(pa.leftPage.height * 0.13f, 44.0f, 56.0f);
+	// Big Full-Width Host a Game Button
+	float hostBtnH = std::clamp(pa.leftPage.height * 0.125f, 28.0f, 52.0f);
 	mpHostButton.set(leftX, lY, leftW, hostBtnH);
 
 	bool steamOnline = steamManager.isConnected();
 	bool canHost = steamOnline && !g_inLobby && !g_isConnectingToLobby;
-	bool hovHost = canHost && mpHostButton.inside(mx, my);
-	if (!steamOnline || g_inLobby) {
-		ofSetColor(90, 85, 80, 22);
-		ofDrawRectRounded(mpHostButton, 6.0f);
-		ofNoFill();
-		ofSetLineWidth(2.0f);
-		ofSetColor(125, 120, 115, 140);
-		ofDrawRectRounded(mpHostButton, 6.0f);
-		ofFill();
-	} else {
-		ofSetColor(hovHost ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 18));
-		ofDrawRectRounded(mpHostButton, 6.0f);
-		ofNoFill();
-		ofSetLineWidth(2.5f);
-		ofSetColor(ink);
-		ofDrawRectRounded(mpHostButton, 6.0f);
-		ofFill();
-	}
-
 	std::string hostLabel = !steamOnline ? "Steam Offline" : (g_inLobby ? "In Lobby" : "Host a Game");
-	drawPixelTextCentered(uiFont, hostLabel, mpHostButton.getCenter().x, mpHostButton.getCenter().y, 1.1f, canHost ? ink : ofColor(130, 125, 120));
-	lY += (hostBtnH + 34.0f);
+	drawBookActionButton(uiFont, hostLabel, mpHostButton, u, uiPref, mx, my, ofColor(42, 108, 128), canHost, 1.08f);
+	lY += hostBtnH + std::max(8.0f, 12.0f * u);
 
 	// Open Matches Header + Compact Right-Aligned Refresh Button
-	float refW = 86.0f;
-	float refH = 26.0f;
-	mpRefreshButton.set(leftX + leftW - refW, lY - 22.0f, refW, refH);
+	float refW = std::clamp(leftW * 0.30f, 52.0f, 88.0f);
+	float refH = std::clamp(secH * 0.92f, 18.0f, 26.0f);
+	mpRefreshButton.set(leftX + leftW - refW, lY - 1.0f, refW, refH);
 	bool canRef = steamOnline && !g_inLobby;
-	bool hovRef = canRef && mpRefreshButton.inside(mx, my);
-	ofSetColor(hovRef ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 15));
-	ofDrawRectRounded(mpRefreshButton, 4.0f);
-	ofNoFill();
-	ofSetLineWidth(1.0f);
-	ofSetColor(ink, canRef ? 150 : 70);
-	ofDrawRectRounded(mpRefreshButton, 4.0f);
-	ofFill();
-	drawPixelTextCentered(uiFont, "Refresh", mpRefreshButton.getCenter().x, mpRefreshButton.getCenter().y, kBookBodyScale, canRef ? ink : ofColor(130, 125, 120));
+	drawBookActionButton(uiFont, "Refresh", mpRefreshButton, u, uiPref, mx, my, kBookGold, canRef, 0.80f);
 
-	drawBookSectionUnderline(uiFont, "OPEN MATCHES", leftX, lY, kBookSubheaderScale, kBookBodyScale, leftW - refW - 10.0f, ink);
-	lY -= 10.0f;
+	drawBookSectionHeaderBar(uiFont, "OPEN MATCHES", leftX, std::max(30.0f, leftW - refW - 8.0f), lY, secH, u, uiPref, ofColor(42, 108, 128), false);
 
 	auto lobbies = steamManager.getLobbyList();
 	mpLobbyButtons.clear();
 	if (g_isConnectingToLobby) {
-		ofRectangle connBox(leftX, lY, leftW, 34.0f);
-		ofSetColor(40, 30, 25, 22);
-		ofDrawRectRounded(connBox, 4.0f);
-		drawPixelTextCentered(uiFont, "Connecting to match...", connBox.getCenter().x, connBox.getCenter().y, kBookBodyScale, ofColor(115, 50, 25));
+		ofRectangle connBox(leftX, lY, leftW, std::clamp(pa.leftPage.height * 0.10f, 24.0f, 36.0f));
+		drawBookCard(connBox, u, false, true, kBookGold);
+		float sc = fitBookTextScale(uiFont, "Connecting to match...", 0.84f * u * uiPref, connBox.width - 12.0f, connBox.height * 0.65f);
+		drawBookTextFittedCentered(uiFont, "Connecting to match...", connBox.getCenter().x, connBox.getCenter().y, sc, kBookCrimson);
 	} else if (!steamOnline) {
-		drawPixelTextBaseline(uiFont, "Connect to Steam to browse lobbies.", leftX, lY + 14.0f, kBookBodyScale, ofColor(90, 85, 80));
+		float sc = fitBookTextScale(uiFont, "Connect to Steam to browse lobbies.", 0.80f * u * uiPref, leftW - 6.0f, 20.0f);
+		drawBookTextFittedLeft(uiFont, "Connect to Steam to browse lobbies.", leftX + 2.0f, lY + 12.0f, sc, kBookInkMuted);
 	} else if (lobbies.empty()) {
-		drawPixelTextBaseline(uiFont, "No open matches found. Host one above!", leftX, lY + 14.0f, kBookBodyScale, ofColor(70, 65, 60));
+		float sc = fitBookTextScale(uiFont, "No open matches found. Host one above!", 0.80f * u * uiPref, leftW - 6.0f, 20.0f);
+		drawBookTextFittedLeft(uiFont, "No open matches found. Host one above!", leftX + 2.0f, lY + 12.0f, sc, kBookInkMuted);
 	} else {
-		float maxListY = pa.leftPage.getBottom() - 6.0f;
-		float rowH = 30.0f;
+		float maxListY = pa.leftPage.getBottom() - botPad;
+		float rowH = std::clamp(pa.leftPage.height * 0.075f, 20.0f, 30.0f);
 		for (size_t i = 0; i < lobbies.size(); ++i) {
 			if (lY + rowH > maxListY) break;
 			ofRectangle lRect(leftX, lY, leftW, rowH);
 			mpLobbyButtons.push_back(lRect);
 			bool hov = !g_inLobby && lRect.inside(mx, my);
-			ofSetColor(hov ? ofColor(40, 30, 25, 42) : ofColor(40, 30, 25, 15));
-			ofDrawRectRounded(lRect, 4.0f);
-			ofNoFill();
-			ofSetLineWidth(hov ? 1.5f : 1.0f);
-			ofSetColor(ink, hov ? 220 : 110);
-			ofDrawRectRounded(lRect, 4.0f);
-			ofFill();
+			drawBookCard(lRect, u, hov, false, ofColor(42, 108, 128));
 
 			int shownCount = std::min(4, std::max(0, lobbies[i].activePlayers));
 			std::string actionLabel = lobbies[i].matchStarted ? "In Game" : (shownCount >= 4 ? "Watch" : "Join");
 			std::string countStr = std::to_string(shownCount) + "/4  " + actionLabel;
-			float countW = uiFont.getStringBoundingBox(countStr, 0, 0).width;
-			drawPixelTextBaseline(uiFont, lobbies[i].name, leftX + 8.0f, lY + rowH * 0.72f, kBookBodyScale, ink);
-			drawPixelTextBaseline(uiFont, countStr, leftX + leftW - countW - 8.0f, lY + rowH * 0.72f, kBookBodyScale, hov ? ofColor(25, 120, 35) : ofColor(70, 65, 60));
-			lY += (rowH + 5.0f);
+			float cntReserve = std::max(44.0f, leftW * 0.34f);
+			float nameSc = fitBookTextScale(uiFont, lobbies[i].name, 0.84f * u * uiPref, std::max(20.0f, leftW - cntReserve - 16.0f), rowH * 0.68f);
+			float cntSc = fitBookTextScale(uiFont, countStr, 0.80f * u * uiPref, cntReserve - 4.0f, rowH * 0.68f);
+			drawBookTextFittedLeft(uiFont, lobbies[i].name, leftX + 8.0f, lRect.getCenter().y, nameSc, kBookInk);
+			drawBookTextFittedRight(uiFont, countStr, leftX + leftW - 8.0f, lRect.getCenter().y, cntSc, hov ? ofColor(28, 118, 42) : kBookInkMuted);
+			lY += (rowH + std::max(3.0f, 5.0f * u));
 		}
 	}
 
 	// =========================================================================
-	// RIGHT PAGE: GAME LOBBY (WHEN HOSTING/JOINED) OR GLOBAL LEADERBOARD
+	// RIGHT PAGE: GAME LOBBY (WHEN HOSTING/JOINED) OR LEADERBOARD & HISTORY
 	// =========================================================================
-	float rightX = pa.rightPage.x + 8.0f;
-	float rightW = pa.rightPage.width - 16.0f;
-	float rY = pa.rightPage.y + 24.0f;
+	float rightX = pa.rightPage.x + padX;
+	float rightW = std::max(40.0f, pa.rightPage.width - padX * 2.0f);
+	float rY = pa.rightPage.y + topPad;
 
 	if (!g_inLobby && g_isConnectingToLobby) {
 		s_historyReplayBtns.clear();
-		drawBookSectionUnderline(uiFont, "JOINING MATCH", rightX, rY, kBookHeaderScale, kBookBodyScale, 150.0f, ink);
-		drawPixelTextCentered(uiFont, "Connecting to lobby...", rightX + rightW * 0.5f, pa.rightPage.getCenter().y - 16.0f, kBookSubheaderScale, ofColor(115, 50, 25));
+		drawBookSectionHeaderBar(uiFont, "JOINING MATCH", rightX, rightW, rY, titleH, u, uiPref, kBookGold, true);
+		float msgSc = fitBookTextScale(uiFont, "Connecting to lobby...", 1.0f * u * uiPref, rightW - 12.0f, 28.0f);
+		drawBookTextFittedCentered(uiFont, "Connecting to lobby...", rightX + rightW * 0.5f, pa.rightPage.getCenter().y - 16.0f, msgSc, kBookCrimson);
 
-		float cancelW = 140.0f;
-		float cancelH = 36.0f;
-		s_connectingCancelBtn.set(rightX + (rightW - cancelW) * 0.5f, pa.rightPage.getCenter().y + 24.0f, cancelW, cancelH);
-		bool hovCancel = s_connectingCancelBtn.inside(mx, my);
-		ofSetColor(hovCancel ? ofColor(140, 40, 40, 45) : ofColor(40, 30, 25, 20));
-		ofDrawRectRounded(s_connectingCancelBtn, 4.0f);
-		ofNoFill();
-		ofSetLineWidth(1.5f);
-		ofSetColor(ink);
-		ofDrawRectRounded(s_connectingCancelBtn, 4.0f);
-		ofFill();
-		drawPixelTextCentered(uiFont, "Cancel", s_connectingCancelBtn.getCenter().x, s_connectingCancelBtn.getCenter().y, kBookBodyScale, ink);
+		float cancelW = std::clamp(rightW * 0.55f, 80.0f, 150.0f);
+		float cancelH = std::clamp(pa.rightPage.height * 0.10f, 24.0f, 36.0f);
+		s_connectingCancelBtn.set(rightX + (rightW - cancelW) * 0.5f, pa.rightPage.getCenter().y + 18.0f, cancelW, cancelH);
+		drawBookActionButton(uiFont, "Cancel", s_connectingCancelBtn, u, uiPref, mx, my, kBookCrimson, true, 0.94f);
 	} else if (!g_inLobby) {
 		s_connectingCancelBtn.set(0, 0, 0, 0);
 		s_historyReplayBtns.clear();
-		float sfX = (float)ofGetViewportWidth() / (float)ofGetWidth();
-		float sfY = (float)ofGetViewportHeight() / (float)ofGetHeight();
-		float pageH = pa.rightPage.getBottom() - rY;
-		float sectionGap = 10.0f;
+		float sfX = (float)ofGetViewportWidth() / std::max(1.0f, (float)ofGetWidth());
+		float sfY = (float)ofGetViewportHeight() / std::max(1.0f, (float)ofGetHeight());
+		float pageH = std::max(80.0f, (pa.rightPage.getBottom() - botPad) - rY);
+		float sectionGap = std::max(6.0f, 10.0f * u);
 		float halfH = (pageH - sectionGap) * 0.5f;
 
 		// =====================================================================
 		// 1. TOP HALF: SCROLLABLE GLOBAL LEADERBOARD
 		// =====================================================================
 		float lbTopY = rY;
-		drawBookSectionUnderline(uiFont, "GLOBAL LEADERBOARD", rightX, lbTopY, kBookSubheaderScale, 0.85f, 160.0f, ink);
-		lbTopY -= 14.0f;
+		drawBookSectionHeaderBar(uiFont, "GLOBAL LEADERBOARD", rightX, rightW, lbTopY, secH, u, uiPref, kBookGoldBright, false);
 
-		drawPixelTextBaseline(uiFont, "MAGE", rightX + 8.0f, lbTopY + 12.0f, 0.75f, ofColor(100, 95, 90));
-		float hdrEloW = uiFont.getStringBoundingBox("ELO", 0, 0).width * 0.75f;
-		drawPixelTextBaseline(uiFont, "ELO", rightX + rightW - hdrEloW - 14.0f, lbTopY + 12.0f, 0.75f, ofColor(100, 95, 90));
-		lbTopY += 18.0f;
+		float colHdrH = std::max(11.0f, 15.0f * u);
+		float hdrSc = fitBookTextScale(uiFont, "MAGE", 0.72f * u * uiPref, rightW * 0.40f, colHdrH * 0.85f);
+		drawBookTextFittedLeft(uiFont, "MAGE", rightX + 6.0f, lbTopY + colHdrH * 0.45f, hdrSc, kBookInkMuted);
+		drawBookTextFittedRight(uiFont, "ELO", rightX + rightW - 12.0f, lbTopY + colHdrH * 0.45f, hdrSc, kBookInkMuted);
+		lbTopY += colHdrH;
 
-		float lbViewH = std::max(60.0f, (rY + halfH) - lbTopY);
+		float lbViewH = std::max(40.0f, (rY + halfH) - lbTopY);
 		s_mpLeaderboardRect.set(rightX, lbTopY, rightW, lbViewH);
 
 		auto leaderboard = steamManager.getLeaderboardEntries();
 		if (leaderboard.empty()) {
-			drawPixelTextBaseline(uiFont, "Loading rankings...", rightX + 8.0f, lbTopY + 20.0f, 0.85f, ofColor(80, 75, 70));
+			float loadSc = fitBookTextScale(uiFont, "Loading rankings...", 0.82f * u * uiPref, rightW - 12.0f, 18.0f);
+			drawBookTextFittedLeft(uiFont, "Loading rankings...", rightX + 6.0f, lbTopY + 14.0f, loadSc, kBookInkMuted);
 		} else {
-			float lbRowH = 22.0f;
+			float lbRowH = std::clamp(22.0f * u, 16.0f, 26.0f);
 			float totalLbH = (float)leaderboard.size() * lbRowH;
 			float maxLbScroll = std::max(0.0f, totalLbH - lbViewH);
 			g_mpLeaderboardScroll = std::clamp(g_mpLeaderboardScroll, 0.0f, maxLbScroll);
@@ -23044,19 +23557,19 @@ void ofApp::drawMultiplayerMenu() {
 				bool isMe = (!localName.empty() && entry.name == localName);
 				ofRectangle rowR(rightX, rowY, rightW - 8.0f, lbRowH - 2.0f);
 
-				ofSetColor(isMe ? ofColor(120, 40, 20, 35) : (i % 2 == 0 ? ofColor(40, 30, 25, 18) : ofColor(40, 30, 25, 8)));
+				ofSetColor(isMe ? ofColor(138, 36, 26, 38) : (i % 2 == 0 ? ofColor(kBookInk, 18) : ofColor(kBookInk, 7)));
 				ofDrawRectRounded(rowR, 3.0f);
 
-				ofColor nameCol = isMe ? ofColor(135, 35, 20) : (entry.rank == 1 ? ofColor(150, 105, 15) : ink);
+				ofColor nameCol = isMe ? kBookCrimson : (entry.rank == 1 ? ofColor(150, 105, 15) : kBookInk);
 
-				// 1. Rank Text (#1, #2, etc.)
 				std::string rankStr = "#" + std::to_string(entry.rank);
-				drawPixelTextBaseline(uiFont, rankStr, rightX + 6.0f, rowY + lbRowH * 0.68f, 0.75f, nameCol);
+				float rankColW = std::max(22.0f, 30.0f * u);
+				float rkSc = fitBookTextScale(uiFont, rankStr, 0.72f * u * uiPref, rankColW - 4.0f, rowR.height * 0.78f);
+				drawBookTextFittedLeft(uiFont, rankStr, rightX + 4.0f, rowR.getCenter().y, rkSc, nameCol);
 
-				// 2. Profile Picture / Avatar
-				float avSize = 16.0f;
-				float avX = rightX + 34.0f;
-				float avY = rowY + (lbRowH - avSize) * 0.5f - 1.0f;
+				float avSize = std::max(10.0f, rowR.height - 3.0f);
+				float avX = rightX + rankColW;
+				float avY = rowR.getCenter().y - avSize * 0.5f;
 				bool drewAv = false;
 
 				if (isMe && localAvatarReady && localAvatarImage.isAllocated()) {
@@ -23081,57 +23594,54 @@ void ofApp::drawMultiplayerMenu() {
 						}
 					}
 				}
-
 				if (!drewAv) {
 					ofSetColor(50, 45, 40);
 					ofDrawRectRounded(avX, avY, avSize, avSize, 2.0f);
 					std::string init = entry.name.empty() ? "?" : entry.name.substr(0, 1);
-					drawPixelTextCentered(uiFont, init, avX + avSize * 0.5f, avY + avSize * 0.5f, 0.65f, ofColor::white);
+					float initSc = fitBookTextScale(uiFont, init, 0.62f * u * uiPref, avSize * 0.8f, avSize * 0.8f);
+					drawBookTextFittedCentered(uiFont, init, avX + avSize * 0.5f, avY + avSize * 0.5f, initSc, ofColor::white);
 				}
 
-				// 3. Player Name
-				float nameX = avX + avSize + 6.0f;
-				drawPixelTextBaseline(uiFont, entry.name, nameX, rowY + lbRowH * 0.68f, 0.78f, nameCol);
-
-				// 4. ELO Score
 				std::string scoreStr = std::to_string(entry.score);
-				float scoreW = uiFont.getStringBoundingBox(scoreStr, 0, 0).width * 0.78f;
-				drawPixelTextBaseline(uiFont, scoreStr, rightX + rightW - scoreW - 14.0f, rowY + lbRowH * 0.68f, 0.78f, nameCol);
+				float scoreReserve = std::max(34.0f, 44.0f * u);
+				float nameX = avX + avSize + 5.0f;
+				float nameMaxW = std::max(20.0f, rowR.getRight() - scoreReserve - nameX - 4.0f);
+				float nmSc = fitBookTextScale(uiFont, entry.name, 0.74f * u * uiPref, nameMaxW, rowR.height * 0.78f);
+				float scSc = fitBookTextScale(uiFont, scoreStr, 0.74f * u * uiPref, scoreReserve - 4.0f, rowR.height * 0.78f);
+				drawBookTextFittedLeft(uiFont, entry.name, nameX, rowR.getCenter().y, nmSc, nameCol);
+				drawBookTextFittedRight(uiFont, scoreStr, rowR.getRight() - 4.0f, rowR.getCenter().y, scSc, nameCol);
 			}
 
 			if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
 
-			// Scrollbar for leaderboard
 			if (maxLbScroll > 0.0f) {
-				float barH = std::max(18.0f, lbViewH * (lbViewH / totalLbH));
+				float barH = std::max(14.0f, lbViewH * (lbViewH / totalLbH));
 				float barY = lbTopY + (g_mpLeaderboardScroll / maxLbScroll) * (lbViewH - barH);
-				ofSetColor(ink, 40);
-				ofDrawRectRounded(rightX + rightW - 6.0f, lbTopY, 4.0f, lbViewH, 2.0f);
-				ofSetColor(ink, 160);
-				ofDrawRectRounded(rightX + rightW - 6.0f, barY, 4.0f, barH, 2.0f);
+				ofSetColor(kBookInk, 40);
+				ofDrawRectRounded(rightX + rightW - 5.0f, lbTopY, 4.0f, lbViewH, 2.0f);
+				ofSetColor(kBookInk, 155);
+				ofDrawRectRounded(rightX + rightW - 5.0f, barY, 4.0f, barH, 2.0f);
 			}
 		}
 
-		// Divider Line
-		float dividerY = rY + halfH + 4.0f;
-		ofSetColor(ink, 80);
-		ofSetLineWidth(1.5f);
-		ofDrawLine(rightX, dividerY, rightX + rightW, dividerY);
+		// Ornamental Divider between Leaderboard and Match History
+		float dividerY = rY + halfH + sectionGap * 0.5f;
+		drawBookOrnamentRule(rightX + rightW * 0.5f, dividerY, rightW * 0.46f, u, ofColor(kBookInk, 100), kBookGoldBright);
 
 		// =====================================================================
-		// 2. BOTTOM HALF: SCROLLABLE MATCH / GAME HISTORY
+		// 2. BOTTOM HALF: SCROLLABLE MATCH HISTORY
 		// =====================================================================
-		float histTopY = dividerY + 18.0f;
-		drawBookSectionUnderline(uiFont, "MATCH HISTORY", rightX, histTopY, kBookSubheaderScale, 0.85f, 140.0f, ink);
-		histTopY -= 14.0f;
+		float histTopY = dividerY + std::max(6.0f, 10.0f * u);
+		drawBookSectionHeaderBar(uiFont, "MATCH HISTORY", rightX, rightW, histTopY, secH, u, uiPref, kBookCrimson, false);
 
-		float histViewH = std::max(60.0f, pa.rightPage.getBottom() - histTopY - 4.0f);
+		float histViewH = std::max(40.0f, (pa.rightPage.getBottom() - botPad) - histTopY);
 		s_mpHistoryRect.set(rightX, histTopY, rightW, histViewH);
 
 		if (s_matchHistory.empty()) {
-			drawPixelTextBaseline(uiFont, "No matches recorded yet.", rightX + 8.0f, histTopY + 24.0f, 0.85f, ofColor(90, 85, 80));
+			float sc = fitBookTextScale(uiFont, "No matches recorded yet.", 0.82f * u * uiPref, rightW - 12.0f, 18.0f);
+			drawBookTextFittedLeft(uiFont, "No matches recorded yet.", rightX + 6.0f, histTopY + 16.0f, sc, kBookInkMuted);
 		} else {
-			float histRowH = 46.0f;
+			float histRowH = std::clamp(44.0f * u, 30.0f, 52.0f);
 			float totalHistH = (float)s_matchHistory.size() * (histRowH + 4.0f);
 			float maxHistScroll = std::max(0.0f, totalHistH - histViewH);
 			s_mpHistoryScroll = std::clamp(s_mpHistoryScroll, 0.0f, maxHistScroll);
@@ -23147,18 +23657,10 @@ void ofApp::drawMultiplayerMenu() {
 
 				const auto & m = s_matchHistory[i];
 				ofRectangle rowR(rightX, rowY, rightW - 8.0f, histRowH);
+				drawBookCard(rowR, u, false, false, kBookGold);
 
-				ofSetColor(40, 30, 25, 14);
-				ofDrawRectRounded(rowR, 4.0f);
-				ofNoFill();
-				ofSetLineWidth(1.0f);
-				ofSetColor(ink, 75);
-				ofDrawRectRounded(rowR, 4.0f);
-				ofFill();
-
-				// Mini Avatar
-				float avSize = 34.0f;
-				float avX = rightX + 6.0f;
+				float avSize = std::max(16.0f, histRowH - 10.0f);
+				float avX = rightX + 5.0f;
 				float avY = rowY + (histRowH - avSize) * 0.5f;
 
 				bool drewAvatar = false;
@@ -23184,67 +23686,61 @@ void ofApp::drawMultiplayerMenu() {
 					ofSetColor(50, 45, 40);
 					ofDrawRectRounded(avX, avY, avSize, avSize, 3.0f);
 					std::string init = m.p1Name.empty() ? "?" : m.p1Name.substr(0, 1);
-					drawPixelTextCentered(uiFont, init, avX + avSize * 0.5f, avY + avSize * 0.5f, 0.85f, ofColor::white);
+					float initSc = fitBookTextScale(uiFont, init, 0.80f * u * uiPref, avSize * 0.8f, avSize * 0.8f);
+					drawBookTextFittedCentered(uiFont, init, avX + avSize * 0.5f, avY + avSize * 0.5f, initSc, ofColor::white);
 				}
 
-				// Match Info Text
-				float textX = avX + avSize + 8.0f;
-				std::string matchNames = m.p0Name + " vs " + m.p1Name;
-				drawPixelTextBaseline(uiFont, matchNames, textX, rowY + 16.0f, 0.78f, ink);
-
-				// Outcome Tag + ELO badge
-				std::string outStr = (m.winnerID == 2) ? "DRAW" : (m.winnerID == 0 ? "VICTORY" : "DEFEAT");
-				ofColor outCol = (m.winnerID == 2) ? ofColor(150, 120, 20) : (m.winnerID == 0 ? ofColor(25, 120, 35) : ofColor(140, 35, 25));
-				drawPixelTextBaseline(uiFont, outStr, textX, rowY + 34.0f, 0.72f, outCol);
-
-				if (m.eloChange != 0) {
-					std::string eloSign = (m.eloChange > 0) ? "+" : "";
-					std::string eloTxt = eloSign + std::to_string(m.eloChange) + " ELO";
-					drawPixelTextBaseline(uiFont, eloTxt, textX + 65.0f, rowY + 34.0f, 0.72f, (m.eloChange > 0) ? ofColor(25, 120, 35) : ofColor(140, 35, 25));
-				}
-				drawPixelTextBaseline(uiFont, m.dateStr, textX + 130.0f, rowY + 34.0f, 0.65f, ofColor(110, 105, 100));
-
-				// Replay Button (Right-aligned)
+				float repReserve = 0.0f;
 				if (!m.replayFilename.empty()) {
-					float repW = 58.0f;
-					float repH = 26.0f;
-					ofRectangle repBtn(rowR.getRight() - repW - 6.0f, rowY + (histRowH - repH) * 0.5f, repW, repH);
+					float repW = std::clamp(rowR.width * 0.24f, 40.0f, 62.0f);
+					float repH = std::clamp(histRowH * 0.58f, 18.0f, 26.0f);
+					ofRectangle repBtn(rowR.getRight() - repW - 5.0f, rowY + (histRowH - repH) * 0.5f, repW, repH);
 					s_historyReplayBtns.push_back({ repBtn, m.replayFilename });
-
-					bool hovRep = repBtn.inside(mx, my);
-					ofSetColor(hovRep ? ofColor(40, 30, 25, 45) : ofColor(40, 30, 25, 20));
-					ofDrawRectRounded(repBtn, 3.0f);
-					ofNoFill();
-					ofSetLineWidth(1.0f);
-					ofSetColor(ink, 140);
-					ofDrawRectRounded(repBtn, 3.0f);
-					ofFill();
-					drawPixelTextCentered(uiFont, "Replay", repBtn.getCenter().x, repBtn.getCenter().y, 0.70f, ink);
+					drawBookActionButton(uiFont, "Replay", repBtn, u, uiPref, mx, my, kBookGold, true, 0.68f);
+					repReserve = repW + 10.0f;
 				}
+
+				float textX = avX + avSize + 6.0f;
+				float textMaxW = std::max(24.0f, rowR.getRight() - repReserve - textX - 4.0f);
+				std::string matchNames = m.p0Name + " vs " + m.p1Name;
+				float mnSc = fitBookTextScale(uiFont, matchNames, 0.76f * u * uiPref, textMaxW, histRowH * 0.40f);
+				drawBookTextFittedLeft(uiFont, matchNames, textX, rowY + histRowH * 0.30f, mnSc, kBookInk);
+
+				std::string outStr = (m.winnerID == 2) ? "DRAW" : (m.winnerID == 0 ? "VICTORY" : "DEFEAT");
+				ofColor outCol = (m.winnerID == 2) ? ofColor(150, 120, 20) : (m.winnerID == 0 ? ofColor(28, 118, 42) : kBookCrimson);
+				std::string subLine = outStr;
+				if (m.eloChange != 0) {
+					subLine += std::string("  ") + ((m.eloChange > 0) ? "+" : "") + std::to_string(m.eloChange);
+				}
+				if (!m.dateStr.empty()) {
+					subLine += "  •  " + m.dateStr;
+				}
+				float subSc = fitBookTextScale(uiFont, subLine, 0.68f * u * uiPref, textMaxW, histRowH * 0.34f);
+				drawBookTextFittedLeft(uiFont, subLine, textX, rowY + histRowH * 0.72f, subSc, outCol);
 			}
 
 			if (!g_isFboPass) glDisable(GL_SCISSOR_TEST);
 
-			// Scrollbar for match history
 			if (maxHistScroll > 0.0f) {
-				float barH = std::max(18.0f, histViewH * (histViewH / totalHistH));
+				float barH = std::max(14.0f, histViewH * (histViewH / totalHistH));
 				float barY = histTopY + (s_mpHistoryScroll / maxHistScroll) * (histViewH - barH);
-				ofSetColor(ink, 40);
-				ofDrawRectRounded(rightX + rightW - 6.0f, histTopY, 4.0f, histViewH, 2.0f);
-				ofSetColor(ink, 160);
-				ofDrawRectRounded(rightX + rightW - 6.0f, barY, 4.0f, barH, 2.0f);
+				ofSetColor(kBookInk, 40);
+				ofDrawRectRounded(rightX + rightW - 5.0f, histTopY, 4.0f, histViewH, 2.0f);
+				ofSetColor(kBookInk, 155);
+				ofDrawRectRounded(rightX + rightW - 5.0f, barY, 4.0f, barH, 2.0f);
 			}
 		}
 	} else {
 		// --- LOBBY ACTIVE: EMBEDDED INSIDE RIGHT BOOK PAGE ---
 		bool isLobbyHost = (myLocalPlayerID == 0 || g_isHostingLobby || steamManager.isHost());
+		float actionBtnH = std::clamp(pa.rightPage.height * 0.092f, 22.0f, 36.0f);
+		float actionBtnY = pa.rightPage.getBottom() - botPad - actionBtnH;
 
-		drawBookSectionUnderline(uiFont, "GAME LOBBY", rightX, rY, kBookHeaderScale, kBookBodyScale, 120.0f, ink);
-		rY -= 16.0f; // Convert first text baseline back to top-edge of row box
+		drawBookSectionHeaderBar(uiFont, "GAME LOBBY", rightX, rightW, rY, titleH, u, uiPref, ofColor(42, 108, 128), true);
 
 		// 1. PLAYERS LIST
 		s_bookLobbyPlayerRows.clear();
-		float rowH = 26.0f;
+		float rowH = std::clamp(pa.rightPage.height * 0.062f, 17.0f, 26.0f);
 		for (size_t i = 0; i < g_lobbyPlayers.size(); ++i) {
 			const auto & lp = g_lobbyPlayers[i];
 			ofRectangle rRow(rightX, rY, rightW, rowH);
@@ -23252,148 +23748,68 @@ void ofApp::drawMultiplayerMenu() {
 
 			bool hovRow = rRow.inside(mx, my);
 			bool isMe = ((int)lp.playerID == myLocalPlayerID);
-
-			ofSetColor(hovRow ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12));
-			ofDrawRectRounded(rRow, 3.0f);
+			drawBookCard(rRow, u, hovRow, isMe, kBookCrimson, ofColor(248, 232, 194, 210));
 
 			std::string tag = lp.isBot ? " [AI]" : (lp.playerID == 0 ? " [Host]" : "");
 			std::string nameStr = lp.name + tag;
-			drawPixelTextBaseline(uiFont, nameStr, rightX + 6.0f, rY + rowH * 0.72f, kBookBodyScale, isMe ? ofColor(120, 40, 20) : ink);
-
 			std::string statusStr = lp.isReady ? "READY" : "WAITING";
 			if (lp.isBot && isLobbyHost && hovRow) statusStr = "REMOVE";
-			ofColor statusCol = lp.isReady ? ofColor(25, 120, 35) : (lp.isBot && isLobbyHost && hovRow ? ofColor(180, 40, 40) : ofColor(160, 110, 25));
-			drawPixelTextBaseline(uiFont, statusStr, rightX + rightW - 78.0f, rY + rowH * 0.72f, kBookBodyScale, statusCol);
+			ofColor statusCol = lp.isReady ? ofColor(28, 118, 42) : ((lp.isBot && isLobbyHost && hovRow) ? ofColor(175, 36, 30) : ofColor(160, 110, 25));
+
+			float statusReserve = std::max(46.0f, rightW * 0.30f);
+			float nameSc = fitBookTextScale(uiFont, nameStr, 0.82f * u * uiPref, std::max(20.0f, rightW - statusReserve - 14.0f), rowH * 0.68f);
+			float statSc = fitBookTextScale(uiFont, statusStr, 0.76f * u * uiPref, statusReserve - 6.0f, rowH * 0.66f);
+			drawBookTextFittedLeft(uiFont, nameStr, rightX + 6.0f, rRow.getCenter().y, nameSc, isMe ? kBookCrimson : kBookInk);
+			drawBookTextFittedRight(uiFont, statusStr, rightX + rightW - 6.0f, rRow.getCenter().y, statSc, statusCol);
 
 			rY += (rowH + 4.0f);
 		}
 
 		// Add AI Bot button
 		if (isLobbyHost && g_lobbyPlayers.size() < 4) {
-			s_bookLobbyAddAI.set(rightX, rY, rightW, 26.0f);
-			bool hovAI = s_bookLobbyAddAI.inside(mx, my);
-			ofSetColor(hovAI ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 15));
-			ofDrawRectRounded(s_bookLobbyAddAI, 3.0f);
-			ofNoFill();
-			ofSetLineWidth(1.0f);
-			ofSetColor(ink, 120);
-			ofDrawRectRounded(s_bookLobbyAddAI, 3.0f);
-			ofFill();
-			drawPixelTextCentered(uiFont, "+ Add AI Bot", s_bookLobbyAddAI.getCenter().x, s_bookLobbyAddAI.getCenter().y, kBookBodyScale, ink);
-			rY += 32.0f;
+			float addH = std::clamp(rowH, 17.0f, 26.0f);
+			s_bookLobbyAddAI.set(rightX, rY, rightW, addH);
+			drawBookActionButton(uiFont, "+ Add AI Bot", s_bookLobbyAddAI, u, uiPref, mx, my, ofColor(42, 108, 128), true, 0.84f);
+			rY += addH + 6.0f;
 		} else {
 			s_bookLobbyAddAI.set(0, 0, 0, 0);
-			rY += 6.0f;
+			rY += 4.0f;
 		}
 
 		// 2. MAP & MODIFIERS (Above Chat)
-		float modBtnH = 26.0f;
+		float modBtnH = std::clamp(pa.rightPage.height * 0.060f, 17.0f, 26.0f);
+		float modGap = std::max(3.0f, 5.0f * u);
 
-		// Map: < Default >
 		s_onlineMapBtn.set(rightX, rY, rightW, modBtnH);
-		ofSetColor(40, 30, 25, 18);
-		ofDrawRectRounded(s_onlineMapBtn, 3.0f);
-		ofNoFill();
-		ofSetLineWidth(1.0f);
-		ofSetColor(ink, 140);
-		ofDrawRectRounded(s_onlineMapBtn, 3.0f);
-		ofFill();
-
-		s_onlineMapLeftBtn.set(rightX - 4.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
-		s_onlineMapRightBtn.set(rightX + rightW - 40.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
-		bool hovOnlineMapL = isLobbyHost && s_onlineMapLeftBtn.inside(mx, my);
-		bool hovOnlineMapR = isLobbyHost && s_onlineMapRightBtn.inside(mx, my);
-		drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_onlineMapBtn.getCenter().y, kBookBodyScale, hovOnlineMapL ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
-		drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_onlineMapBtn.getCenter().y, kBookBodyScale, hovOnlineMapR ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
 		std::string onlineMapLabel = "Map: " + s_availableMaps[std::clamp(s_onlineMapIndex, 0, (int)s_availableMaps.size() - 1)];
-		drawPixelTextCentered(uiFont, onlineMapLabel, s_onlineMapBtn.getCenter().x, s_onlineMapBtn.getCenter().y, kBookBodyScale, ink);
+		drawBookStyledStepperRow(uiFont, onlineMapLabel, s_onlineMapLeftBtn, s_onlineMapRightBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my, isLobbyHost);
+		rY += (modBtnH + modGap);
 
-		rY += (modBtnH + 6.0f);
+		float halfModW = (rightW - 6.0f) * 0.5f;
+		drawBookStyledToggleRow(uiFont, g_modifierFogOfWar ? "Fog: ON" : "Fog: OFF", s_bookLobbyModFoW, rightX, halfModW, rY, modBtnH, u, uiPref, mx, my, g_modifierFogOfWar);
 
-		float halfModW = (rightW - 8.0f) * 0.5f;
-		s_bookLobbyModFoW.set(rightX, rY, halfModW, modBtnH);
-
-		bool hovFoW = s_bookLobbyModFoW.inside(mx, my);
-		ofSetColor(g_modifierFogOfWar ? ofColor(30, 110, 40, 50) : (hovFoW ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
-		ofDrawRectRounded(s_bookLobbyModFoW, 3.0f);
-		ofNoFill();
-		ofSetLineWidth(1.0f);
-		ofSetColor(ink, 140);
-		ofDrawRectRounded(s_bookLobbyModFoW, 3.0f);
-		ofFill();
-		drawPixelTextCentered(uiFont, g_modifierFogOfWar ? "Fog: ON" : "Fog: OFF", s_bookLobbyModFoW.getCenter().x, s_bookLobbyModFoW.getCenter().y, kBookBodyScale, ink);
-
-		// Custom Max HP button & stepper (both Host and Client can see arrows)
-		s_bookLobbyModCustomHp.set(rightX + halfModW + 8.0f, rY, halfModW, modBtnH);
-		bool hovHp = s_bookLobbyModCustomHp.inside(mx, my);
-		ofSetColor(g_modifierCustomMaxHP ? ofColor(30, 110, 40, 50) : (hovHp ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
-		ofDrawRectRounded(s_bookLobbyModCustomHp, 3.0f);
-		ofNoFill();
-		ofSetLineWidth(1.0f);
-		ofSetColor(ink, 140);
-		ofDrawRectRounded(s_bookLobbyModCustomHp, 3.0f);
-		ofFill();
+		s_bookLobbyModCustomHp.set(rightX + halfModW + 6.0f, rY, halfModW, modBtnH);
 		std::string hpStr = g_modifierCustomMaxHP ? (std::to_string(g_customStartingMaxHP) + " HP") : "HP: 15";
-		drawPixelTextCentered(uiFont, hpStr, s_bookLobbyModCustomHp.getCenter().x, s_bookLobbyModCustomHp.getCenter().y, kBookBodyScale, ink);
-
 		if (g_modifierCustomMaxHP) {
-			s_bookLobbyModHpLeft.set(s_bookLobbyModCustomHp.x - 4.0f, rY - 3.0f, 36.0f, modBtnH + 6.0f);
-			s_bookLobbyModHpRight.set(s_bookLobbyModCustomHp.getRight() - 32.0f, rY - 3.0f, 36.0f, modBtnH + 6.0f);
-			bool hovHpL = s_bookLobbyModHpLeft.inside(mx, my);
-			bool hovHpR = s_bookLobbyModHpRight.inside(mx, my);
-			drawPixelTextCentered(uiFont, "<", s_bookLobbyModCustomHp.x + 12.0f, s_bookLobbyModCustomHp.getCenter().y, kBookBodyScale, hovHpL ? ofColor(120, 40, 20) : ink);
-			drawPixelTextCentered(uiFont, ">", s_bookLobbyModCustomHp.getRight() - 12.0f, s_bookLobbyModCustomHp.getCenter().y, kBookBodyScale, hovHpR ? ofColor(120, 40, 20) : ink);
+			drawBookStyledStepperRow(uiFont, hpStr, s_bookLobbyModHpLeft, s_bookLobbyModHpRight, s_bookLobbyModCustomHp.x, s_bookLobbyModCustomHp.width, rY, modBtnH, u, uiPref, mx, my, true);
 		} else {
 			s_bookLobbyModHpLeft.set(0, 0, 0, 0);
 			s_bookLobbyModHpRight.set(0, 0, 0, 0);
+			drawBookStyledToggleRow(uiFont, hpStr, s_bookLobbyModCustomHp, s_bookLobbyModCustomHp.x, s_bookLobbyModCustomHp.width, rY, modBtnH, u, uiPref, mx, my, false);
 		}
-		rY += (modBtnH + 6.0f);
+		rY += (modBtnH + modGap);
 
 		s_bookLobbyModExpBal.set(rightX, rY, rightW, modBtnH);
-		ofSetColor(40, 30, 25, 18);
-		ofDrawRectRounded(s_bookLobbyModExpBal, 3.0f);
-		ofNoFill();
-		ofSetLineWidth(1.0f);
-		ofSetColor(ink, 140);
-		ofDrawRectRounded(s_bookLobbyModExpBal, 3.0f);
-		ofFill();
+		drawBookStyledStepperRow(uiFont, g_modifierExperimentalBalancing ? "Rules: Rebalanced" : "Rules: Classic", s_bookLobbyModRulesLeftBtn, s_bookLobbyModRulesRightBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my, isLobbyHost);
+		rY += (modBtnH + modGap);
 
-		s_bookLobbyModRulesLeftBtn.set(rightX - 4.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
-		s_bookLobbyModRulesRightBtn.set(rightX + rightW - 40.0f, rY - 3.0f, 44.0f, modBtnH + 6.0f);
-		bool hovRulesL = isLobbyHost && s_bookLobbyModRulesLeftBtn.inside(mx, my);
-		bool hovRulesR = isLobbyHost && s_bookLobbyModRulesRightBtn.inside(mx, my);
-		drawPixelTextCentered(uiFont, "<", rightX + 16.0f, s_bookLobbyModExpBal.getCenter().y, kBookBodyScale, hovRulesL ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
-		drawPixelTextCentered(uiFont, ">", rightX + rightW - 16.0f, s_bookLobbyModExpBal.getCenter().y, kBookBodyScale, hovRulesR ? ofColor(120, 40, 20) : (isLobbyHost ? ink : ofColor(130, 125, 120)));
-		drawPixelTextCentered(uiFont, g_modifierExperimentalBalancing ? "Rules: Rebalanced" : "Rules: Classic", s_bookLobbyModExpBal.getCenter().x, s_bookLobbyModExpBal.getCenter().y, kBookBodyScale, ink);
-		rY += (modBtnH + 6.0f);
-
-		s_bookLobbyModSuddenDeath.set(rightX, rY, rightW, modBtnH);
-		bool hovSD = s_bookLobbyModSuddenDeath.inside(mx, my);
-		ofSetColor(g_modifierSuddenDeath ? ofColor(30, 110, 40, 50) : (hovSD ? ofColor(40, 30, 25, 30) : ofColor(40, 30, 25, 12)));
-		ofDrawRectRounded(s_bookLobbyModSuddenDeath, 3.0f);
-		ofNoFill();
-		ofSetLineWidth(1.0f);
-		ofSetColor(ink, 140);
-		ofDrawRectRounded(s_bookLobbyModSuddenDeath, 3.0f);
-		ofFill();
-		drawPixelTextCentered(uiFont, g_modifierSuddenDeath ? "Sudden Death (T40): ON" : "Sudden Death (T40): OFF", s_bookLobbyModSuddenDeath.getCenter().x, s_bookLobbyModSuddenDeath.getCenter().y, kBookBodyScale, ink);
-		rY += (modBtnH + 10.0f);
-
-		// 4. ANCHOR ACTION BUTTONS AT BOTTOM RIGHT FIRST SO CHAT FILLS REMAINING SPACE
-		float actionBtnH = 34.0f;
-		float actionBtnY = pa.rightPage.getBottom() - actionBtnH - 4.0f;
-		float chatBoxH = std::max(72.0f, actionBtnY - 10.0f - rY);
+		drawBookStyledToggleRow(uiFont, g_modifierSuddenDeath ? "Sudden Death (T40): ON" : "Sudden Death (T40): OFF", s_bookLobbyModSuddenDeath, rightX, rightW, rY, modBtnH, u, uiPref, mx, my, g_modifierSuddenDeath);
+		rY += (modBtnH + std::max(5.0f, 8.0f * u));
 
 		// 3. IN-BOOK CHAT (Dynamically sized & scissor-clipped)
+		float chatBoxH = std::max(44.0f, actionBtnY - 8.0f - rY);
 		s_bookLobbyChatRect.set(rightX, rY, rightW, chatBoxH);
-
-		ofSetColor(40, 30, 25, 15);
-		ofDrawRectRounded(s_bookLobbyChatRect, 4.0f);
-		ofNoFill();
-		ofSetLineWidth(1.0f);
-		ofSetColor(ink, 100);
-		ofDrawRectRounded(s_bookLobbyChatRect, 4.0f);
-		ofFill();
+		drawBookCard(s_bookLobbyChatRect, u, false, isChatOpen, kBookCrimson);
 
 		{
 			float sfX = (float)ofGetViewportWidth() / std::max(1.0f, (float)ofGetWidth());
@@ -23401,114 +23817,68 @@ void ofApp::drawMultiplayerMenu() {
 			glEnable(GL_SCISSOR_TEST);
 			glScissor((int)(s_bookLobbyChatRect.x * sfX), (int)((ofGetHeight() - s_bookLobbyChatRect.getBottom()) * sfY), (int)(s_bookLobbyChatRect.width * sfX), (int)(s_bookLobbyChatRect.height * sfY));
 
-			float msgLineH = 22.0f;
-			float promptReservedH = 26.0f;
+			float chatSc = std::clamp(0.76f * u * uiPref, 0.44f, 0.96f);
+			float msgLineH = std::max(11.0f, uiFont.getLineHeight() * chatSc * 0.88f);
+			float promptReservedH = msgLineH + 8.0f;
 			int maxVisibleLines = std::max(1, (int)((chatBoxH - promptReservedH - 6.0f) / msgLineH));
 
 			std::vector<std::string> wrappedChatLines;
 			int startMsgIdx = std::max(0, (int)chatHistory.size() - 6);
 			for (size_t mi = startMsgIdx; mi < chatHistory.size(); ++mi) {
 				std::string raw = chatHistory[mi].playerName + ": " + chatHistory[mi].message;
-				auto wrapped = wrapTextScaled(uiFont, raw, rightW - 14.0f, kBookBodyScale);
+				auto wrapped = wrapTextScaled(uiFont, raw, rightW - 14.0f, chatSc);
 				for (const auto & wl : wrapped) {
 					wrappedChatLines.push_back(wl);
 				}
 			}
 			int lineStart = std::max(0, (int)wrappedChatLines.size() - maxVisibleLines);
-			float msgY = rY + 20.0f;
+			float msgY = rY + 4.0f + msgLineH * 0.5f;
 			for (size_t li = lineStart; li < wrappedChatLines.size(); ++li) {
-				drawPixelTextBaseline(uiFont, wrappedChatLines[li], rightX + 6.0f, msgY, kBookBodyScale, ink);
+				drawBookTextFittedLeft(uiFont, wrappedChatLines[li], rightX + 6.0f, msgY, chatSc, kBookInk);
 				msgY += msgLineH;
 			}
 
 			std::string promptLine = isChatOpen ? ("> " + chatInput + "_") : "> Press Enter to chat...";
-			drawPixelTextBaseline(uiFont, promptLine, rightX + 6.0f, rY + chatBoxH - 7.0f, kBookBodyScale, isChatOpen ? ofColor(120, 40, 20) : ofColor(100, 95, 90));
+			float prSc = fitBookTextScale(uiFont, promptLine, chatSc, rightW - 12.0f, msgLineH * 0.95f);
+			drawBookTextFittedLeft(uiFont, promptLine, rightX + 6.0f, rY + chatBoxH - msgLineH * 0.62f, prSc, isChatOpen ? kBookCrimson : kBookInkMuted);
 
 			glDisable(GL_SCISSOR_TEST);
 		}
 
-		float halfActionW = (rightW - 10.0f) * 0.5f;
-
+		// 4. BOTTOM ACTION BUTTONS
+		float halfActionW = (rightW - 8.0f) * 0.5f;
 		if (isLobbyHost) {
 			s_bookLobbyReadyBtn.set(0, 0, 0, 0);
-
-			float btnSpacing = 6.0f;
+			float btnSpacing = 5.0f;
 			float btnW3 = (rightW - (btnSpacing * 2.0f)) / 3.0f;
 
-			// 1. Leave Button (Host)
 			s_bookLobbyLeaveBtn.set(rightX, actionBtnY, btnW3, actionBtnH);
-			bool hovLeave = s_bookLobbyLeaveBtn.inside(mx, my);
-			ofSetColor(hovLeave ? ofColor(140, 40, 40, 40) : ofColor(40, 30, 25, 20));
-			ofDrawRectRounded(s_bookLobbyLeaveBtn, 4.0f);
-			ofNoFill();
-			ofSetLineWidth(1.5f);
-			ofSetColor(ink);
-			ofDrawRectRounded(s_bookLobbyLeaveBtn, 4.0f);
-			ofFill();
-			drawPixelTextCentered(uiFont, "Leave", s_bookLobbyLeaveBtn.getCenter().x, s_bookLobbyLeaveBtn.getCenter().y, kBookBodyScale, ink);
+			drawBookActionButton(uiFont, "Leave", s_bookLobbyLeaveBtn, u, uiPref, mx, my, kBookCrimson, true, 0.88f);
 
-			// 2. Force Start Button (Active if 2+ players are present, even if not readied up)
 			bool canForceStart = (g_lobbyPlayers.size() >= 2);
 			s_bookLobbyForceStartBtn.set(rightX + btnW3 + btnSpacing, actionBtnY, btnW3, actionBtnH);
-			bool hovForce = s_bookLobbyForceStartBtn.inside(mx, my);
-			ofSetColor(canForceStart ? (hovForce ? ofColor(160, 110, 30, 60) : ofColor(160, 110, 30, 35)) : ofColor(40, 30, 25, 12));
-			ofDrawRectRounded(s_bookLobbyForceStartBtn, 4.0f);
-			ofNoFill();
-			ofSetLineWidth(1.5f);
-			ofSetColor(ink, canForceStart ? 255 : 100);
-			ofDrawRectRounded(s_bookLobbyForceStartBtn, 4.0f);
-			ofFill();
-			drawPixelTextCentered(uiFont, "Force Start", s_bookLobbyForceStartBtn.getCenter().x, s_bookLobbyForceStartBtn.getCenter().y, kBookBodyScale, canForceStart ? ink : ofColor(120, 115, 110));
+			drawBookActionButton(uiFont, "Force Start", s_bookLobbyForceStartBtn, u, uiPref, mx, my, kBookGold, canForceStart, 0.84f);
 
-			// 3. Start Game Button (Active when all other players are ready)
 			bool allReady = (g_lobbyPlayers.size() > 1);
 			for (const auto & lp : g_lobbyPlayers) {
 				if (!lp.isReady && (int)lp.playerID != myLocalPlayerID) allReady = false;
 			}
 			bool canStart = allReady && (g_lobbyPlayers.size() >= 2);
-
 			s_bookLobbyStartBtn.set(rightX + (btnW3 + btnSpacing) * 2.0f, actionBtnY, btnW3, actionBtnH);
-			bool hovStart = s_bookLobbyStartBtn.inside(mx, my);
-			ofSetColor(canStart ? (hovStart ? ofColor(30, 120, 40, 60) : ofColor(30, 120, 40, 35)) : ofColor(40, 30, 25, 12));
-			ofDrawRectRounded(s_bookLobbyStartBtn, 4.0f);
-			ofNoFill();
-			ofSetLineWidth(1.5f);
-			ofSetColor(ink, canStart ? 255 : 100);
-			ofDrawRectRounded(s_bookLobbyStartBtn, 4.0f);
-			ofFill();
-			drawPixelTextCentered(uiFont, "Start Game", s_bookLobbyStartBtn.getCenter().x, s_bookLobbyStartBtn.getCenter().y, kBookBodyScale, canStart ? ink : ofColor(120, 115, 110));
+			drawBookActionButton(uiFont, "Start Game", s_bookLobbyStartBtn, u, uiPref, mx, my, ofColor(42, 128, 52), canStart, 0.84f);
 		} else {
 			s_bookLobbyForceStartBtn.set(0, 0, 0, 0);
 			s_bookLobbyStartBtn.set(0, 0, 0, 0);
 
-			// 1. Leave Button (Client)
 			s_bookLobbyLeaveBtn.set(rightX, actionBtnY, halfActionW, actionBtnH);
-			bool hovLeave = s_bookLobbyLeaveBtn.inside(mx, my);
-			ofSetColor(hovLeave ? ofColor(140, 40, 40, 40) : ofColor(40, 30, 25, 20));
-			ofDrawRectRounded(s_bookLobbyLeaveBtn, 4.0f);
-			ofNoFill();
-			ofSetLineWidth(1.5f);
-			ofSetColor(ink);
-			ofDrawRectRounded(s_bookLobbyLeaveBtn, 4.0f);
-			ofFill();
-			drawPixelTextCentered(uiFont, "Leave", s_bookLobbyLeaveBtn.getCenter().x, s_bookLobbyLeaveBtn.getCenter().y, kBookBodyScale, ink);
+			drawBookActionButton(uiFont, "Leave", s_bookLobbyLeaveBtn, u, uiPref, mx, my, kBookCrimson, true, 0.92f);
 
-			// 2. Ready / Unready Button (Client)
 			bool iAmReady = false;
 			for (const auto & lp : g_lobbyPlayers) {
 				if ((int)lp.playerID == myLocalPlayerID) iAmReady = lp.isReady;
 			}
-
-			s_bookLobbyReadyBtn.set(rightX + halfActionW + 10.0f, actionBtnY, halfActionW, actionBtnH);
-			bool hovReady = s_bookLobbyReadyBtn.inside(mx, my);
-			ofSetColor(iAmReady ? ofColor(30, 120, 40, 45) : (hovReady ? ofColor(40, 30, 25, 35) : ofColor(40, 30, 25, 18)));
-			ofDrawRectRounded(s_bookLobbyReadyBtn, 4.0f);
-			ofNoFill();
-			ofSetLineWidth(1.5f);
-			ofSetColor(ink);
-			ofDrawRectRounded(s_bookLobbyReadyBtn, 4.0f);
-			ofFill();
-			drawPixelTextCentered(uiFont, iAmReady ? "Unready" : "Ready", s_bookLobbyReadyBtn.getCenter().x, s_bookLobbyReadyBtn.getCenter().y, kBookBodyScale, ink);
+			s_bookLobbyReadyBtn.set(rightX + halfActionW + 8.0f, actionBtnY, halfActionW, actionBtnH);
+			drawBookActionButton(uiFont, iAmReady ? "Unready" : "Ready", s_bookLobbyReadyBtn, u, uiPref, mx, my, iAmReady ? ofColor(42, 128, 52) : kBookGold, true, 0.92f);
 		}
 	}
 }
@@ -41785,6 +42155,7 @@ void ofApp::startNewTurn() {
 	cancelAllTargeting();
 	resetCardState();
 	activeCardDisplays.clear();
+	diceRollResultText = "";
 
 	for (int i = 0; i < 4; i++) {
 		if (matchStats[i].currentTurnDamage > matchStats[i].maxDamageInOneTurn) {
@@ -59095,15 +59466,20 @@ void ofApp::drawDispelUI() {
 }
 //--------------------------------------------------------------
 void ofApp::drawInstructionText(const string & message, ofColor color) {
-	float tx = (ofGetWidth() / 2.0f);
-	float ty = ofGetHeight() * 0.25f;
-	drawPixelTextCentered(titleFont, message, tx, ty, 1.2f, color, 2, ofColor::black);
+	if (message.empty()) return;
+	GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+	float desiredSc = 0.92f * L.hudU * L.uiPref;
+	float maxH = std::max(18.0f, 38.0f * L.hudU);
+	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, L.instructionY, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(16, 18, 28, 182), ofColor(212, 168, 72, 150));
 }
 //--------------------------------------------------------------
 void ofApp::drawDiceLabel(const string & message, ofColor color, float yPos) {
-	float tx = (ofGetWidth() / 2.0f);
-	float ty = (yPos > 0) ? yPos : (ofGetHeight() * 0.5f);
-	drawPixelTextCentered(titleFont, message, tx, ty, 1.2f, color, 2, ofColor::black);
+	if (message.empty()) return;
+	GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+	float ty = (yPos > 0) ? yPos : L.diceLabelY;
+	float desiredSc = 0.86f * L.hudU * L.uiPref;
+	float maxH = std::max(16.0f, 34.0f * L.hudU);
+	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, ty, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(16, 18, 28, 162), ofColor(color.r, color.g, color.b, 145));
 }
 void ofApp::drawMenuOverlay() {
 	drawRadialVignette(0.85f * g_menuAlphaMult);
@@ -63283,35 +63659,25 @@ void ofApp::drawEncyclopediaState() {
 	};
 
 	// =========================================================================
-	// 1. ALWAYS-VISIBLE RULESET SWITCH + NAVIGATION BAR
+	// 1. ILLUMINATED PAGE FRAMES + RULESET SWITCH + NAVIGATION BAR
 	// =========================================================================
-	float navAreaX = pa.leftPage.x + 8.0f;
-	float navAreaY = pa.leftPage.y + 4.0f;
-	float navAreaW = pa.leftPage.width - 16.0f;
+	const float u = getBookUnit(pa);
+	const float uiPref = getBookUiPref();
+	drawBookPageFrame(pa.leftPage, u);
+	drawBookPageFrame(pa.rightPage, u);
 
-	float toggleH = 26.0f;
+	const float padX = std::max(9.0f, 13.0f * u);
+	float navAreaX = pa.leftPage.x + padX;
+	float navAreaY = pa.leftPage.y + std::max(7.0f, 10.0f * u);
+	float navAreaW = std::max(40.0f, pa.leftPage.width - padX * 2.0f);
+
+	float toggleH = std::clamp(pa.leftPage.height * 0.062f, 18.0f, 26.0f);
 	s_guideModeRowRect.set(navAreaX, navAreaY, navAreaW, toggleH);
-	s_guideModeLeftBtn.set(navAreaX - 4.0f, navAreaY - 2.0f, 38.0f, toggleH + 4.0f);
-	s_guideModeRightBtn.set(navAreaX + navAreaW - 34.0f, navAreaY - 2.0f, 38.0f, toggleH + 4.0f);
+	drawBookStyledStepperRow(uiFont, s_guideRebalancedMode ? "Mode: Rebalanced" : "Mode: Classic", s_guideModeLeftBtn, s_guideModeRightBtn, navAreaX, navAreaW, navAreaY, toggleH, u, uiPref, mx, my);
 
-	bool hovMode = s_guideModeRowRect.inside(mx, my);
-	bool hovModeL = s_guideModeLeftBtn.inside(mx, my);
-	bool hovModeR = s_guideModeRightBtn.inside(mx, my);
-	ofSetColor(s_guideRebalancedMode ? ofColor(30, 110, 40, 38) : (hovMode ? ofColor(40, 30, 25, 32) : ofColor(40, 30, 25, 16)));
-	ofDrawRectRounded(s_guideModeRowRect, 4.0f);
-	ofNoFill();
-	ofSetLineWidth(1.2f);
-	ofSetColor(ink, 140);
-	ofDrawRectRounded(s_guideModeRowRect, 4.0f);
-	ofFill();
-
-	drawPixelTextCentered(uiFont, "<", navAreaX + 14.0f, s_guideModeRowRect.getCenter().y, kBookBodyScale, hovModeL ? ofColor(120, 40, 20) : ink);
-	drawPixelTextCentered(uiFont, ">", navAreaX + navAreaW - 14.0f, s_guideModeRowRect.getCenter().y, kBookBodyScale, hovModeR ? ofColor(120, 40, 20) : ink);
-	drawPixelTextCentered(uiFont, s_guideRebalancedMode ? "Mode: Rebalanced" : "Mode: Classic", s_guideModeRowRect.getCenter().x, s_guideModeRowRect.getCenter().y, kBookBodyScale, ink);
-
-	float subNavY = navAreaY + toggleH + 5.0f;
-	float navAreaH = pa.leftPage.height * 0.20f;
-	float navGap = 3.0f;
+	float subNavY = navAreaY + toggleH + std::max(4.0f, 6.0f * u);
+	float navAreaH = std::clamp(pa.leftPage.height * 0.20f, 64.0f, 120.0f);
+	float navGap = std::max(2.0f, 3.5f * u);
 	float itemH = (navAreaH - (3.0f * navGap)) / 4.0f;
 
 	s_bookSubTabHowToPlay.set(navAreaX, subNavY, navAreaW, itemH);
@@ -63319,25 +63685,30 @@ void ofApp::drawEncyclopediaState() {
 	s_bookSubTabMinions.set(navAreaX, subNavY + (itemH + navGap) * 2.0f, navAreaW, itemH);
 	s_bookSubTabCards.set(navAreaX, subNavY + (itemH + navGap) * 3.0f, navAreaW, itemH);
 
+	static const ofColor kGuideTabAccents[4] = {
+		ofColor(156, 106, 36),
+		ofColor(112, 58, 138),
+		ofColor(42, 118, 52),
+		ofColor(42, 108, 128)
+	};
+
 	auto drawSubTabItem = [&](const ofRectangle & r, const std::string & text, int tabIdx) {
 		bool active = (s_bookRulesTab == tabIdx);
 		bool hov = r.inside(mx, my);
-		if (active) {
-			ofSetColor(40, 30, 25, 45);
-			ofDrawRectRounded(r, 6.0f);
-			ofNoFill();
-			ofSetLineWidth(1.5f);
-			ofSetColor(ink);
-			ofDrawRectRounded(r, 6.0f);
-			ofFill();
-		} else if (hov) {
-			ofSetColor(40, 30, 25, 20);
-			ofDrawRectRounded(r, 6.0f);
-		}
+		const ofColor & acc = kGuideTabAccents[std::clamp(tabIdx, 0, 3)];
+		drawBookCard(r, u, hov, active, acc, ofColor(246, 232, 192, 230));
 
-		ofRectangle tb = uiFont.getStringBoundingBox((active ? "> " : "  ") + text, 0, 0);
-		float baselineY = r.getCenter().y - (tb.y + tb.height * 0.5f);
-		drawPixelTextBaseline(uiFont, (active ? "> " : "  ") + text, r.x + 8.0f, baselineY, kBookBodyScale, ink);
+		float spineW = std::clamp(r.width * 0.022f, 2.5f, 5.0f);
+		ofSetColor(acc, active ? 245 : (hov ? 185 : 105));
+		ofDrawRectRounded(r.x + 1.0f, r.y + 1.0f, spineW, r.height - 2.0f, 1.5f);
+
+		float gemX = r.x + spineW + std::max(7.0f, 9.0f * u);
+		float gemR = std::clamp(r.height * 0.16f, 2.2f, 4.2f);
+		drawBookDiamond(gemX, r.getCenter().y, gemR, active ? kBookGoldBright : acc, kBookInk, 0.8f);
+
+		float tx = gemX + gemR + std::max(5.0f, 7.0f * u);
+		float sc = fitBookTextScale(uiFont, text, 0.84f * u * uiPref, std::max(20.0f, r.getRight() - tx - 6.0f), r.height * 0.72f);
+		drawBookTextFittedLeft(uiFont, text, tx, r.getCenter().y, sc, active ? kBookInk : kBookInkMuted);
 	};
 
 	drawSubTabItem(s_bookSubTabHowToPlay, "How to play", 0);
@@ -63345,13 +63716,11 @@ void ofApp::drawEncyclopediaState() {
 	drawSubTabItem(s_bookSubTabMinions, "Minions", 2);
 	drawSubTabItem(s_bookSubTabCards, "Cards", 3);
 
-	float dividerY = subNavY + navAreaH + 6.0f;
-	ofSetColor(ink, 100);
-	ofSetLineWidth(1.5f);
-	ofDrawLine(navAreaX, dividerY, navAreaX + navAreaW, dividerY);
+	float dividerY = subNavY + navAreaH + std::max(4.0f, 6.0f * u);
+	drawBookOrnamentRule(navAreaX + navAreaW * 0.5f, dividerY, navAreaW * 0.46f, u, ofColor(kBookInk, 110), kGuideTabAccents[std::clamp(s_bookRulesTab, 0, 3)]);
 
-	float contentStartY = dividerY + 24.0f;
-	float rightHeaderY = pa.rightPage.y + 24.0f;
+	float contentStartY = dividerY + std::max(14.0f, 20.0f * u);
+	float rightHeaderY = pa.rightPage.y + std::max(16.0f, 24.0f * u);
 
 	// =========================================================================
 	// SUB-TAB 0: EXPANDED HOW TO PLAY (WITH MINIONS, HUD ICONS & MINI DICE)
@@ -64328,15 +64697,9 @@ void ofApp::drawInitiativeRoll() {
 				msg = winnerName + " won Initiative! They draft first.";
 			}
 
-			// Draw in Instruction Area (Top Center)
-			ofRectangle mBox = titleFont.getStringBoundingBox(msg, 0, 0);
-			float tx = (ofGetWidth() / 2.0f) - (mBox.width / 2.0f);
-			float ty = ofGetHeight() * 0.35f;
-
-			ofSetColor(0, 0, 0, 255);
-			SafeDrawText(titleFont, msg, tx + 2, ty + 2);
-			ofSetColor(ofColor::gold);
-			SafeDrawText(titleFont, msg, tx, ty);
+			// Draw in standardized instruction band (top center, never overflows)
+			GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+			drawHudFittedTextCentered(titleFont, msg, L.w * 0.5f, L.diceResultY, 1.05f * L.hudU * L.uiPref, L.maxBannerW, std::max(22.0f, 44.0f * L.hudU), ofColor::gold, 2, ofColor::black, true, ofColor(16, 18, 28, 185), ofColor(255, 215, 0, 155));
 		}
 	}
 }
@@ -64361,10 +64724,8 @@ void ofApp::drawDraftScreen() {
 		ofDrawRectRounded(boxX, boxY, boxW, boxH, 12.0f);
 		ofSetColor(ofColor::white);
 		std::string msg = (waitingForDraftOptionsStartTime > 0.0f) ? "Waiting for draft options..." : "Preparing draft...";
-		ofRectangle msgBox = titleFont.getStringBoundingBox(msg, 0, 0);
-		float tx = std::round(ofGetWidth() * 0.5f - msgBox.width * 0.5f);
-		float ty = std::round(ofGetHeight() * 0.5f);
-		SafeDrawText(titleFont, msg, tx, ty);
+		GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+		drawHudFittedTextCentered(titleFont, msg, L.w * 0.5f, L.h * 0.5f, 0.96f * L.hudU * L.uiPref, boxW - 28.0f, boxH * 0.58f, ofColor::white, 2, ofColor::black);
 
 		safeDisableBlendMode();
 		safePopStyle();
@@ -64448,13 +64809,16 @@ void ofApp::drawDraftScreen() {
 			}
 		}
 
-		float scale1080 = (float)ofGetHeight() / 1080.0f;
-		float indicatorBottomY = (turnTimerEnabled ? 16.0f * scale1080 : 0.0f) + (86.0f * scale1080);
+		GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+		float bandTop = L.topBarBottomY + std::max(8.0f, 12.0f * L.hudU);
+		float bandBot = std::max(bandTop + 64.0f, startY - std::max(10.0f, 16.0f * L.hudU));
+		float bandH = bandBot - bandTop;
+		int linesCount = classTierText.empty() ? 2 : 3;
+		float lineSlotH = bandH / (float)linesCount;
 
-		// Generous line spacing so header text, instructions, and tier title never overlap
-		float ty = indicatorBottomY + 16.0f * uiScale;
-		float instrTy = ty + 42.0f * uiScale;
-		float classTy = instrTy + 42.0f * uiScale;
+		float ty = bandTop + lineSlotH * 0.5f;
+		float instrTy = bandTop + lineSlotH * 1.5f;
+		float classTy = bandTop + lineSlotH * 2.5f;
 
 		int activeTurnOwner = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
 			? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID)
@@ -64467,10 +64831,10 @@ void ofApp::drawDraftScreen() {
 			float elapsed = (float)((int)(simulationFrame - opponentDecisionStartFrame));
 			float remaining = std::max(0.0f, (float)opponentDecisionDurationFrames - elapsed);
 			float pct = (opponentDecisionDurationFrames > 0) ? (remaining / (float)opponentDecisionDurationFrames) : 0.0f;
-			float barW = 240.0f * uiScale;
-			float barH = 14.0f * uiScale;
-			float barX = ofGetWidth() * 0.5f - barW * 0.5f;
-			float timerY = ty - 24.0f * uiScale;
+			float barW = std::clamp(240.0f * uiScale, 150.0f, L.w * 0.40f);
+			float barH = std::clamp(14.0f * uiScale, 9.0f, 18.0f);
+			float barX = L.w * 0.5f - barW * 0.5f;
+			float timerY = std::max(L.topBarBottomY + 2.0f, ty - lineSlotH * 0.5f - barH - 6.0f);
 
 			ofSetColor(20, 20, 30, 220 * g_menuAlphaMult);
 			ofDrawRectRounded(barX - 4.0f, timerY - 4.0f, barW + 8.0f, barH + 8.0f, 6.0f);
@@ -64482,46 +64846,21 @@ void ofApp::drawDraftScreen() {
 
 			int secs = (int)std::ceil(remaining / turnTimerFramesPerSecond);
 			std::string secsText = "Decision " + ofToString(secs) + "s";
-			ofSetColor(255, 255, 255, 255 * g_menuAlphaMult);
-			ofRectangle tb = uiFont.getStringBoundingBox(secsText, 0, 0);
-			SafeDrawText(uiFont, secsText, barX + barW / 2.0f - tb.getWidth() / 2.0f, timerY - 6.0f);
+			drawHudFittedTextCentered(uiFont, secsText, L.w * 0.5f, timerY - 12.0f, 0.85f * L.hudU * L.uiPref, barW + 60.0f, 20.0f, ofColor(255, 255, 255, (int)(255 * g_menuAlphaMult)), 2, ofColor(0, 0, 0, shadowA));
 		}
 
-		ofRectangle headerBox = titleFont.getStringBoundingBox(header, 0, 0);
-		float scaledW = headerBox.width * scale;
-		float tx = (ofGetWidth() / 2.0f) - (scaledW / 2.0f);
+		float apRollScale = 0.95f * L.hudU * L.uiPref;
+		float apRollMaxH = std::max(18.0f, 38.0f * L.hudU);
+		float animFactor = (0.8f + 0.28f * easeOutCubic) / 1.08f;
+		float headerSc = fitHudTextScale(titleFont, header, 1.08f * L.hudU * L.uiPref, L.maxBannerW, std::max(lineSlotH * 0.95f, apRollMaxH)) * animFactor;
+		float instrSc = fitHudTextScale(titleFont, instr, apRollScale, L.maxBannerW, std::max(lineSlotH * 0.95f, apRollMaxH)) * animFactor;
 
-		ofPushMatrix();
-		ofTranslate(tx, ty);
-		ofScale(scale, scale);
-		ofSetColor(0, 0, 0, shadowA);
-		SafeDrawText(titleFont, header, 2.0f / scale, 2.0f / scale);
-		ofSetColor(ofColor(255, 255, 255, fgA));
-		SafeDrawText(titleFont, header, 0, 0);
-		ofPopMatrix();
-
-		ofRectangle instrBox = titleFont.getStringBoundingBox(instr, 0, 0);
-		float instrTx = (ofGetWidth() / 2.0f) - (instrBox.width * scale / 2.0f);
-		ofPushMatrix();
-		ofTranslate(instrTx, instrTy);
-		ofScale(scale, scale);
-		ofSetColor(0, 0, 0, shadowA);
-		SafeDrawText(titleFont, instr, 2.0f / scale, 2.0f / scale);
-		ofSetColor(ofColor(255, 255, 255, fgA));
-		SafeDrawText(titleFont, instr, 0, 0);
-		ofPopMatrix();
+		drawHudFittedTextCentered(titleFont, header, L.w * 0.5f, ty, headerSc, L.maxBannerW, std::max(lineSlotH * 0.95f, apRollMaxH), ofColor(255, 255, 255, fgA), 2, ofColor(0, 0, 0, shadowA));
+		drawHudFittedTextCentered(titleFont, instr, L.w * 0.5f, instrTy, instrSc, L.maxBannerW, std::max(lineSlotH * 0.95f, apRollMaxH), ofColor(232, 236, 248, fgA), 2, ofColor(0, 0, 0, shadowA));
 
 		if (!classTierText.empty()) {
-			ofRectangle classBox = titleFont.getStringBoundingBox(classTierText, 0, 0);
-			float classTx = (ofGetWidth() / 2.0f) - (classBox.width * scale / 2.0f);
-			ofSetColor(0, 0, 0, shadowA);
-			ofPushMatrix();
-			ofTranslate(classTx, classTy);
-			ofScale(scale, scale);
-			SafeDrawText(titleFont, classTierText, 2.0f / scale, 2.0f / scale);
-			ofSetColor(ofColor(classTierColor.r, classTierColor.g, classTierColor.b, fgA));
-			SafeDrawText(titleFont, classTierText, 0, 0);
-			ofPopMatrix();
+			float classSc = fitHudTextScale(titleFont, classTierText, apRollScale, L.maxBannerW, std::max(lineSlotH * 0.92f, apRollMaxH)) * animFactor;
+			drawHudFittedTextCentered(titleFont, classTierText, L.w * 0.5f, classTy, classSc, L.maxBannerW, std::max(lineSlotH * 0.92f, apRollMaxH), ofColor(classTierColor.r, classTierColor.g, classTierColor.b, fgA), 2, ofColor(0, 0, 0, shadowA), true, ofColor(16, 18, 28, (int)(165.0f * alpha)), ofColor(classTierColor.r, classTierColor.g, classTierColor.b, (int)(155.0f * alpha)));
 		}
 
 		// Show remaining drafts per class (top-right above draft cards, adjacent to instruction text)
@@ -65301,8 +65640,9 @@ void ofApp::getDraftCardMetrics(bool clampTop, float & outCardW, float & outCard
 	float bottomMargin = btnH + (44.0f * uiScale) + bottomHudClearance;
 
 	float scale1080 = (float)ofGetHeight() / 1080.0f;
-	float topBarBottom = (turnTimerEnabled ? 16.0f * scale1080 : 0.0f) + 86.0f * scale1080 + 35.0f * uiScale;
-	outStartY = topBarBottom + 55.0f * uiScale;
+	float topBarBottom = (turnTimerEnabled ? 16.0f * scale1080 : 0.0f) + 86.0f * scale1080;
+	float minHeaderBand = (isInGameDraft ? 104.0f : 144.0f) * uiScale;
+	outStartY = topBarBottom + minHeaderBand;
 
 	float maxAvailableH = std::max(160.0f, ofGetHeight() - outStartY - bottomMargin);
 
