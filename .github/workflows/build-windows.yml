@@ -154,6 +154,7 @@ jobs:
         SteamAPI_SteamNetworkingMessage_t_Release
         SteamAPI_ISteamFriends_GetPersonaName
         SteamAPI_ISteamFriends_GetFriendPersonaName
+        SteamAPI_ISteamFriends_RequestUserInformation
         SteamAPI_ISteamFriends_GetSmallFriendAvatar
         SteamAPI_ISteamFriends_GetMediumFriendAvatar
         SteamAPI_ISteamFriends_GetLargeFriendAvatar
