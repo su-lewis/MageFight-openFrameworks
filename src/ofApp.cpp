@@ -20597,6 +20597,11 @@ void ofApp::draw() {
 			}
 		}
 
+		// 4b. Top turn timer bar (always visible and unshaded above the vignette, draft screen, and card choice overlays)
+		if (!inMenuState && !drawPause && !drawSettings) {
+			drawTopTurnTimerBar();
+		}
+
 		// 5. Pause Book & In-Game Settings Book render over the vignette (no flat screen darkening)
 		if (drawPause) {
 			draw2DMenuBackground();
@@ -33256,65 +33261,13 @@ void ofApp::drawGame() {
 	float designHeight = 1080.0f;
 	float scale = (ofGetHeight() / designHeight) * g_settingsUIScale;
 	float fontScale = scale * 1.0f;
-	// --- DRAW TURN TIMER BAR AT TOP OF SCREEN ---
-	// During drafting, keep timer visible for both peers so the draft phase always
-	// has an explicit countdown, even when it's not the local player's pick.
-	bool showGameplayTimer = true; // Always display the turn timer during gameplay in online versus
+	// --- TOP TURN TIMER BAR LAYOUT STATE ---
+	// Drawn unshaded in drawTopTurnTimerBar() after the vignette and draft/choice overlays
+	// so it always stays visible on top during drafting and card choices.
+	bool showGameplayTimer = true;
 	bool showDraftTimer = true;
-
-	// FIX: Keep the timer rendering during in-game drafts, hide/stop on game end
 	bool timerStateVisible = !g_isGameOver && ((currentState == STATE_GAMEPLAY) || (currentState == STATE_DRAFTING && (!draftOptions.empty() || isInGameDraft)));
 	bool shouldShowTopTimer = (currentState == STATE_DRAFTING) ? showDraftTimer : showGameplayTimer;
-
-	if (turnTimerEnabled && timerStateVisible && shouldShowTopTimer) {
-		float elapsedSeconds = 0.0f;
-		if (turnTimerPaused) {
-			elapsedSeconds = std::max(0.0f, (float)(turnDurationFrames - turnTimerPausedRemainingFrames) / (float)turnTimerFramesPerSecond);
-		} else {
-			elapsedSeconds = turnStartDeferred ? 0.0f : (float)((int)(simulationFrame - (uint32_t)turnStartFrame)) / (float)turnTimerFramesPerSecond;
-		}
-		float durationSeconds = std::max(0.001f, (float)turnDurationFrames / (float)turnTimerFramesPerSecond);
-		float progress = std::min(1.0f, elapsedSeconds / durationSeconds); // 0 to 1
-
-		// Bar dimensions: stretch from left to right, thin at top
-		float barHeight = 16.0f * scale;
-		float barWidth = ofGetWidth();
-		float barY = 0;
-
-		// Background (full bar, dark)
-		ofSetColor(30, 30, 40, 180);
-		ofDrawRectangle(0, barY, barWidth, barHeight);
-
-		// Progress fill - color transitions from green -> yellow -> red based on progress
-		ofColor barColor;
-		if (progress < 0.5f) {
-			float t = progress * 2.0f;
-			barColor = ofColor(0, 255, 0).getLerped(ofColor(255, 255, 0), t);
-		} else {
-			float t = (progress - 0.5f) * 2.0f;
-			barColor = ofColor(255, 255, 0).getLerped(ofColor(255, 50, 50), t);
-		}
-
-		// Low-Timer Warning Pulse (< 10 seconds remaining)
-		float remainingSec = std::max(0.0f, durationSeconds - elapsedSeconds);
-		float currentBarHeight = barHeight;
-		if (remainingSec <= 10.0f) {
-			static int s_lastTimerTickSec = -1;
-			int wholeSec = (int)std::ceil(remainingSec);
-			if (wholeSec != s_lastTimerTickSec && wholeSec > 0) {
-				s_lastTimerTickSec = wholeSec;
-				playSfx(s_sfx.timerTick, 0.40f, 0.98f, 1.02f);
-			}
-			float freq = (remainingSec <= 4.0f) ? 14.0f : 8.0f;
-			float pulse = 0.55f + 0.45f * sin(ofGetElapsedTimef() * freq);
-			barColor = barColor.getLerped(ofColor(255, 255, 255), pulse * 0.45f);
-			barColor.a = (int)(255 * (0.7f + 0.3f * pulse));
-			currentBarHeight = barHeight + (2.0f * scale * pulse);
-		}
-
-		ofSetColor(barColor);
-		ofDrawRectangle(0, barY, barWidth * progress, currentBarHeight);
-	}
 
 	// HOISTED VARIABLES TO PREVENT SCOPE ERRORS
 	const UILayoutSpacing ui = buildUILayoutSpacing(scale, turnTimerEnabled);
@@ -64705,6 +64658,68 @@ void ofApp::drawInitiativeRoll() {
 	}
 }
 //--------------------------------------------------------------
+void ofApp::drawTopTurnTimerBar() {
+	if (!turnTimerEnabled || g_isGameOver) return;
+	if (currentState != STATE_GAMEPLAY && currentState != STATE_DRAFTING) return;
+
+	float designHeight = 1080.0f;
+	float scale = (ofGetHeight() / designHeight) * g_settingsUIScale;
+
+	float elapsedSeconds = 0.0f;
+	if (turnTimerPaused) {
+		elapsedSeconds = std::max(0.0f, (float)(turnDurationFrames - turnTimerPausedRemainingFrames) / (float)turnTimerFramesPerSecond);
+	} else {
+		elapsedSeconds = turnStartDeferred ? 0.0f : (float)((int)(simulationFrame - (uint32_t)turnStartFrame)) / (float)turnTimerFramesPerSecond;
+	}
+	float durationSeconds = std::max(0.001f, (float)turnDurationFrames / (float)turnTimerFramesPerSecond);
+	float progress = std::clamp(elapsedSeconds / durationSeconds, 0.0f, 1.0f);
+
+	float barHeight = 16.0f * scale;
+	float barWidth = (float)ofGetWidth();
+	float barY = 0.0f;
+
+	ofPushStyle();
+	ofDisableDepthTest();
+	ofDisableLighting();
+	safeEnableAlphaBlending();
+
+	// Background (full bar, dark)
+	ofSetColor(30, 30, 40, 210);
+	ofDrawRectangle(0.0f, barY, barWidth, barHeight);
+
+	// Progress fill - color transitions from green -> yellow -> red based on progress
+	ofColor barColor;
+	if (progress < 0.5f) {
+		float t = progress * 2.0f;
+		barColor = ofColor(0, 255, 0).getLerped(ofColor(255, 255, 0), t);
+	} else {
+		float t = (progress - 0.5f) * 2.0f;
+		barColor = ofColor(255, 255, 0).getLerped(ofColor(255, 50, 50), t);
+	}
+
+	// Low-Timer Warning Pulse (< 10 seconds remaining)
+	float remainingSec = std::max(0.0f, durationSeconds - elapsedSeconds);
+	float currentBarHeight = barHeight;
+	if (remainingSec <= 10.0f) {
+		static int s_lastTimerTickSec = -1;
+		int wholeSec = (int)std::ceil(remainingSec);
+		if (wholeSec != s_lastTimerTickSec && wholeSec > 0) {
+			s_lastTimerTickSec = wholeSec;
+			playSfx(s_sfx.timerTick, 0.40f, 0.98f, 1.02f);
+		}
+		float freq = (remainingSec <= 4.0f) ? 14.0f : 8.0f;
+		float pulse = 0.55f + 0.45f * sin(ofGetElapsedTimef() * freq);
+		barColor = barColor.getLerped(ofColor(255, 255, 255), pulse * 0.45f);
+		barColor.a = (int)(255 * (0.7f + 0.3f * pulse));
+		currentBarHeight = barHeight + (2.0f * scale * pulse);
+	}
+
+	ofSetColor(barColor);
+	ofDrawRectangle(0.0f, barY, barWidth * progress, currentBarHeight);
+
+	safePopStyle();
+}
+
 void ofApp::drawDraftScreen() {
 	int mx = ofGetMouseX();
 	int my = ofGetMouseY();

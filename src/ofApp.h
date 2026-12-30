@@ -1739,6 +1739,7 @@ private:
 	void onCardPicked(int optionIndex);
 	void drawInitiativeRoll();
 	void drawDraftScreen();
+	void drawTopTurnTimerBar();
 
 	void getDraftCardMetrics(bool clampTop, float & outCardW, float & outCardH, float & outSpacing, float & outStartX, float & outStartY);
 
