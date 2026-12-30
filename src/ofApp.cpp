@@ -1597,6 +1597,12 @@ static bool s_guideRebalancedMode = false;
 static ofRectangle s_guideModeRowRect;
 static ofRectangle s_guideModeLeftBtn;
 static ofRectangle s_guideModeRightBtn;
+static ofRectangle s_bookEffectsTabRects[3];
+static ofRectangle s_bookMinionPagePillRects[4];
+static ofRectangle s_guideCardsFilterAllBtn;
+static ofRectangle s_guideCardsFilterChangedBtn;
+static bool s_guideCardsOnlyChanged = false;
+static int s_guideCachedChangedCardCount = 0;
 
 // Cached coordinates of the book on screen (must be declared above getBookPageArea)
 static float s_bookDrawX = 0.0f;
@@ -37213,20 +37219,29 @@ void ofApp::mouseMoved(int x, int y) {
 		break;
 	}
 	case STATE_ENCYCLOPEDIA: {
+		bool overClickable = false;
 		if (s_bookRulesTab == 1) {
-			if (s_bookEffectsPage > 0 && s_bookEffectsTurnLeftCorner.inside(x, y)) currentCursor = CURSOR_CLICK;
-			if (s_bookEffectsPage < s_bookEffectsTotalPages - 1 && s_bookEffectsTurnRightCorner.inside(x, y)) currentCursor = CURSOR_CLICK;
+			if (s_bookEffectsPage > 0 && s_bookEffectsTurnLeftCorner.inside(x, y)) overClickable = true;
+			if (s_bookEffectsPage < s_bookEffectsTotalPages - 1 && s_bookEffectsTurnRightCorner.inside(x, y)) overClickable = true;
+			for (int pi = 0; pi < s_bookEffectsTotalPages; ++pi) {
+				if (s_bookEffectsTabRects[pi].width > 0.0f && s_bookEffectsTabRects[pi].inside(x, y)) overClickable = true;
+			}
 		} else if (s_bookRulesTab == 2) {
-			if (s_bookMinionPage > 0 && s_bookTurnLeftCorner.inside(x, y)) currentCursor = CURSOR_CLICK;
-			if (s_bookMinionPage < s_bookMinionTotalPages - 1 && s_bookTurnRightCorner.inside(x, y)) currentCursor = CURSOR_CLICK;
+			if (s_bookMinionPage > 0 && s_bookTurnLeftCorner.inside(x, y)) overClickable = true;
+			if (s_bookMinionPage < s_bookMinionTotalPages - 1 && s_bookTurnRightCorner.inside(x, y)) overClickable = true;
+			for (int pi = 0; pi < s_bookMinionTotalPages; ++pi) {
+				if (s_bookMinionPagePillRects[pi].width > 0.0f && s_bookMinionPagePillRects[pi].inside(x, y)) overClickable = true;
+			}
 		} else if (s_bookRulesTab == 3) {
-			if (s_bookCardsPage == 0 && s_bookCardsTurnRightCorner.inside(x, y)) currentCursor = CURSOR_CLICK;
-			if (s_bookCardsPage == 1 && s_bookCardsTurnLeftCorner.inside(x, y)) currentCursor = CURSOR_CLICK;
+			if (s_guideCardsFilterAllBtn.width > 0.0f && s_guideCardsFilterAllBtn.inside(x, y)) overClickable = true;
+			if (s_guideCardsFilterChangedBtn.width > 0.0f && s_guideCardsFilterChangedBtn.inside(x, y)) overClickable = true;
+			if (s_bookHoveredCardIndex != -1) overClickable = true;
 		}
 		if (s_bookSubTabHowToPlay.inside(x, y) || s_bookSubTabEffects.inside(x, y) || s_bookSubTabMinions.inside(x, y) || s_bookSubTabCards.inside(x, y)
 			|| (s_guideModeRowRect.width > 0.0f && s_guideModeRowRect.inside(x, y))) {
-			currentCursor = CURSOR_CLICK;
+			overClickable = true;
 		}
+		if (overClickable) currentCursor = CURSOR_CLICK;
 		if (s_bookRulesTab != 3) {
 			s_bookHoveredCardIndex = -1;
 		}
@@ -38790,6 +38805,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 			} else if (currentState == STATE_ENCYCLOPEDIA) {
 				if (s_guideModeRowRect.width > 0.0f && (s_guideModeLeftBtn.inside(x, y) || s_guideModeRightBtn.inside(x, y) || s_guideModeRowRect.inside(x, y))) {
 					s_guideRebalancedMode = !s_guideRebalancedMode;
+					if (!s_guideRebalancedMode) s_guideCardsOnlyChanged = false;
 					s_bookHoveredCardIndex = -1;
 					if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
 					clickedUI = true;
@@ -38799,17 +38815,54 @@ void ofApp::mousePressed(int x, int y, int button) {
 				// Sub-menu item clicks
 				if (s_bookSubTabHowToPlay.inside(x, y)) {
 					s_bookRulesTab = 0;
+					s_bookHoveredCardIndex = -1;
+					if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
 					clickedUI = true;
 					return;
 				}
 				if (s_bookSubTabEffects.inside(x, y)) {
 					s_bookRulesTab = 1;
-					s_bookEffectsPage = 0;
+					s_bookHoveredCardIndex = -1;
+					if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
+					clickedUI = true;
+					return;
+				}
+				if (s_bookSubTabMinions.inside(x, y)) {
+					s_bookRulesTab = 2;
+					s_bookHoveredCardIndex = -1;
+					if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
+					clickedUI = true;
+					return;
+				}
+				if (s_bookSubTabCards.inside(x, y)) {
+					s_bookRulesTab = 3;
+					s_bookCardsPage = 0;
+					s_bookHoveredCardIndex = -1;
+					if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
 					clickedUI = true;
 					return;
 				}
 
+				// Effects & Keywords quick-jump tabs + page corners
 				if (s_bookRulesTab == 1) {
+					for (int pi = 0; pi < s_bookEffectsTotalPages; ++pi) {
+						if (s_bookEffectsTabRects[pi].width > 0.0f && s_bookEffectsTabRects[pi].inside(x, y)) {
+							if (s_bookEffectsPage != pi) {
+								bool goRight = (pi > s_bookEffectsPage);
+								s_bookEffectsPage = pi;
+								if (goRight) {
+									s_animTurnLeft.play();
+									s_bookState = BOOK_TURNING_LEFT;
+								} else {
+									s_animTurnRight.play();
+									s_bookState = BOOK_TURNING_RIGHT;
+								}
+								playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+							}
+							clickedUI = true;
+							return;
+						}
+					}
 					if (s_bookEffectsPage < s_bookEffectsTotalPages - 1 && s_bookEffectsTurnRightCorner.inside(x, y)) {
 						s_bookEffectsPage++;
 						s_animTurnLeft.play();
@@ -38827,20 +38880,27 @@ void ofApp::mousePressed(int x, int y, int button) {
 						return;
 					}
 				}
-				if (s_bookSubTabMinions.inside(x, y)) {
-					s_bookRulesTab = 2;
-					clickedUI = true;
-					return;
-				}
-				if (s_bookSubTabCards.inside(x, y)) {
-					s_bookRulesTab = 3;
-					s_bookCardsPage = 0; // Reset to page 0 when clicking sub-tab
-					clickedUI = true;
-					return;
-				}
 
-				// Minion section page-turning corners
+				// Minion section page pills + page-turning corners
 				if (s_bookRulesTab == 2) {
+					for (int pi = 0; pi < s_bookMinionTotalPages; ++pi) {
+						if (s_bookMinionPagePillRects[pi].width > 0.0f && s_bookMinionPagePillRects[pi].inside(x, y)) {
+							if (s_bookMinionPage != pi) {
+								bool goRight = (pi > s_bookMinionPage);
+								s_bookMinionPage = pi;
+								if (goRight) {
+									s_animTurnLeft.play();
+									s_bookState = BOOK_TURNING_LEFT;
+								} else {
+									s_animTurnRight.play();
+									s_bookState = BOOK_TURNING_RIGHT;
+								}
+								playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+							}
+							clickedUI = true;
+							return;
+						}
+					}
 					if (s_bookMinionPage < s_bookMinionTotalPages - 1 && s_bookTurnRightCorner.inside(x, y)) {
 						s_bookMinionPage++;
 						s_animTurnLeft.play();
@@ -38859,21 +38919,20 @@ void ofApp::mousePressed(int x, int y, int button) {
 					}
 				}
 
-				// Cards section page-turning corners
+				// Cards section filter pills
 				if (s_bookRulesTab == 3) {
-					if (s_bookCardsPage == 0 && s_bookCardsTurnRightCorner.inside(x, y)) {
-						s_bookCardsPage = 1;
-						s_animTurnLeft.play();
-						s_bookState = BOOK_TURNING_LEFT;
-						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+					if (s_guideCardsFilterAllBtn.width > 0.0f && s_guideCardsFilterAllBtn.inside(x, y)) {
+						s_guideCardsOnlyChanged = false;
+						s_bookHoveredCardIndex = -1;
+						if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
 						clickedUI = true;
 						return;
 					}
-					if (s_bookCardsPage == 1 && s_bookCardsTurnLeftCorner.inside(x, y)) {
-						s_bookCardsPage = 0;
-						s_animTurnRight.play();
-						s_bookState = BOOK_TURNING_RIGHT;
-						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+					if (s_guideCardsFilterChangedBtn.width > 0.0f && s_guideCardsFilterChangedBtn.inside(x, y)) {
+						s_guideCardsOnlyChanged = true;
+						s_guideRebalancedMode = true;
+						s_bookHoveredCardIndex = -1;
+						if (s_sfxHoverButton.isLoaded()) s_sfxHoverButton.play();
 						clickedUI = true;
 						return;
 					}
@@ -41342,32 +41401,35 @@ void ofApp::mouseScrolled(int x, int y, float scrollX, float scrollY) {
 		}
 	}
 
-	// Handle encyclopedia scrolling
+	// Handle Guide book page scrolling (mouse wheel flips pages in Effects & Minions)
 	if (currentState == STATE_ENCYCLOPEDIA) {
-		float uiScale = std::clamp(settingsUIScale * std::min((float)ofGetWidth() / 1920.0f, (float)ofGetHeight() / 1080.0f), 0.65f, 1.75f);
-		float contentHeight = ofGetHeight() - 230 * uiScale - 30 * uiScale;
-
-		if (encyclopediaMainTab == 0) {
-			encyclopediaMainScroll -= scrollY * 50.0f * uiScale;
-			encyclopediaMainScroll = std::max(0.0f, encyclopediaMainScroll);
-		} else if (encyclopediaMainTab == 1) {
-			float itemH = 175.0f * uiScale;
-			float totalContentHeight = 10 * (itemH + 12.0f * uiScale);
-			float maxScroll = std::max(0.0f, totalContentHeight - contentHeight + 80.0f * uiScale);
-
-			encyclopediaMainScroll -= scrollY * 65.0f * uiScale;
-			encyclopediaMainScroll = std::clamp(encyclopediaMainScroll, 0.0f, maxScroll);
-		} else if (encyclopediaMainTab == 2) {
-			float panelWidth = ofGetWidth() * 0.9f;
-			float cardW = std::max(12.0f, (panelWidth - 2.0f * (8.0f * uiScale) - 9 * (8.0f * uiScale)) / 10.0f);
-			float cardH = cardW * 1.4f;
-			float rowStep = cardH + (10.0f * uiScale) + (24.0f * uiScale);
-			int totalRows = (allCards.size() + 9) / 10;
-			float totalContentHeight = (float)totalRows * rowStep;
-			float maxScroll = std::max(0.0f, totalContentHeight - contentHeight + 90.0f * uiScale);
-
-			encyclopediaMainScroll -= scrollY * (rowStep * 0.55f);
-			encyclopediaMainScroll = std::clamp(encyclopediaMainScroll, 0.0f, maxScroll);
+		if (s_bookState == BOOK_IDLE_OPEN && std::abs(scrollY) > 0.05f) {
+			bool nextPage = (scrollY < 0.0f);
+			if (s_bookRulesTab == 1) {
+				if (nextPage && s_bookEffectsPage < s_bookEffectsTotalPages - 1) {
+					s_bookEffectsPage++;
+					s_animTurnLeft.play();
+					s_bookState = BOOK_TURNING_LEFT;
+					playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+				} else if (!nextPage && s_bookEffectsPage > 0) {
+					s_bookEffectsPage--;
+					s_animTurnRight.play();
+					s_bookState = BOOK_TURNING_RIGHT;
+					playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+				}
+			} else if (s_bookRulesTab == 2) {
+				if (nextPage && s_bookMinionPage < s_bookMinionTotalPages - 1) {
+					s_bookMinionPage++;
+					s_animTurnLeft.play();
+					s_bookState = BOOK_TURNING_LEFT;
+					playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+				} else if (!nextPage && s_bookMinionPage > 0) {
+					s_bookMinionPage--;
+					s_animTurnRight.play();
+					s_bookState = BOOK_TURNING_RIGHT;
+					playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+				}
+			}
 		}
 		return;
 	}
@@ -41867,6 +41929,36 @@ void ofApp::keyPressed(int key) {
 	if (currentState == STATE_ENCYCLOPEDIA) {
 		if (key == OF_KEY_ESC) {
 			currentState = STATE_MAIN_MENU;
+		} else if (s_bookState == BOOK_IDLE_OPEN) {
+			bool goLeft = (key == OF_KEY_LEFT || key == 'a' || key == 'A');
+			bool goRight = (key == OF_KEY_RIGHT || key == 'd' || key == 'D');
+			if (goLeft || goRight) {
+				if (s_bookRulesTab == 1) {
+					if (goRight && s_bookEffectsPage < s_bookEffectsTotalPages - 1) {
+						s_bookEffectsPage++;
+						s_animTurnLeft.play();
+						s_bookState = BOOK_TURNING_LEFT;
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+					} else if (goLeft && s_bookEffectsPage > 0) {
+						s_bookEffectsPage--;
+						s_animTurnRight.play();
+						s_bookState = BOOK_TURNING_RIGHT;
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+					}
+				} else if (s_bookRulesTab == 2) {
+					if (goRight && s_bookMinionPage < s_bookMinionTotalPages - 1) {
+						s_bookMinionPage++;
+						s_animTurnLeft.play();
+						s_bookState = BOOK_TURNING_LEFT;
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+					} else if (goLeft && s_bookMinionPage > 0) {
+						s_bookMinionPage--;
+						s_animTurnRight.play();
+						s_bookState = BOOK_TURNING_RIGHT;
+						playSfx(s_sfx.bookPageTurn, 0.42f, 0.96f, 1.04f);
+					}
+				}
+			}
 		}
 		return;
 	}
@@ -63612,26 +63704,131 @@ void ofApp::drawEncyclopediaState() {
 		ofPopStyle();
 	};
 
+	// Reset per-frame clickable sub-nav rects so inactive tabs never capture clicks
+	for (int pi = 0; pi < s_bookEffectsTotalPages; ++pi) s_bookEffectsTabRects[pi].set(0, 0, 0, 0);
+	for (int pi = 0; pi < s_bookMinionTotalPages; ++pi) s_bookMinionPagePillRects[pi].set(0, 0, 0, 0);
+	s_guideCardsFilterAllBtn.set(0, 0, 0, 0);
+	s_guideCardsFilterChangedBtn.set(0, 0, 0, 0);
+	s_bookEffectsTurnLeftCorner.set(0, 0, 0, 0);
+	s_bookEffectsTurnRightCorner.set(0, 0, 0, 0);
+	s_bookTurnLeftCorner.set(0, 0, 0, 0);
+	s_bookTurnRightCorner.set(0, 0, 0, 0);
+	s_bookCardsTurnLeftCorner.set(0, 0, 0, 0);
+	s_bookCardsTurnRightCorner.set(0, 0, 0, 0);
+
+	// Helper: compare Classic vs Rebalanced card template records for a card key
+	struct GuideCardDiffInfo {
+		bool changed = false;
+		bool isNewInRebalanced = false;
+		std::vector<std::string> summaryLines;
+	};
+	auto computeCardDiff = [&](const std::string & cardName) -> GuideCardDiffInfo {
+		GuideCardDiffInfo info;
+		std::string key = normalizeCardKey(cardName);
+		auto itBase = baseCardSet.templateRecords.find(key);
+		auto itBal = balancedCardSet.templateRecords.find(key);
+		if (itBase == baseCardSet.templateRecords.end() && itBal != balancedCardSet.templateRecords.end()) {
+			info.changed = true;
+			info.isNewInRebalanced = true;
+			info.summaryLines.push_back("New card in Rebalanced");
+			return info;
+		}
+		if (itBase == baseCardSet.templateRecords.end() || itBal == balancedCardSet.templateRecords.end()) {
+			return info;
+		}
+		const CardTemplateRecord & b = itBase->second;
+		const CardTemplateRecord & r = itBal->second;
+		auto normField = [](const std::string & s) -> std::string {
+			return toLowerCopy(trimCopy(s));
+		};
+		if (normField(b.apCost) != normField(r.apCost)) {
+			info.changed = true;
+			info.summaryLines.push_back("AP: " + trimCopy(b.apCost) + " -> " + trimCopy(r.apCost));
+		}
+		if (normField(b.targeting) != normField(r.targeting)) {
+			info.changed = true;
+			std::string bs = trimCopy(b.targeting).empty() ? "None" : trimCopy(b.targeting);
+			std::string rs = trimCopy(r.targeting).empty() ? "None" : trimCopy(r.targeting);
+			info.summaryLines.push_back("Range: " + bs + " -> " + rs);
+		}
+		if (normField(b.damageType) != normField(r.damageType)) {
+			info.changed = true;
+			info.summaryLines.push_back("Type: " + trimCopy(b.damageType) + " -> " + trimCopy(r.damageType));
+		}
+		if (normField(b.classLabel) != normField(r.classLabel)) {
+			info.changed = true;
+			info.summaryLines.push_back("Class: " + trimCopy(b.classLabel) + " -> " + trimCopy(r.classLabel));
+		}
+		if (normField(b.effectText) != normField(r.effectText)) {
+			info.changed = true;
+			info.summaryLines.push_back("Effect text updated");
+		}
+		if (normField(b.summonAP) != normField(r.summonAP)) {
+			info.changed = true;
+			info.summaryLines.push_back("Summon AP: " + trimCopy(b.summonAP) + " -> " + trimCopy(r.summonAP));
+		}
+		if (normField(b.summonHP) != normField(r.summonHP)) {
+			info.changed = true;
+			info.summaryLines.push_back("Summon HP: " + trimCopy(b.summonHP) + " -> " + trimCopy(r.summonHP));
+		}
+		if (normField(b.summonDeck) != normField(r.summonDeck)) {
+			info.changed = true;
+			info.summaryLines.push_back("Summon deck updated");
+		}
+		if (normField(b.sidenote) != normField(r.sidenote)) {
+			info.changed = true;
+			info.summaryLines.push_back("Sidenote updated");
+		}
+		return info;
+	};
+
+	auto countChangedInClass = [&](const std::vector<Card> & cards) -> int {
+		int cnt = 0;
+		for (const auto & c : cards) {
+			if (computeCardDiff(c.name).changed) cnt++;
+		}
+		return cnt;
+	};
+	int totalChangedCards = 0;
+	if (!balancedCardSet.allCards.empty()) {
+		totalChangedCards = countChangedInClass(balancedCardSet.class1Cards)
+			+ countChangedInClass(balancedCardSet.class2Cards)
+			+ countChangedInClass(balancedCardSet.class3Cards);
+	}
+	s_guideCachedChangedCardCount = totalChangedCards;
+
 	// =========================================================================
 	// 1. ILLUMINATED PAGE FRAMES + RULESET SWITCH + NAVIGATION BAR
 	// =========================================================================
 	const float u = getBookUnit(pa);
 	const float uiPref = getBookUiPref();
+	const ofColor kRebalAccent(186, 118, 28);
+	const ofColor kRebalBg(246, 224, 168, 215);
+
 	drawBookPageFrame(pa.leftPage, u);
 	drawBookPageFrame(pa.rightPage, u);
 
-	const float padX = std::max(9.0f, 13.0f * u);
+	const float padX = std::max(8.0f, 12.0f * u);
 	float navAreaX = pa.leftPage.x + padX;
-	float navAreaY = pa.leftPage.y + std::max(7.0f, 10.0f * u);
+	float navAreaY = pa.leftPage.y + std::max(6.0f, 9.0f * u);
 	float navAreaW = std::max(40.0f, pa.leftPage.width - padX * 2.0f);
 
 	float toggleH = std::clamp(pa.leftPage.height * 0.062f, 18.0f, 26.0f);
 	s_guideModeRowRect.set(navAreaX, navAreaY, navAreaW, toggleH);
-	drawBookStyledStepperRow(uiFont, s_guideRebalancedMode ? "Mode: Rebalanced" : "Mode: Classic", s_guideModeLeftBtn, s_guideModeRightBtn, navAreaX, navAreaW, navAreaY, toggleH, u, uiPref, mx, my);
+	std::string modeLabel = s_guideRebalancedMode ? "Mode: Rebalanced" : "Mode: Classic";
+	drawBookStyledStepperRow(uiFont, modeLabel, s_guideModeLeftBtn, s_guideModeRightBtn, navAreaX, navAreaW, navAreaY, toggleH, u, uiPref, mx, my);
+	if (s_guideRebalancedMode) {
+		// Subtle warm gold trim to reinforce Rebalanced mode is active
+		ofNoFill();
+		ofSetColor(kRebalAccent, 210);
+		ofSetLineWidth(std::max(1.2f, 1.8f * u));
+		ofDrawRectRounded(s_guideModeRowRect, std::max(2.0f, 4.5f * u));
+		ofFill();
+	}
 
-	float subNavY = navAreaY + toggleH + std::max(4.0f, 6.0f * u);
-	float navAreaH = std::clamp(pa.leftPage.height * 0.20f, 64.0f, 120.0f);
-	float navGap = std::max(2.0f, 3.5f * u);
+	float subNavY = navAreaY + toggleH + std::max(3.5f, 5.0f * u);
+	float navAreaH = std::clamp(pa.leftPage.height * 0.188f, 58.0f, 108.0f);
+	float navGap = std::max(2.0f, 3.0f * u);
 	float itemH = (navAreaH - (3.0f * navGap)) / 4.0f;
 
 	s_bookSubTabHowToPlay.set(navAreaX, subNavY, navAreaW, itemH);
@@ -63646,7 +63843,7 @@ void ofApp::drawEncyclopediaState() {
 		ofColor(42, 108, 128)
 	};
 
-	auto drawSubTabItem = [&](const ofRectangle & r, const std::string & text, int tabIdx) {
+	auto drawSubTabItem = [&](const ofRectangle & r, const std::string & text, int tabIdx, const std::string & badge = "") {
 		bool active = (s_bookRulesTab == tabIdx);
 		bool hov = r.inside(mx, my);
 		const ofColor & acc = kGuideTabAccents[std::clamp(tabIdx, 0, 3)];
@@ -63656,288 +63853,446 @@ void ofApp::drawEncyclopediaState() {
 		ofSetColor(acc, active ? 245 : (hov ? 185 : 105));
 		ofDrawRectRounded(r.x + 1.0f, r.y + 1.0f, spineW, r.height - 2.0f, 1.5f);
 
-		float gemX = r.x + spineW + std::max(7.0f, 9.0f * u);
-		float gemR = std::clamp(r.height * 0.16f, 2.2f, 4.2f);
+		float gemX = r.x + spineW + std::max(6.0f, 8.0f * u);
+		float gemR = std::clamp(r.height * 0.16f, 2.0f, 4.0f);
 		drawBookDiamond(gemX, r.getCenter().y, gemR, active ? kBookGoldBright : acc, kBookInk, 0.8f);
 
-		float tx = gemX + gemR + std::max(5.0f, 7.0f * u);
-		float sc = fitBookTextScale(uiFont, text, 0.84f * u * uiPref, std::max(20.0f, r.getRight() - tx - 6.0f), r.height * 0.72f);
+		float rightReserve = 6.0f;
+		if (!badge.empty()) {
+			float bH = std::max(10.0f, r.height * 0.64f);
+			float bSc = fitBookTextScale(uiFont, badge, 0.56f * u * uiPref, r.width * 0.30f, bH * 0.78f);
+			float bW = std::max(bH, uiFont.getStringBoundingBox(badge, 0, 0).width * bSc + 10.0f * u);
+			ofRectangle bRect(r.getRight() - bW - 4.0f, r.getCenter().y - bH * 0.5f, bW, bH);
+			ofSetColor(s_guideRebalancedMode ? kRebalBg : ofColor(232, 220, 196, 200));
+			ofDrawRectRounded(bRect, bH * 0.45f);
+			ofNoFill();
+			ofSetColor(s_guideRebalancedMode ? kRebalAccent : ofColor(kBookInkMuted, 140), 210);
+			ofSetLineWidth(1.0f);
+			ofDrawRectRounded(bRect, bH * 0.45f);
+			ofFill();
+			drawBookTextFittedCentered(uiFont, badge, bRect.getCenter().x, bRect.getCenter().y, bSc, s_guideRebalancedMode ? ofColor(120, 62, 12) : kBookInkMuted);
+			rightReserve = bW + 10.0f;
+		}
+
+		float tx = gemX + gemR + std::max(5.0f, 6.5f * u);
+		float sc = fitBookTextScale(uiFont, text, 0.82f * u * uiPref, std::max(20.0f, r.getRight() - tx - rightReserve), r.height * 0.72f);
 		drawBookTextFittedLeft(uiFont, text, tx, r.getCenter().y, sc, active ? kBookInk : kBookInkMuted);
 	};
+
+	std::string cardsBadge = (totalChangedCards > 0 && s_guideRebalancedMode)
+		? (std::to_string(totalChangedCards) + " changed")
+		: (totalChangedCards > 0 ? (std::to_string(totalChangedCards) + " diff") : "");
 
 	drawSubTabItem(s_bookSubTabHowToPlay, "How to play", 0);
 	drawSubTabItem(s_bookSubTabEffects, "Effects & keywords", 1);
 	drawSubTabItem(s_bookSubTabMinions, "Minions", 2);
-	drawSubTabItem(s_bookSubTabCards, "Cards", 3);
+	drawSubTabItem(s_bookSubTabCards, "Cards", 3, cardsBadge);
 
 	float dividerY = subNavY + navAreaH + std::max(4.0f, 6.0f * u);
 	drawBookOrnamentRule(navAreaX + navAreaW * 0.5f, dividerY, navAreaW * 0.46f, u, ofColor(kBookInk, 110), kGuideTabAccents[std::clamp(s_bookRulesTab, 0, 3)]);
 
-	float contentStartY = dividerY + std::max(14.0f, 20.0f * u);
-	float rightHeaderY = pa.rightPage.y + std::max(16.0f, 24.0f * u);
+	float leftX = pa.leftPage.x + padX;
+	float leftW = std::max(40.0f, pa.leftPage.width - padX * 2.0f);
+	float rightX = pa.rightPage.x + padX;
+	float rightW = std::max(40.0f, pa.rightPage.width - padX * 2.0f);
+
+	float contentStartY = dividerY + std::max(9.0f, 13.0f * u);
+	float rightHeaderY = pa.rightPage.y + std::max(8.0f, 11.0f * u);
+	float pageBottomPad = std::max(7.0f, 10.0f * u);
+	float footerH = std::clamp(pa.rightPage.height * 0.072f, 20.0f, 28.0f);
+	float leftBottomY = pa.leftPage.getBottom() - pageBottomPad;
+	float rightBottomY = pa.rightPage.getBottom() - pageBottomPad;
+	float headerBarH = std::clamp(pa.rightPage.height * 0.068f, 18.0f, 28.0f);
+
+	// Helper: small pill button (used for Effects sub-tabs, Minion page numbers, Card filters)
+	auto drawPillTab = [&](const ofRectangle & r, const std::string & label, bool active, const ofColor & accentCol) {
+		bool hov = r.inside(mx, my);
+		drawBookCard(r, u, hov, active, accentCol, ofColor(accentCol, 42));
+		if (active) {
+			ofNoFill();
+			ofSetColor(accentCol, 220);
+			ofSetLineWidth(std::max(1.2f, 1.6f * u));
+			ofDrawRectRounded(r, std::max(2.0f, 4.5f * u));
+			ofFill();
+		}
+		float sc = fitBookTextScale(uiFont, label, 0.72f * u * uiPref, std::max(16.0f, r.width - 8.0f), r.height * 0.68f);
+		drawBookTextFittedCentered(uiFont, label, r.getCenter().x, r.getCenter().y, sc, active ? kBookInk : kBookInkMuted);
+	};
+
+	// Helper: styled Prev / Next corner button
+	auto drawPagerButton = [&](const ofRectangle & r, const std::string & label, bool enabled, const ofColor & accentCol) {
+		if (!enabled) return;
+		bool hov = r.inside(mx, my);
+		drawBookCard(r, u, hov, false, accentCol);
+		float sc = fitBookTextScale(uiFont, label, 0.72f * u * uiPref, std::max(16.0f, r.width - 10.0f), r.height * 0.68f);
+		drawBookTextFittedCentered(uiFont, label, r.getCenter().x, r.getCenter().y, sc, hov ? kBookCrimson : kBookInk);
+	};
 
 	// =========================================================================
-	// SUB-TAB 0: EXPANDED HOW TO PLAY (WITH MINIONS, HUD ICONS & MINI DICE)
+	// Reusable auto-fitting icon/text entry list (guarantees ZERO page overflow)
+	// =========================================================================
+	struct GuideEntryDef {
+		std::string name;
+		std::string desc;
+		const ofImage * icon1 = nullptr;
+		const ofImage * icon2 = nullptr;
+		int miniDieSides = 0;
+		bool isRebalancedDiff = false;
+	};
+
+	auto drawAutoFitEntryList = [&](const std::vector<GuideEntryDef> & items, float xPos, float startY, float maxW, float maxH, float desiredBodySc) {
+		if (items.empty() || maxH <= 10.0f) return;
+
+		float bodySc = desiredBodySc;
+		float titleSc = bodySc * 1.12f;
+		float lineStep = 0.0f;
+		float titleStep = 0.0f;
+		float gapAfter = 0.0f;
+		float iconSz = 0.0f;
+
+		auto measure = [&](float bSc, std::vector<std::vector<std::string>> & outLines) -> float {
+			outLines.clear();
+			outLines.reserve(items.size());
+			float tSc = bSc * 1.12f;
+			float lh = std::max(10.0f, uiFont.getLineHeight() * bSc * 0.90f);
+			float th = std::max(12.0f, uiFont.getLineHeight() * tSc * 0.94f);
+			float gap = std::max(3.5f, 6.5f * bSc);
+			float total = 0.0f;
+			for (size_t i = 0; i < items.size(); ++i) {
+				auto lines = wrapTextScaled(uiFont, items[i].desc, maxW, bSc);
+				total += th + (float)lines.size() * lh + ((i + 1 < items.size()) ? gap : 0.0f);
+				outLines.push_back(std::move(lines));
+			}
+			lineStep = lh;
+			titleStep = th;
+			gapAfter = gap;
+			titleSc = tSc;
+			iconSz = std::clamp(th * 0.95f, 12.0f, 22.0f);
+			return total;
+		};
+
+		std::vector<std::vector<std::string>> wrapped;
+		float totalH = measure(bodySc, wrapped);
+		int guard = 0;
+		while (totalH > maxH && bodySc > 0.44f && guard < 24) {
+			bodySc -= 0.03f;
+			totalH = measure(bodySc, wrapped);
+			guard++;
+		}
+
+		float yPos = startY;
+		float limitY = startY + maxH;
+		for (size_t i = 0; i < items.size(); ++i) {
+			const auto & item = items[i];
+			if (yPos + titleStep * 0.6f > limitY) break;
+
+			float textX = xPos;
+			if (item.isRebalancedDiff) {
+				drawBookDiamond(textX + 3.0f, yPos + titleStep * 0.42f, std::max(2.2f, 3.2f * u), kRebalAccent, kBookInk, 0.7f);
+				textX += std::max(9.0f, 11.0f * u);
+			}
+			if (item.icon1 && item.icon1->isAllocated()) {
+				float ih = iconSz;
+				float iw = (item.icon1->getHeight() > 0.0f) ? (ih * (item.icon1->getWidth() / item.icon1->getHeight())) : ih;
+				ofSetColor(255);
+				item.icon1->draw(std::round(textX), std::round(yPos + (titleStep - ih) * 0.42f), std::round(iw), std::round(ih));
+				textX += iw + 4.0f;
+			}
+			if (item.icon2 && item.icon2->isAllocated()) {
+				float ih = iconSz;
+				float iw = (item.icon2->getHeight() > 0.0f) ? (ih * (item.icon2->getWidth() / item.icon2->getHeight())) : ih;
+				ofSetColor(255);
+				item.icon2->draw(std::round(textX), std::round(yPos + (titleStep - ih) * 0.42f), std::round(iw), std::round(ih));
+				textX += iw + 4.0f;
+			}
+
+			float nameMaxW = std::max(20.0f, xPos + maxW - textX - (item.miniDieSides > 0 ? (iconSz + 10.0f) : 0.0f));
+			float actualNameSc = fitBookTextScale(uiFont, item.name, titleSc, nameMaxW, titleStep * 0.92f);
+			float nameBaselineY = yPos + titleStep * 0.76f;
+			ofColor nameCol = item.isRebalancedDiff ? ofColor(145, 72, 16) : ofColor(115, 45, 20);
+			drawPixelTextBaseline(uiFont, item.name, textX, nameBaselineY, actualNameSc, nameCol);
+
+			if (item.miniDieSides > 0) {
+				float nameW = uiFont.getStringBoundingBox(item.name, 0, 0).width * actualNameSc;
+				float diceX = textX + nameW + 6.0f;
+				drawMiniDiceInline({ item.miniDieSides }, diceX, yPos + titleStep * 0.44f, std::min(iconSz, 18.0f), 3.0f);
+			}
+
+			yPos += titleStep;
+			for (const auto & l : wrapped[i]) {
+				if (yPos + lineStep * 0.4f > limitY) break;
+				drawPixelTextBaseline(uiFont, l, xPos, yPos + lineStep * 0.70f, bodySc, ink);
+				yPos += lineStep;
+			}
+			yPos += gapAfter;
+		}
+	};
+
+	// =========================================================================
+	// SUB-TAB 0: HOW TO PLAY (RESPONSIVE AUTO-FIT, NO OVERFLOW)
 	// =========================================================================
 	if (s_bookRulesTab == 0) {
-		float leftX = pa.leftPage.x + 8.0f;
-		float maxW_Left = pa.leftPage.width - 18.0f;
-		float curY = contentStartY;
+		float desiredBody = std::clamp(0.84f * u * uiPref, 0.50f, 0.92f);
 
-		auto drawHowToSection = [&](const std::string & head, const std::string & body, float startX, float & yPos, float maxW) {
-			drawPixelTextBaseline(uiFont, head, startX, yPos, kBookSubheaderScale, ofColor(115, 45, 20));
-			yPos += 21.0f;
-			auto lines = wrapTextScaled(uiFont, body, maxW, 0.90f);
-			for (const auto & l : lines) {
-				drawPixelTextBaseline(uiFont, l, startX, yPos, 0.90f, ink);
-				yPos += 19.0f;
+		auto drawHowToEntryList = [&](const std::vector<GuideEntryDef> & items, float xPos, float startY, float maxW, float maxH, int pageSide) {
+			if (items.empty() || maxH <= 10.0f) return;
+
+			float bodySc = desiredBody;
+			float titleSc = bodySc * 1.12f;
+			float lineStep = 0.0f;
+			float titleStep = 0.0f;
+			float gapAfter = 0.0f;
+			float iconSz = 0.0f;
+			std::vector<std::vector<std::string>> wrapped;
+
+			auto measure = [&](float bSc) -> float {
+				wrapped.clear();
+				float tSc = bSc * 1.12f;
+				float lh = std::max(10.0f, uiFont.getLineHeight() * bSc * 0.90f);
+				float th = std::max(13.0f, uiFont.getLineHeight() * tSc * 0.98f);
+				float gap = std::max(5.0f, 9.0f * bSc);
+				float total = 0.0f;
+				for (size_t i = 0; i < items.size(); ++i) {
+					auto lines = wrapTextScaled(uiFont, items[i].desc, maxW, bSc);
+					total += th + (float)lines.size() * lh + ((i + 1 < items.size()) ? gap : 0.0f);
+					wrapped.push_back(std::move(lines));
+				}
+				lineStep = lh;
+				titleStep = th;
+				gapAfter = gap;
+				titleSc = tSc;
+				iconSz = std::clamp(th * 0.90f, 13.0f, 22.0f);
+				return total;
+			};
+
+			float totalH = measure(bodySc);
+			int guard = 0;
+			while (totalH > maxH && bodySc > 0.44f && guard < 24) {
+				bodySc -= 0.03f;
+				totalH = measure(bodySc);
+				guard++;
 			}
-			yPos += 10.0f;
+
+			float yPos = startY;
+			float limitY = startY + maxH;
+			for (size_t i = 0; i < items.size(); ++i) {
+				const auto & item = items[i];
+				if (yPos + titleStep * 0.6f > limitY) break;
+
+				float textX = xPos;
+				if (item.isRebalancedDiff) {
+					drawBookDiamond(textX + 3.0f, yPos + titleStep * 0.44f, std::max(2.2f, 3.2f * u), kRebalAccent, kBookInk, 0.7f);
+					textX += std::max(9.0f, 11.0f * u);
+				}
+
+				float actualTitleSc = fitBookTextScale(uiFont, item.name, titleSc, maxW * 0.68f, titleStep * 0.92f);
+				float baseLineY = yPos + titleStep * 0.76f;
+				ofColor nameCol = item.isRebalancedDiff ? ofColor(145, 72, 16) : ofColor(115, 45, 20);
+				drawPixelTextBaseline(uiFont, item.name, textX, baseLineY, actualTitleSc, nameCol);
+
+				float iconX = textX + uiFont.getStringBoundingBox(item.name, 0, 0).width * actualTitleSc + 7.0f;
+				float iconCY = yPos + titleStep * 0.44f;
+				if (pageSide == 0 && i == 0) {
+					drawMiniDiceInline({ 6 }, iconX, iconCY, iconSz, 3.0f);
+				} else if (pageSide == 0 && i == 1) {
+					drawApOrbBadge(iconX, iconCY, iconSz);
+					if (s_guideRebalancedMode) {
+						drawPixelTextBaseline(uiFont, "2+", iconX + iconSz + 3.0f, baseLineY, bodySc, ink);
+						drawMiniDiceInline({ 4 }, iconX + iconSz + 20.0f * u, iconCY, iconSz, 3.0f);
+					} else {
+						drawMiniDiceInline({ 6 }, iconX + iconSz + 3.0f, iconCY, iconSz, 3.0f);
+					}
+				} else if (pageSide == 1 && i == 0) {
+					if (s_hudSummonSickImg.isAllocated()) {
+						ofSetColor(255);
+						s_hudSummonSickImg.draw(std::round(iconX), std::round(iconCY - iconSz * 0.5f), std::round(iconSz), std::round(iconSz));
+						iconX += iconSz + 3.0f;
+					}
+					if (s_hudCloverImg.isAllocated()) {
+						ofSetColor(255);
+						s_hudCloverImg.draw(std::round(iconX), std::round(iconCY - iconSz * 0.5f), std::round(iconSz), std::round(iconSz));
+					}
+				} else if (pageSide == 1 && i == 1) {
+					drawHeartBadge(iconX, iconCY, iconSz);
+					iconX += iconSz + 4.0f;
+					const ofImage * defImgs[5] = { &s_armourBlockStartImg, &s_armourFortStartImg, &s_armourBarrierStartImg, &s_armourHolyStartImg, &s_armourWardStartImg };
+					for (int di = 0; di < 5; ++di) {
+						if (defImgs[di]->isAllocated() && iconX + iconSz * 0.85f < xPos + maxW) {
+							ofSetColor(255);
+							defImgs[di]->draw(std::round(iconX), std::round(iconCY - iconSz * 0.44f), std::round(iconSz * 0.88f), std::round(iconSz * 0.82f));
+							iconX += iconSz * 0.94f;
+						}
+					}
+				} else if (pageSide == 1 && i == 2) {
+					const ofTexture * hKeys[3] = {
+						(!s_useClassicKeys && s_newKeyBronzeImg.isAllocated()) ? &s_newKeyBronzeImg.getTexture() : (!keyTexturesBronze.empty() ? &keyTexturesBronze[0] : nullptr),
+						(!s_useClassicKeys && s_newKeySilverImg.isAllocated()) ? &s_newKeySilverImg.getTexture() : (!keyTexturesSilver.empty() ? &keyTexturesSilver[0] : nullptr),
+						(!s_useClassicKeys && s_newKeyGoldImg.isAllocated()) ? &s_newKeyGoldImg.getTexture() : (!keyTextures.empty() ? &keyTextures[0] : nullptr)
+					};
+					for (int ki = 0; ki < 3; ++ki) {
+						if (hKeys[ki] && hKeys[ki]->isAllocated() && hKeys[ki]->getHeight() > 0.0f) {
+							float kh = iconSz;
+							float kw = kh * (hKeys[ki]->getWidth() / hKeys[ki]->getHeight());
+							if (iconX + kw < xPos + maxW) {
+								ofSetColor(255);
+								hKeys[ki]->draw(std::round(iconX), std::round(iconCY - kh * 0.5f), std::round(kw), std::round(kh));
+								iconX += kw + 3.0f;
+							}
+						}
+					}
+				}
+
+				yPos += titleStep;
+				for (const auto & l : wrapped[i]) {
+					if (yPos + lineStep * 0.4f > limitY) break;
+					drawPixelTextBaseline(uiFont, l, xPos, yPos + lineStep * 0.70f, bodySc, ink);
+					yPos += lineStep;
+				}
+				yPos += gapAfter;
+			}
 		};
 
-		// 1. Initiative & Drafting (+ mini d6)
-		drawPixelTextBaseline(uiFont, "1. Initiative & Drafting", leftX, curY, kBookSubheaderScale, ofColor(115, 45, 20));
-		float d6InitX = leftX + uiFont.getStringBoundingBox("1. Initiative & Drafting", 0, 0).width * kBookSubheaderScale + 8.0f;
-		drawMiniDiceInline({ 6 }, d6InitX, curY - 7.0f, 22.0f, 4.0f);
-		curY += 21.0f;
-		for (const auto & l : wrapTextScaled(uiFont, "Wizards roll 1d6 at match start. Highest drafts first & takes turn 1: pick 2 Class 1 cards (x2 copies) then 1 Class 2.", maxW_Left, 0.90f)) {
-			drawPixelTextBaseline(uiFont, l, leftX, curY, 0.90f, ink);
-			curY += 19.0f;
-		}
-		curY += 10.0f;
+		std::vector<GuideEntryDef> leftHowTo = {
+			{ "1. Initiative & Drafting", "Wizards roll 1d6 at match start. Highest drafts first & takes turn 1: pick 2 Class 1 cards (x2 copies) then 1 Class 2." },
+			{ "2. Turn Structure & AP",
+				s_guideRebalancedMode
+					? "Wizards roll 2+1d4 AP at turn start; minions roll species dice. Drawing is optional (click deck) for 2 cards (Demons draw 3)."
+					: "Wizards roll 1d6 AP at turn start; minions roll species dice. Drawing is optional (click deck) for 2 cards (Demons draw 3).",
+				nullptr, nullptr, 0, s_guideRebalancedMode },
+			{ "3. Movement, Casting & LOS", "Move 1 AP per tile along green paths. Drag cards upward to cast. Walls & units block Line of Sight and 1-tile diagonal pinches." }
+		};
+		drawHowToEntryList(leftHowTo, leftX, contentStartY, leftW, leftBottomY - contentStartY, 0);
 
-		// 2. Turn Structure & AP (+ AP Orb & mini dice)
-		drawPixelTextBaseline(uiFont, "2. Turn Structure & AP", leftX, curY, kBookSubheaderScale, ofColor(115, 45, 20));
-		float apIconX = leftX + uiFont.getStringBoundingBox("2. Turn Structure & AP", 0, 0).width * kBookSubheaderScale + 8.0f;
-		drawApOrbBadge(apIconX, curY - 7.0f, 22.0f);
-		if (s_guideRebalancedMode) {
-			drawPixelTextBaseline(uiFont, "2+", apIconX + 26.0f, curY, 0.90f, ink);
-			drawMiniDiceInline({ 4 }, apIconX + 46.0f, curY - 7.0f, 22.0f, 4.0f);
-		} else {
-			drawMiniDiceInline({ 6 }, apIconX + 26.0f, curY - 7.0f, 22.0f, 4.0f);
-		}
-		curY += 21.0f;
-		std::string turnBody = s_guideRebalancedMode
-			? "Wizards roll 2+1d4 AP at turn start; minions roll species dice. Drawing is optional (click deck) for 2 cards (Demons draw 3)."
-			: "Wizards roll 1d6 AP at turn start; minions roll species dice. Drawing is optional (click deck) for 2 cards (Demons draw 3).";
-		for (const auto & l : wrapTextScaled(uiFont, turnBody, maxW_Left, 0.90f)) {
-			drawPixelTextBaseline(uiFont, l, leftX, curY, 0.90f, ink);
-			curY += 19.0f;
-		}
-		curY += 10.0f;
-
-		// 3. Movement, Cards & Line of Sight
-		drawHowToSection("3. Movement, Casting & LOS",
-			"Move 1 AP per tile along green paths. Drag cards upward to cast. Walls & units block Line of Sight and 1-tile diagonal corner pinches.",
-			leftX, curY, maxW_Left);
-
-		// --- RIGHT PAGE ---
-		float rightX = pa.rightPage.x + 12.0f;
-		float maxW_Right = pa.rightPage.width - 20.0f;
 		float rY = rightHeaderY;
+		drawBookSectionHeaderBar(uiFont, s_guideRebalancedMode ? "HOW TO PLAY (REBALANCED)" : "HOW TO PLAY", rightX, rightW, rY, headerBarH, u, uiPref, s_guideRebalancedMode ? kRebalAccent : kBookCrimson, false);
 
-		drawBookSectionUnderline(uiFont, s_guideRebalancedMode ? "HOW TO PLAY (REBALANCED)" : "HOW TO PLAY", rightX, rY, kBookHeaderScale, kBookSubheaderScale, s_guideRebalancedMode ? 245.0f : 165.0f, ink);
-
-		// 4. How Minions Work (+ Summoning Sickness & Clover icons)
-		drawPixelTextBaseline(uiFont, "4. How Minions Work", rightX, rY, kBookSubheaderScale, ofColor(115, 45, 20));
-		float sickX = rightX + uiFont.getStringBoundingBox("4. How Minions Work", 0, 0).width * kBookSubheaderScale + 8.0f;
-		if (s_hudSummonSickImg.isAllocated()) {
-			ofSetColor(255);
-			s_hudSummonSickImg.draw(std::round(sickX), std::round(rY - 19.0f), 22.0f, 22.0f);
-		}
-		if (s_hudCloverImg.isAllocated()) {
-			ofSetColor(255);
-			s_hudCloverImg.draw(std::round(sickX + 26.0f), std::round(rY - 19.0f), 22.0f, 22.0f);
-		}
-		rY += 21.0f;
-		std::string minionBody = s_guideRebalancedMode
-			? "Minions take separate turns before wizards with their own decks & AP, but wait 1 cycle (Summoning Sickness). Assistants give adjacent allies +1 Luck and reroll 0 AP; Wall Units grant Block/Barrier."
-			: "Minions act on separate turns before wizards with their own decks & AP, waiting 1 full turn cycle (Summoning Sickness). Support minions heal, buff Luck, and resurrect fallen allies.";
-		for (const auto & l : wrapTextScaled(uiFont, minionBody, maxW_Right, 0.90f)) {
-			drawPixelTextBaseline(uiFont, l, rightX, rY, 0.90f, ink);
-			rY += 19.0f;
-		}
-		rY += 10.0f;
-
-		// 5. Health & 5 Defence Types (+ Heart & 5 Armour Icons)
-		drawPixelTextBaseline(uiFont, "5. Health & Defence", rightX, rY, kBookSubheaderScale, ofColor(115, 45, 20));
-		float defIconX = rightX + uiFont.getStringBoundingBox("5. Health & Defence", 0, 0).width * kBookSubheaderScale + 8.0f;
-		drawHeartBadge(defIconX, rY - 7.0f, 22.0f);
-		defIconX += 26.0f;
-		const ofImage * defImgs[5] = { &s_armourBlockStartImg, &s_armourFortStartImg, &s_armourBarrierStartImg, &s_armourHolyStartImg, &s_armourWardStartImg };
-		for (int di = 0; di < 5; ++di) {
-			if (defImgs[di]->isAllocated()) {
-				ofSetColor(255);
-				defImgs[di]->draw(std::round(defIconX), std::round(rY - 17.0f), 20.0f, 18.0f);
-				defIconX += 22.0f;
-			}
-		}
-		rY += 21.0f;
-		for (const auto & l : wrapTextScaled(uiFont, "Defences absorb damage until your next turn: Block (Phys), Fortification (Phys/Pierce), Barrier (Non-Phys), Holy Block (Holy), Ward (All).", maxW_Right, 0.90f)) {
-			drawPixelTextBaseline(uiFont, l, rightX, rY, 0.90f, ink);
-			rY += 19.0f;
-		}
-		rY += 10.0f;
-
-		// 6. Floating Keys & Victory (+ Gold/Silver/Bronze Key Sprites)
-		drawPixelTextBaseline(uiFont, "6. Floating Keys & Victory", rightX, rY, kBookSubheaderScale, ofColor(115, 45, 20));
-		float keyIconX = rightX + uiFont.getStringBoundingBox("6. Floating Keys & Victory", 0, 0).width * kBookSubheaderScale + 8.0f;
-		const ofTexture * hKeys[3] = {
-			(!s_useClassicKeys && s_newKeyBronzeImg.isAllocated()) ? &s_newKeyBronzeImg.getTexture() : (!keyTexturesBronze.empty() ? &keyTexturesBronze[0] : nullptr),
-			(!s_useClassicKeys && s_newKeySilverImg.isAllocated()) ? &s_newKeySilverImg.getTexture() : (!keyTexturesSilver.empty() ? &keyTexturesSilver[0] : nullptr),
-			(!s_useClassicKeys && s_newKeyGoldImg.isAllocated()) ? &s_newKeyGoldImg.getTexture() : (!keyTextures.empty() ? &keyTextures[0] : nullptr)
+		std::vector<GuideEntryDef> rightHowTo = {
+			{ "4. How Minions Work",
+				s_guideRebalancedMode
+					? "Minions take separate turns before wizards with their own decks & AP, waiting 1 cycle (Summoning Sickness). Assistants give adjacent allies +1 Luck and reroll 0 AP; Wall Units grant Block/Barrier."
+					: "Minions act on separate turns before wizards with their own decks & AP, waiting 1 full turn cycle (Summoning Sickness). Support minions heal, buff Luck, and resurrect fallen allies.",
+				nullptr, nullptr, 0, s_guideRebalancedMode },
+			{ "5. Health & Defence", "Defences absorb damage until your next turn: Block (Phys), Fortification (Phys/Pierce), Barrier (Non-Phys), Holy Block (Holy), Ward (All)." },
+			{ "6. Floating Keys & Victory", "Step on keys for instant drafts: Bronze = Class 1, Silver = Class 2, Gold = Class 3. Win by reducing all enemy wizards to 0 HP or 0 cards (Exhaustion)." }
 		};
-		for (int ki = 0; ki < 3; ++ki) {
-			if (hKeys[ki] && hKeys[ki]->isAllocated() && hKeys[ki]->getHeight() > 0.0f) {
-				float kh = 20.0f;
-				float kw = kh * (hKeys[ki]->getWidth() / hKeys[ki]->getHeight());
-				ofSetColor(255);
-				hKeys[ki]->draw(std::round(keyIconX), std::round(rY - 18.0f), std::round(kw), kh);
-				keyIconX += kw + 5.0f;
-			}
-		}
-		rY += 21.0f;
-		for (const auto & l : wrapTextScaled(uiFont, "Step on keys for instant drafts: Bronze = Class 1, Silver = Class 2, Gold = Class 3. Win by reducing all enemy wizards to 0 HP or 0 cards (Exhaustion).", maxW_Right, 0.90f)) {
-			drawPixelTextBaseline(uiFont, l, rightX, rY, 0.90f, ink);
-			rY += 19.0f;
-		}
+		drawHowToEntryList(rightHowTo, rightX, rY, rightW, rightBottomY - rY, 1);
 
 		// =========================================================================
-		// SUB-TAB 1: EFFECTS & KEYWORDS (WITH HUD ICONS & MINI DICE)
+		// SUB-TAB 1: EFFECTS & KEYWORDS (QUICK-JUMP PILLS + BALANCED AUTO-FIT)
 		// =========================================================================
 	} else if (s_bookRulesTab == 1) {
-		float leftX = pa.leftPage.x + 8.0f;
-		float maxW_Left = pa.leftPage.width - 18.0f;
-		float lY = contentStartY;
-
-		float rightX = pa.rightPage.x + 12.0f;
-		float maxW_Right = pa.rightPage.width - 20.0f;
+		// Quick-jump pill bar at the top of the right page so Keywords is ALWAYS 1 click away!
 		float rY = rightHeaderY;
+		float pillH = std::clamp(pa.rightPage.height * 0.068f, 18.0f, 27.0f);
+		float pillGap = std::max(4.0f, 6.0f * u);
+		float pillW = (rightW - pillGap * 2.0f) / 3.0f;
+		static const char * kEffTabNames[3] = { "Statuses", "Buffs & Def", "Keywords" };
+		static const ofColor kEffTabCols[3] = { ofColor(156, 56, 42), ofColor(42, 108, 128), ofColor(112, 58, 138) };
+		for (int pi = 0; pi < 3; ++pi) {
+			s_bookEffectsTabRects[pi].set(rightX + pi * (pillW + pillGap), rY, pillW, pillH);
+			drawPillTab(s_bookEffectsTabRects[pi], kEffTabNames[pi], s_bookEffectsPage == pi, kEffTabCols[pi]);
+		}
+		rY += pillH + std::max(6.0f, 9.0f * u);
 
-		struct IconEntryDef {
-			const char * name;
-			const char * desc;
-			const ofImage * icon1;
-			const ofImage * icon2;
-			int miniDieSides; // 0 = none, 2 = coin, 6 = d6, etc.
-		};
-
-		auto drawIconEntryList = [&](const std::vector<IconEntryDef> & items, float xPos, float & yPos, float maxW) {
-			for (const auto & item : items) {
-				float textX = xPos;
-				if (item.icon1 && item.icon1->isAllocated()) {
-					float ih = 22.0f;
-					float iw = (item.icon1->getHeight() > 0.0f) ? (ih * (item.icon1->getWidth() / item.icon1->getHeight())) : ih;
-					ofSetColor(255);
-					item.icon1->draw(std::round(textX), std::round(yPos - 18.0f), std::round(iw), ih);
-					textX += iw + 4.0f;
-				}
-				if (item.icon2 && item.icon2->isAllocated()) {
-					float ih = 22.0f;
-					float iw = (item.icon2->getHeight() > 0.0f) ? (ih * (item.icon2->getWidth() / item.icon2->getHeight())) : ih;
-					ofSetColor(255);
-					item.icon2->draw(std::round(textX), std::round(yPos - 18.0f), std::round(iw), ih);
-					textX += iw + 4.0f;
-				}
-				drawPixelTextBaseline(uiFont, item.name, textX, yPos, kBookBodyScale, ofColor(115, 50, 25));
-				if (item.miniDieSides > 0) {
-					float diceX = textX + uiFont.getStringBoundingBox(item.name, 0, 0).width * kBookBodyScale + 8.0f;
-					drawMiniDiceInline({ item.miniDieSides }, diceX, yPos - 7.0f, 20.0f, 4.0f);
-				}
-				yPos += 20.0f;
-				auto lines = wrapTextScaled(uiFont, item.desc, maxW, 0.90f);
-				for (const auto & l : lines) {
-					drawPixelTextBaseline(uiFont, l, xPos, yPos, 0.90f, ink);
-					yPos += 19.0f;
-				}
-				yPos += 8.0f;
-			}
-		};
-
-		float cornerW = 140.0f;
-		float cornerH = 28.0f;
-		float cornerY = std::round(s_bookDrawY + (s_bookDrawH * 0.885f));
-		s_bookEffectsTurnLeftCorner.set(pa.leftPage.x + 8.0f, cornerY, cornerW, cornerH);
-		s_bookEffectsTurnRightCorner.set(pa.rightPage.getRight() - cornerW - 8.0f, cornerY, cornerW, cornerH);
+		float footerY = rightBottomY - footerH;
+		float leftMaxH = std::max(60.0f, footerY - contentStartY - 6.0f);
+		float rightMaxH = std::max(60.0f, footerY - rY - 6.0f);
+		float desiredBody = std::clamp(0.80f * u * uiPref, 0.48f, 0.90f);
 
 		if (s_bookEffectsPage == 0) {
-			drawBookSectionUnderline(uiFont, "STATUS EFFECTS", leftX, lY, kBookSubheaderScale, kBookBodyScale, 150.0f, ink);
-			std::vector<IconEntryDef> leftStatuses = {
-				{ "Burning", s_guideRebalancedMode ? "Coinflip at start: Tails 3 Fire, Heads 0. 2 Heads cures." : "Takes 1d6 Fire at turn start. Rolling 1 or 2 extinguishes.", &s_hudBurningImg, nullptr, s_guideRebalancedMode ? 2 : 6 },
-				{ "Poisoned", "Takes 1d6 Poison at start, reduced by 1 each turn until cured.", &s_hudPoisonedImg, nullptr, 6 },
-				{ "Paralyzed", s_guideRebalancedMode ? "Coinflip at start: Tails halves AP, Heads normal. 2 Heads cures." : "Coinflip at start: Heads acts (2 cures), Tails skips turn.", &s_hudParalysedImg, nullptr, 2 },
-				{ "Sleeping", "Skips turn until duration ends or taking Health damage.", &s_hudSleepingImg, nullptr, 0 }
+			float lY = contentStartY;
+			drawBookSectionHeaderBar(uiFont, "STATUS EFFECTS", leftX, leftW, lY, headerBarH * 0.88f, u, uiPref, kEffTabCols[0], false);
+			std::vector<GuideEntryDef> leftStatuses = {
+				{ "Burning", s_guideRebalancedMode ? "Coinflip at start: Tails 3 Fire, Heads 0. 2 Heads cures." : "Takes 1d6 Fire at turn start. Rolling 1 or 2 extinguishes.", &s_hudBurningImg, nullptr, s_guideRebalancedMode ? 2 : 6, s_guideRebalancedMode },
+				{ "Poisoned", "Takes 1d6 Poison at start, reduced by 1 each turn until cured.", &s_hudPoisonedImg, nullptr, 6, false },
+				{ "Paralyzed", s_guideRebalancedMode ? "Coinflip at start: Tails halves AP, Heads normal. 2 Heads cures." : "Coinflip at start: Heads acts (2 cures), Tails skips turn.", &s_hudParalysedImg, nullptr, 2, s_guideRebalancedMode },
+				{ "Sleeping", "Skips turn until duration ends or taking Health damage.", &s_hudSleepingImg, nullptr, 0, false }
 			};
-			drawIconEntryList(leftStatuses, leftX, lY, maxW_Left);
+			drawAutoFitEntryList(leftStatuses, leftX, lY, leftW, std::max(40.0f, footerY - lY - 4.0f), desiredBody);
 
-			drawBookSectionUnderline(uiFont, "FORMS & PASSIVES", rightX, rY, kBookSubheaderScale, kBookBodyScale, 160.0f, ink);
-			std::vector<IconEntryDef> rightForms = {
-				{ "Regeneration", "Restores +1 Health at the start of each turn.", &s_hudRegenImg, nullptr, 0 },
-				{ "Ghost Form", s_guideRebalancedMode ? "Phase walls/units. Half Phys/Pierce dmg. 2x Holy." : "Phase walls/units. Immune Phys/Pierce. 2x Holy.", &s_hudGhostFormImg, nullptr, 0 },
-				{ "Tortoise Form", "Defences persist. Spikes adjacent units on heal or defence.", &s_hudTortoiseFormImg, nullptr, 0 },
-				{ "Summoning Sickness", "New minions must wait 1 full turn cycle before acting.", &s_hudSummonSickImg, nullptr, 0 },
-				{ "Weakness", "Takes 2x damage from matching damage types.", &s_hudWeaknessImg, nullptr, 0 }
+			drawBookSectionHeaderBar(uiFont, "FORMS & PASSIVES", rightX, rightW, rY, headerBarH * 0.88f, u, uiPref, kEffTabCols[0], false);
+			std::vector<GuideEntryDef> rightForms = {
+				{ "Regeneration", "Restores +1 Health at the start of each turn.", &s_hudRegenImg, nullptr, 0, false },
+				{ "Ghost Form", s_guideRebalancedMode ? "Phase walls/units. Half Phys/Pierce dmg. 2x Holy." : "Phase walls/units. Immune Phys/Pierce. 2x Holy.", &s_hudGhostFormImg, nullptr, 0, s_guideRebalancedMode },
+				{ "Tortoise Form", "Defences persist. Spikes adjacent units on heal or defence.", &s_hudTortoiseFormImg, nullptr, 0, false },
+				{ "Summoning Sickness", "New minions must wait 1 full turn cycle before acting.", &s_hudSummonSickImg, nullptr, 0, false },
+				{ "Weakness", "Takes 2x damage from matching damage types.", &s_hudWeaknessImg, nullptr, 0, false }
 			};
-			drawIconEntryList(rightForms, rightX, rY, maxW_Right);
-
-			s_bookEffectsTurnLeftCorner.set(0, 0, 0, 0);
-			bool hov = s_bookEffectsTurnRightCorner.inside(mx, my);
-			drawPixelTextCentered(uiFont, "Buffs & Defences >", s_bookEffectsTurnRightCorner.getCenter().x, s_bookEffectsTurnRightCorner.getCenter().y, kBookSubheaderScale, hov ? ofColor(140, 80, 40) : ink);
+			drawAutoFitEntryList(rightForms, rightX, rY, rightW, std::max(40.0f, footerY - rY - 4.0f), desiredBody);
 		} else if (s_bookEffectsPage == 1) {
-			drawBookSectionUnderline(uiFont, "BUFFS", leftX, lY, kBookSubheaderScale, kBookBodyScale, 90.0f, ink);
-			std::vector<IconEntryDef> leftBuffs = {
-				{ "Strengthen Elements", "Copies played Fire & Electric cards to hand (3 turns).", &s_hudFireIconImg, &s_hudElectricIconImg, 0 },
-				{ "Replicate", "Copies the next card you play to your hand.", &s_hudReplicateImg, nullptr, 0 },
-				{ "Flurry of Fists", "Doubles effect and damage of all Hand cards.", &s_hudFlurryImg, nullptr, 0 },
-				{ "Poison Ready", "Coats next Physical or Piercing attack in Poison.", &s_hudPoisonReadyImg, nullptr, 0 },
-				{ "Sprint / Attack Up", "Discounts Kick to 0 AP or basic attacks by 1 AP.", &s_hudAttackUpImg, nullptr, 0 },
-				{ "Necromancer", "Allied Skeletons share your Luck and gain bonus damage.", &s_hudNecroImg, nullptr, 0 },
-				{ "Luck", s_guideRebalancedMode ? "Adds a flat bonus to dice rolls (capped at max)." : "Adds per-die bonus to rolls (AP, Range, Damage, Heal).", &s_hudCloverImg, nullptr, 0 }
+			// Shorter Defences list goes on the left page (under nav); taller Buffs list goes on the full right page!
+			float lY = contentStartY;
+			drawBookSectionHeaderBar(uiFont, "DEFENCES", leftX, leftW, lY, headerBarH * 0.88f, u, uiPref, kEffTabCols[1], false);
+			std::vector<GuideEntryDef> leftDefences = {
+				{ "Block", "Absorbs Physical damage until your next turn.", &s_armourBlockStartImg, nullptr, 0, false },
+				{ "Fortification", "Absorbs Physical and Piercing damage until your next turn.", &s_armourFortStartImg, nullptr, 0, false },
+				{ "Barrier", "Absorbs all damage except Physical until next turn.", &s_armourBarrierStartImg, nullptr, 0, false },
+				{ "Holy Block", "Absorbs Holy damage until your next turn.", &s_armourHolyStartImg, nullptr, 0, false },
+				{ "Ward", "Absorbs all damage types until your next turn.", &s_armourWardStartImg, nullptr, 0, false }
 			};
-			drawIconEntryList(leftBuffs, leftX, lY, maxW_Left);
+			drawAutoFitEntryList(leftDefences, leftX, lY, leftW, std::max(40.0f, footerY - lY - 4.0f), desiredBody);
 
-			drawBookSectionUnderline(uiFont, "DEFENCES", rightX, rY, kBookSubheaderScale, kBookBodyScale, 110.0f, ink);
-			std::vector<IconEntryDef> rightDefences = {
-				{ "Block", "Absorbs Physical damage until your next turn.", &s_armourBlockStartImg, nullptr, 0 },
-				{ "Fortification", "Absorbs Physical and Piercing damage until your next turn.", &s_armourFortStartImg, nullptr, 0 },
-				{ "Barrier", "Absorbs all damage types except Physical until next turn.", &s_armourBarrierStartImg, nullptr, 0 },
-				{ "Holy Block", "Absorbs Holy damage until your next turn.", &s_armourHolyStartImg, nullptr, 0 },
-				{ "Ward", "Absorbs all damage types until your next turn.", &s_armourWardStartImg, nullptr, 0 }
+			drawBookSectionHeaderBar(uiFont, "BUFFS", rightX, rightW, rY, headerBarH * 0.88f, u, uiPref, kEffTabCols[1], false);
+			std::vector<GuideEntryDef> rightBuffs = {
+				{ "Strengthen Elements", "Copies played Fire & Electric cards to hand (3 turns).", &s_hudFireIconImg, &s_hudElectricIconImg, 0, false },
+				{ "Replicate", "Copies the next card you play to your hand.", &s_hudReplicateImg, nullptr, 0, false },
+				{ "Flurry of Fists", "Doubles effect and damage of all Hand cards.", &s_hudFlurryImg, nullptr, 0, false },
+				{ "Poison Ready", "Coats next Physical or Piercing attack in Poison.", &s_hudPoisonReadyImg, nullptr, 0, false },
+				{ "Sprint / Attack Up", "Discounts Kick to 0 AP or basic attacks by 1 AP.", &s_hudAttackUpImg, nullptr, 0, false },
+				{ "Necromancer", "Allied Skeletons share your Luck and gain bonus damage.", &s_hudNecroImg, nullptr, 0, false },
+				{ "Luck", s_guideRebalancedMode ? "Adds a flat bonus to dice rolls (capped at max)." : "Adds per-die bonus to rolls (AP, Range, Damage, Heal).", &s_hudCloverImg, nullptr, 0, s_guideRebalancedMode }
 			};
-			drawIconEntryList(rightDefences, rightX, rY, maxW_Right);
-
-			bool hovL = s_bookEffectsTurnLeftCorner.inside(mx, my);
-			drawPixelTextCentered(uiFont, "< Statuses", s_bookEffectsTurnLeftCorner.getCenter().x, s_bookEffectsTurnLeftCorner.getCenter().y, kBookSubheaderScale, hovL ? ofColor(140, 80, 40) : ink);
-
-			bool hovR = s_bookEffectsTurnRightCorner.inside(mx, my);
-			drawPixelTextCentered(uiFont, "Keywords >", s_bookEffectsTurnRightCorner.getCenter().x, s_bookEffectsTurnRightCorner.getCenter().y, kBookSubheaderScale, hovR ? ofColor(140, 80, 40) : ink);
+			drawAutoFitEntryList(rightBuffs, rightX, rY, rightW, std::max(40.0f, footerY - rY - 4.0f), desiredBody);
 		} else {
-			drawBookSectionUnderline(uiFont, "COMBAT KEYWORDS", leftX, lY, kBookSubheaderScale, kBookBodyScale, 175.0f, ink);
-			std::vector<IconEntryDef> leftKeywords = {
-				{ "Cleave", "Sweeping melee hit across a 3-tile orthogonal arc.", nullptr, nullptr, 0 },
-				{ "Linear Pierce", "Hits 2 tiles in a straight line; 2nd unit takes half damage.", nullptr, nullptr, 0 },
-				{ "Hand-related", "Counts toward and triggers Hand-based card synergies.", nullptr, nullptr, 0 },
-				{ "Choose One", "Offers two distinct tactical choices when cast.", nullptr, nullptr, 0 }
+			// Complete keywords list split cleanly between left (shorter) and right (full height) pages
+			float lY = contentStartY;
+			drawBookSectionHeaderBar(uiFont, "COMBAT KEYWORDS", leftX, leftW, lY, headerBarH * 0.88f, u, uiPref, kEffTabCols[2], false);
+			std::vector<GuideEntryDef> leftKeywords = {
+				{ "Cleave", "Sweeping melee hit across a 3-tile orthogonal arc.", nullptr, nullptr, 0, false },
+				{ "Linear Pierce", "Hits 2 tiles in a line; 2nd unit takes half damage.", nullptr, nullptr, 0, false },
+				{ "Hand-related", "Counts toward and triggers Hand-based synergies.", nullptr, nullptr, 0, false },
+				{ "Choose One", "Pick one of the listed effects when cast.", nullptr, nullptr, 0, false },
+				{ "Radius", "Affects all units within the rolled distance.", nullptr, nullptr, 0, false }
 			};
-			drawIconEntryList(leftKeywords, leftX, lY, maxW_Left);
+			drawAutoFitEntryList(leftKeywords, leftX, lY, leftW, std::max(40.0f, footerY - lY - 4.0f), desiredBody);
 
-			drawBookSectionUnderline(uiFont, "RULE KEYWORDS", rightX, rY, kBookSubheaderScale, kBookBodyScale, 150.0f, ink);
-			std::vector<IconEntryDef> rightKeywords = {
-				{ "Magic Wall", "Surrounding units deal & take 2x Magic and 1/2 Physical.", nullptr, nullptr, 0 },
-				{ "Destroy", "Permanently removes targeted cards from a deck or breaks walls.", nullptr, nullptr, 0 },
-				{ "Execute", "Instantly kills target unit regardless of remaining Health.", nullptr, nullptr, 0 },
-				{ "Restore", "Heals lost Health up to unit's Max Health.", nullptr, nullptr, 0 },
-				{ "Exhaustion", "Units with 0 cards left across all zones perish immediately.", nullptr, nullptr, 0 }
+			drawBookSectionHeaderBar(uiFont, "RULE KEYWORDS", rightX, rightW, rY, headerBarH * 0.88f, u, uiPref, kEffTabCols[2], false);
+			std::vector<GuideEntryDef> rightKeywords = {
+				{ "Summon", "Spawns a friendly minion adjacent to you (waits 1 cycle).", nullptr, nullptr, 0, false },
+				{ "Draft", "Choose 1 of 3 cards of that Class to shuffle into your deck.", nullptr, nullptr, 0, false },
+				{ "Magic Wall", "Adjacent units deal/take 2x Magic and 1/2 Physical damage.", nullptr, nullptr, 0, false },
+				{ "Destroy", "Permanently removes targeted cards or breaks walls.", nullptr, nullptr, 0, false },
+				{ "Execute", "Instantly kills target unit regardless of remaining Health.", nullptr, nullptr, 0, false },
+				{ "Restore", "Heals lost Health up to unit's Max Health.", nullptr, nullptr, 0, false },
+				{ "Passive", "Ongoing effect while active.", nullptr, nullptr, 0, false },
+				{ "Immune", "Takes 0 damage from the specified damage type(s).", nullptr, nullptr, 0, false },
+				{ "Exhaustion", "Units with 0 cards left across all zones perish immediately.", nullptr, nullptr, 0, false }
 			};
-			drawIconEntryList(rightKeywords, rightX, rY, maxW_Right);
-
-			s_bookEffectsTurnRightCorner.set(0, 0, 0, 0);
-			bool hov = s_bookEffectsTurnLeftCorner.inside(mx, my);
-			drawPixelTextCentered(uiFont, "< Defences", s_bookEffectsTurnLeftCorner.getCenter().x, s_bookEffectsTurnLeftCorner.getCenter().y, kBookSubheaderScale, hov ? ofColor(140, 80, 40) : ink);
+			drawAutoFitEntryList(rightKeywords, rightX, rY, rightW, std::max(40.0f, footerY - rY - 4.0f), desiredBody);
 		}
+		(void)leftMaxH;
+		(void)rightMaxH;
+
+		// Footer pager buttons + clear page indicator
+		float pagerW = std::clamp(pa.leftPage.width * 0.34f, 68.0f, 128.0f);
+		s_bookEffectsTurnLeftCorner.set(leftX, footerY, pagerW, footerH);
+		s_bookEffectsTurnRightCorner.set(rightX + rightW - pagerW, footerY, pagerW, footerH);
+		if (s_bookEffectsPage > 0) {
+			drawPagerButton(s_bookEffectsTurnLeftCorner, std::string("< ") + kEffTabNames[s_bookEffectsPage - 1], true, kEffTabCols[s_bookEffectsPage - 1]);
+		} else {
+			s_bookEffectsTurnLeftCorner.set(0, 0, 0, 0);
+		}
+		if (s_bookEffectsPage < s_bookEffectsTotalPages - 1) {
+			drawPagerButton(s_bookEffectsTurnRightCorner, std::string(kEffTabNames[s_bookEffectsPage + 1]) + " >", true, kEffTabCols[s_bookEffectsPage + 1]);
+		} else {
+			s_bookEffectsTurnRightCorner.set(0, 0, 0, 0);
+		}
+		std::string pageInd = std::to_string(s_bookEffectsPage + 1) + " / " + std::to_string(s_bookEffectsTotalPages) + "  (scroll / arrows)";
+		float indSc = fitBookTextScale(uiFont, pageInd, 0.56f * u * uiPref, std::max(40.0f, rightW - pagerW - 14.0f), footerH * 0.65f);
+		drawBookTextFittedLeft(uiFont, pageInd, rightX + 2.0f, footerY + footerH * 0.5f, indSc, kBookInkMuted);
 
 		// =========================================================================
-		// SUB-TAB 2: MINIONS (4 SPREADS: 1 LEFT + 2 RIGHT, WITH MINI DICE)
+		// SUB-TAB 2: MINIONS (4 SPREADS: 1 LEFT + 2 RIGHT, PAGE PILLS & BADGES)
 		// =========================================================================
 	} else if (s_bookRulesTab == 2) {
 		ensureModelsLoaded();
@@ -63952,6 +64307,7 @@ void ofApp::drawEncyclopediaState() {
 			ofxAssimpModelLoader * model;
 			ofTexture * customTex;
 			bool isMagicWall = false;
+			bool isRebalancedDiff = false;
 		};
 
 		auto getRecField = [&](const std::string & cardName, int fieldKind, const std::string & fallback) -> std::string {
@@ -64015,79 +64371,84 @@ void ofApp::drawEncyclopediaState() {
 			return false;
 		};
 
+		auto minionDiff = [&](const std::string & cardName) -> bool {
+			return s_guideRebalancedMode && computeCardDiff(cardName).changed;
+		};
+
 		std::vector<MinionBookEntry> allMinions = {
 			{ "SKELETON",
 				getRecField("Raise Dead", 0, "1d6"),
 				getRecField("Raise Dead", 1, "1d6"),
 				getRecField("Raise Dead", 2, "2x Punch, 2x Hand Block"),
 				getRecField("Raise Dead", 3, "Regeneration (+1 HP). Weak to Holy (2x). Steals graveyard cards."),
-				&skeletonModel, nullptr, false },
+				&skeletonModel, nullptr, false, minionDiff("Raise Dead") },
 			{ "GOLEM",
 				getRecField("Summon Golem", 0, "1d6"),
 				getRecField("Summon Golem", 1, "1d10 (Adapts)"),
 				getRecField("Summon Golem", 2, "3x Bash, 2x Hand Block"),
 				getRecField("Summon Golem", 3, s_guideRebalancedMode ? "Adapts element to this or last turn." : "Adapts element to previous spell."),
-				&golemModel, nullptr, false },
+				&golemModel, nullptr, false, s_guideRebalancedMode },
 			{ "WOLF",
 				getRecField("Call for Wolves", 0, "1d10"),
 				getRecField("Call for Wolves", 1, "4"),
 				getRecField("Call for Wolves", 2, "3x Slash, 1x Call for Wolves"),
 				getRecField("Call for Wolves", 3, "Weak to Piercing (2x). Coin flip summons 2nd Wolf."),
-				&wolfModel, nullptr, false },
+				&wolfModel, nullptr, false, minionDiff("Call for Wolves") },
 			{ "HELLHOUND",
 				getRecField("Summon Hellhound", 0, "2d6"),
 				getRecField("Summon Hellhound", 1, "2d6"),
 				getRecField("Summon Hellhound", 2, "1x Slash, 1x Flame Hit, 1x Fireball, 1x Dark Shield"),
 				getRecField("Summon Hellhound", 3, "Weak to Holy (2x)."),
-				&hellhoundModel, nullptr, false },
+				&hellhoundModel, nullptr, false, minionDiff("Summon Hellhound") },
 			{ "DEMON",
 				getRecField("Summon Demon", 0, "4d4"),
 				getRecField("Summon Demon", 1, "3d10"),
 				getRecField("Summon Demon", 2, "1x Death, 1x Flail, 1x Fireball, 1x Dark Shield"),
 				getRecField("Summon Demon", 3, "Draws 3 cards. Weak to Holy (2x). Killer drafts Class 3."),
-				&demonModel, nullptr, false },
+				&demonModel, nullptr, false, minionDiff("Summon Demon") },
 			{ "KOBOLD",
 				getRecField("Call for Kobolds", 0, "1d4"),
 				getRecField("Call for Kobolds", 1, "1"),
 				getRecField("Call for Kobolds", 2, "1x Punch, 2x Hand Block, 1x Call for Kobolds"),
 				getRecField("Call for Kobolds", 3, "Swarm pack: Spawns up to 1d4 Kobolds. Empowers Kobold King."),
-				&koboldModel, nullptr, false },
+				&koboldModel, nullptr, false, minionDiff("Call for Kobolds") },
 			{ "KOBOLD KING",
 				getRecField("Summon Kobold King", 0, "1d6"),
 				getRecField("Summon Kobold King", 1, "1 + Kobolds"),
 				getRecField("Summon Kobold King", 2, "2x Slash, 2x Stab, 2x Full Restore"),
 				getRecField("Summon Kobold King", 3, "Max HP scales with living Kobolds."),
-				&koboldKingModel, nullptr, false },
+				&koboldKingModel, nullptr, false, minionDiff("Summon Kobold King") },
 			{ "ASSISTANT",
 				getRecField("Summon Assistant", 0, "Coin"),
 				getRecField("Summon Assistant", 1, "1"),
 				getRecField("Summon Assistant", 2, "1x Lesser Heal, 4x Hand Block"),
 				getRecField("Summon Assistant", 3, s_guideRebalancedMode ? "While adjacent to it, its summoner gains +1 Luck and may reroll their AP dice once per turn at 0 AP." : "+1 Luck to Summoner per adjacent friendly Assistant."),
-				&assistantModel, nullptr, false },
+				&assistantModel, nullptr, false, s_guideRebalancedMode },
 			{ "FAERIE",
 				getRecField("Summon Faerie", 0, "1d4"),
 				getRecField("Summon Faerie", 1, "5"),
 				getRecField("Summon Faerie", 2, "2x Dispel, 2x Lesser Heal, 1x Magic Blast"),
 				getRecField("Summon Faerie", 3, "Regeneration. Resurrects adjacent fallen ally."),
-				&faerieModel, nullptr, false },
+				&faerieModel, nullptr, false, minionDiff("Summon Faerie") },
 			{ "WALL",
 				getRecField("Transform Wall", 0, "1d4"),
 				s_guideRebalancedMode ? "1d6+3" : getRecField("Transform Wall", 1, "5"),
 				s_guideRebalancedMode ? "2x Fortify, 2x Ward, 1x Summon Wall, 1x Rock Crush" : "2x Fortify, 2x Ward, 1x Summon Wall",
 				s_guideRebalancedMode ? "Grants +3 Block to adjacent summoner at turn end. Blocks LOS." : "Solid obstruction. Blocks line of sight.",
-				&wallUnitModel, nullptr, false },
+				&wallUnitModel, nullptr, false, s_guideRebalancedMode },
 			{ "MAGIC WALL",
 				s_guideRebalancedMode ? "1d4" : "1d6",
 				s_guideRebalancedMode ? "1d6+3" : "7",
 				s_guideRebalancedMode ? "2x Fortify, 2x Ward, 1x Summon Magic Wall, 1x Magic Blast" : "2x Fortify, 2x Magic Blast, 1x Summon Magic Wall",
 				s_guideRebalancedMode ? "Adjacent units deal/take 2x Magic & 1/2 Phys. +5 Barrier to summoner." : "Adjacent units deal & take 2x Magic and 1/2 Physical damage.",
-				&wallUnitModel, nullptr, true }
+				&wallUnitModel, nullptr, true, s_guideRebalancedMode }
 		};
 
-		float maxTileW = pa.rightPage.width - 8.0f;
-		float maxTileH = (pa.rightPage.height - 38.0f) * 0.48f;
-		float leftMaxH = std::max(110.0f, pa.leftPage.getBottom() - contentStartY - 26.0f);
-		float tileScale = std::max(1.0f, std::min({ maxTileW / 113.0f, maxTileH / 77.0f, leftMaxH / 77.0f }));
+		float footerY = rightBottomY - footerH;
+		float maxTileW = rightW;
+		float maxTileH = ((footerY - rightHeaderY - 12.0f) * 0.485f);
+		float leftMaxH = std::max(90.0f, footerY - contentStartY - 8.0f);
+		float tileScale = std::max(0.85f, std::min({ maxTileW / 113.0f, maxTileH / 77.0f, leftMaxH / 77.0f }));
 
 		float tileW = std::round(113.0f * tileScale);
 		float tileH = std::round(77.0f * tileScale);
@@ -64095,9 +64456,9 @@ void ofApp::drawEncyclopediaState() {
 		float leftTileX = std::round(pa.leftPage.getCenter().x - (tileW * 0.5f));
 		float rightTileX = std::round(pa.rightPage.getCenter().x - (tileW * 0.5f));
 
-		float leftTileY = std::round(contentStartY + std::max(0.0f, (leftMaxH - tileH) * 0.45f));
-		float topTileY = std::round(pa.rightPage.y + 4.0f);
-		float bottomTileY = std::round(pa.rightPage.getBottom() - tileH - 32.0f);
+		float leftTileY = std::round(contentStartY + std::max(0.0f, (leftMaxH - tileH) * 0.48f));
+		float topTileY = std::round(rightHeaderY + 2.0f);
+		float bottomTileY = std::round(footerY - tileH - 6.0f);
 
 		auto drawMinionTile = [&](const MinionBookEntry & m, float tileX, float tileY) {
 			if (s_minionBackgroundImg.isAllocated()) {
@@ -64109,6 +64470,14 @@ void ofApp::drawEncyclopediaState() {
 				ofNoFill();
 				ofSetLineWidth(2.0f);
 				ofSetColor(ink);
+				ofDrawRectRounded(tileX, tileY, tileW, tileH, 4.0f);
+				ofFill();
+			}
+
+			if (m.isRebalancedDiff) {
+				ofNoFill();
+				ofSetColor(kRebalAccent, 215);
+				ofSetLineWidth(std::max(1.5f, 2.0f * u));
 				ofDrawRectRounded(tileX, tileY, tileW, tileH, 4.0f);
 				ofFill();
 			}
@@ -64201,70 +64570,85 @@ void ofApp::drawEncyclopediaState() {
 			}
 
 			float textRightX = tileX + ((s_minionSquareNative.x + s_minionSquareNative.width + 5.0f) * tileScale);
-			float textRightW = tileW - (textRightX - tileX) - (4.0f * tileScale);
-			float ty = tileY + (13.0f * tileScale);
+			float textRightW = std::max(20.0f, tileW - (textRightX - tileX) - (4.0f * tileScale));
+			float ty = tileY + (12.0f * tileScale);
 
-			ofRectangle nameBounds = uiFont.getStringBoundingBox(m.name, 0, 0);
-			float actualNameScale = kBookSubheaderScale;
-			if (nameBounds.width * actualNameScale > textRightW) {
-				actualNameScale = textRightW / std::max(1.0f, nameBounds.width);
-			}
+			float nameDesiredSc = std::clamp(0.42f * tileScale, 0.50f, 1.15f);
+			float actualNameScale = fitBookTextScale(uiFont, m.name, nameDesiredSc, textRightW - (m.isRebalancedDiff ? 10.0f : 0.0f), 11.0f * tileScale);
 			drawPixelTextBaseline(uiFont, m.name, textRightX, ty, actualNameScale, m.isMagicWall ? ofColor(115, 35, 165) : ink);
-			ty += 22.0f;
+			if (m.isRebalancedDiff) {
+				drawBookDiamond(tileX + tileW - 6.0f * tileScale, tileY + 7.0f * tileScale, std::clamp(2.5f * tileScale, 2.5f, 4.8f), kRebalAccent, kBookInk, 0.7f);
+			}
+			ty += std::max(12.0f, 10.5f * tileScale);
+
+			float statIconSz = std::clamp(8.0f * tileScale, 12.0f, 21.0f);
+			float statTextSc = std::clamp(0.32f * tileScale, 0.45f, 0.88f);
 
 			// AP Row: AP Orb Icon + Mini Dice / Coin
-			float statIconSz = std::clamp(8.5f * tileScale, 15.0f, 22.0f);
-			drawApOrbBadge(textRightX, ty - statIconSz * 0.35f, statIconSz);
+			drawApOrbBadge(textRightX, ty - statIconSz * 0.30f, statIconSz);
 			std::vector<int> apDice;
 			int apFlat = 0;
 			if (parseDiceSpec(m.ap, apDice, apFlat)) {
-				float dGap = 3.0f;
-				float dSz = std::min(statIconSz, (textRightW - statIconSz - 16.0f) / std::max(1, (int)apDice.size()));
-				drawMiniDiceInline(apDice, textRightX + statIconSz + 4.0f, ty - statIconSz * 0.35f, dSz, dGap);
+				float dGap = 2.5f;
+				float dSz = std::min(statIconSz, (textRightW - statIconSz - 14.0f) / std::max(1, (int)apDice.size()));
+				drawMiniDiceInline(apDice, textRightX + statIconSz + 3.0f, ty - statIconSz * 0.30f, dSz, dGap);
 				if (apFlat > 0) {
-					float fx = textRightX + statIconSz + 6.0f + (float)apDice.size() * (dSz + dGap);
-					drawPixelTextBaseline(uiFont, "+" + std::to_string(apFlat), fx, ty, kBookBodyScale, ink);
+					float fx = textRightX + statIconSz + 5.0f + (float)apDice.size() * (dSz + dGap);
+					drawPixelTextBaseline(uiFont, "+" + std::to_string(apFlat), fx, ty, statTextSc, ink);
 				}
 			} else {
-				drawPixelTextBaseline(uiFont, m.ap, textRightX + statIconSz + 5.0f, ty, kBookBodyScale, ink);
+				float sSc = fitBookTextScale(uiFont, m.ap, statTextSc, std::max(16.0f, textRightW - statIconSz - 5.0f), statIconSz * 1.1f);
+				drawPixelTextBaseline(uiFont, m.ap, textRightX + statIconSz + 4.0f, ty, sSc, ink);
 			}
-			ty += std::max(20.0f, statIconSz + 4.0f);
+			ty += std::max(13.0f, statIconSz + 3.0f);
 
 			// HP Row: Heart Icon + Mini Dice (if rolled) or HP value
-			drawHeartBadge(textRightX, ty - statIconSz * 0.35f, statIconSz);
+			drawHeartBadge(textRightX, ty - statIconSz * 0.30f, statIconSz);
 			std::vector<int> hpDice;
 			int hpFlat = 0;
 			if (parseDiceSpec(m.hp, hpDice, hpFlat)) {
-				float dGap = 3.0f;
-				float dSz = std::min(statIconSz, (textRightW - statIconSz - 16.0f) / std::max(1, (int)hpDice.size()));
-				drawMiniDiceInline(hpDice, textRightX + statIconSz + 4.0f, ty - statIconSz * 0.35f, dSz, dGap);
+				float dGap = 2.5f;
+				float dSz = std::min(statIconSz, (textRightW - statIconSz - 14.0f) / std::max(1, (int)hpDice.size()));
+				drawMiniDiceInline(hpDice, textRightX + statIconSz + 3.0f, ty - statIconSz * 0.30f, dSz, dGap);
 				if (hpFlat > 0) {
-					float fx = textRightX + statIconSz + 6.0f + (float)hpDice.size() * (dSz + dGap);
-					drawPixelTextBaseline(uiFont, "+" + std::to_string(hpFlat), fx, ty, kBookBodyScale, ink);
+					float fx = textRightX + statIconSz + 5.0f + (float)hpDice.size() * (dSz + dGap);
+					drawPixelTextBaseline(uiFont, "+" + std::to_string(hpFlat), fx, ty, statTextSc, ink);
 				}
 			} else {
-				drawPixelTextBaseline(uiFont, m.hp, textRightX + statIconSz + 5.0f, ty, 0.90f, ink);
+				float sSc = fitBookTextScale(uiFont, m.hp, statTextSc, std::max(16.0f, textRightW - statIconSz - 5.0f), statIconSz * 1.1f);
+				drawPixelTextBaseline(uiFont, m.hp, textRightX + statIconSz + 4.0f, ty, sSc, ink);
 			}
 
-			// Below square: Deck & Traits
+			// Below square: Deck & Traits (auto-fit so it never overflows the tile)
 			float textBottomX = tileX + (s_minionSquareNative.x * tileScale);
-			float textBottomW = tileW - (s_minionSquareNative.x * 2.0f * tileScale);
-			float bTy = tileY + ((s_minionSquareNative.y + s_minionSquareNative.height + 7.0f) * tileScale);
-			float maxBottomY = tileY + tileH - (4.0f * tileScale);
+			float textBottomW = std::max(30.0f, tileW - (s_minionSquareNative.x * 2.0f * tileScale));
+			float bTopY = tileY + ((s_minionSquareNative.y + s_minionSquareNative.height + 3.5f) * tileScale);
+			float bMaxH = std::max(12.0f, (tileY + tileH - (3.5f * tileScale)) - bTopY);
 
 			std::string deckStr = "Deck: " + m.deck;
-			auto deckLines = wrapTextScaled(uiFont, deckStr, textBottomW, 0.88f);
+			float bSc = std::clamp(0.30f * tileScale, 0.44f, 0.80f);
+			std::vector<std::string> deckLines;
+			std::vector<std::string> traitLines;
+			float bLineH = 11.0f;
+			for (int guard = 0; guard < 18; ++guard) {
+				deckLines = wrapTextScaled(uiFont, deckStr, textBottomW, bSc);
+				traitLines = wrapTextScaled(uiFont, m.traits, textBottomW, bSc);
+				bLineH = std::max(8.5f, uiFont.getLineHeight() * bSc * 0.86f);
+				float total = (float)(deckLines.size() + traitLines.size()) * bLineH;
+				if (total <= bMaxH || bSc <= 0.40f) break;
+				bSc -= 0.03f;
+			}
+			float bTy = bTopY + bLineH * 0.72f;
+			float maxBottomY = bTopY + bMaxH;
 			for (const auto & dl : deckLines) {
 				if (bTy > maxBottomY) break;
-				drawPixelTextBaseline(uiFont, dl, textBottomX, bTy, 0.88f, ink);
-				bTy += 17.0f;
+				drawPixelTextBaseline(uiFont, dl, textBottomX, bTy, bSc, ink);
+				bTy += bLineH;
 			}
-
-			auto lines = wrapTextScaled(uiFont, m.traits, textBottomW, 0.88f);
-			for (const auto & l : lines) {
+			for (const auto & tl : traitLines) {
 				if (bTy > maxBottomY) break;
-				drawPixelTextBaseline(uiFont, l, textBottomX, bTy, 0.88f, ofColor(60, 55, 50));
-				bTy += 16.0f;
+				drawPixelTextBaseline(uiFont, tl, textBottomX, bTy, bSc, ofColor(72, 62, 52));
+				bTy += bLineH;
 			}
 		};
 
@@ -64279,114 +64663,132 @@ void ofApp::drawEncyclopediaState() {
 			drawMinionTile(allMinions[baseIdx + 2], rightTileX, bottomTileY);
 		}
 
-		float cornerW = 85.0f;
-		float cornerH = 26.0f;
-		float cornerY = std::round(s_bookDrawY + (s_bookDrawH * 0.885f));
-		s_bookTurnLeftCorner.set(pa.leftPage.x + 8.0f, cornerY, cornerW, cornerH);
-		s_bookTurnRightCorner.set(pa.rightPage.getRight() - cornerW - 8.0f, cornerY, cornerW, cornerH);
+		// Styled Prev/Next buttons + clickable page pills (1 2 3 4)
+		float pagerW = std::clamp(pa.leftPage.width * 0.28f, 56.0f, 100.0f);
+		s_bookTurnLeftCorner.set(leftX, footerY, pagerW, footerH);
+		s_bookTurnRightCorner.set(rightX + rightW - pagerW, footerY, pagerW, footerH);
+		drawPagerButton(s_bookTurnLeftCorner, "< Prev", s_bookMinionPage > 0, kGuideTabAccents[2]);
+		drawPagerButton(s_bookTurnRightCorner, "Next >", s_bookMinionPage < s_bookMinionTotalPages - 1, kGuideTabAccents[2]);
 
-		if (s_bookMinionPage > 0) {
-			bool hov = s_bookTurnLeftCorner.inside(mx, my);
-			drawPixelTextCentered(uiFont, "< Prev", s_bookTurnLeftCorner.getCenter().x, s_bookTurnLeftCorner.getCenter().y, kBookSubheaderScale, hov ? ofColor(140, 80, 40) : ink);
-		} else {
-			s_bookTurnLeftCorner.set(0, 0, 0, 0);
-		}
-
-		if (s_bookMinionPage < s_bookMinionTotalPages - 1) {
-			bool hov = s_bookTurnRightCorner.inside(mx, my);
-			drawPixelTextCentered(uiFont, "Next >", s_bookTurnRightCorner.getCenter().x, s_bookTurnRightCorner.getCenter().y, kBookSubheaderScale, hov ? ofColor(140, 80, 40) : ink);
-		} else {
-			s_bookTurnRightCorner.set(0, 0, 0, 0);
+		float pillGap = std::max(3.0f, 5.0f * u);
+		float pillW = std::clamp(footerH * 1.15f, 20.0f, 34.0f);
+		float pillsTotalW = s_bookMinionTotalPages * pillW + (s_bookMinionTotalPages - 1) * pillGap;
+		float pillsStartX = rightX + std::max(0.0f, (rightW - pagerW - pillsTotalW) * 0.45f);
+		for (int pi = 0; pi < s_bookMinionTotalPages; ++pi) {
+			s_bookMinionPagePillRects[pi].set(pillsStartX + pi * (pillW + pillGap), footerY, pillW, footerH);
+			drawPillTab(s_bookMinionPagePillRects[pi], std::to_string(pi + 1), s_bookMinionPage == pi, kGuideTabAccents[2]);
 		}
 
 		// =========================================================================
-		// SUB-TAB 3: CARDS (ALL 3 CLASSES ON ONE SPREAD, OPPOSITE-PAGE HOVER POPUP)
+		// SUB-TAB 3: CARDS (ALL 3 CLASSES + REBALANCED DIFF BADGES & FILTER)
 		// =========================================================================
 	} else if (s_bookRulesTab == 3) {
 		loadCardBackgroundImg();
 		s_bookCardsPage = 0;
-		s_bookCardsTurnLeftCorner.set(0, 0, 0, 0);
-		s_bookCardsTurnRightCorner.set(0, 0, 0, 0);
 
-		int half1 = std::max(1, ((int)guideSet.class1Cards.size() + 1) / 2);
-		int half2 = std::max(1, ((int)guideSet.class2Cards.size() + 1) / 2);
-		int half3 = std::max(1, ((int)guideSet.class3Cards.size() + 1) / 2);
+		struct GuideCardEntry {
+			const Card * card;
+			int hoverId;
+			GuideCardDiffInfo diff;
+		};
 
-		float availLeftH = std::max(140.0f, pa.leftPage.getBottom() - contentStartY - 34.0f);
-		float lineH1 = std::clamp(availLeftH / (float)half1, 14.0f, 22.0f);
-		float scale1 = std::clamp(lineH1 / 22.0f, 0.62f, 0.88f);
+		auto buildClassEntries = [&](const std::vector<Card> & cards, int idOffset) {
+			std::vector<GuideCardEntry> list;
+			list.reserve(cards.size());
+			for (size_t i = 0; i < cards.size(); ++i) {
+				GuideCardDiffInfo d = computeCardDiff(cards[i].name);
+				if (s_guideRebalancedMode && s_guideCardsOnlyChanged && !d.changed) continue;
+				list.push_back({ &cards[i], idOffset + (int)i, std::move(d) });
+			}
+			return list;
+		};
 
-		float availRightH = std::max(220.0f, pa.rightPage.getBottom() - rightHeaderY - 14.0f);
-		float lineH23 = std::clamp((availRightH - 72.0f) / (float)(half2 + half3), 13.5f, 21.0f);
-		float scale23 = std::clamp(lineH23 / 22.0f, 0.60f, 0.85f);
+		auto c1List = buildClassEntries(guideSet.class1Cards, 0);
+		auto c2List = buildClassEntries(guideSet.class2Cards, 100);
+		auto c3List = buildClassEntries(guideSet.class3Cards, 200);
+
+		// Filter pill bar on left page (under nav) so players can instantly isolate Rebalanced changes
+		float lY = contentStartY;
+		if (totalChangedCards > 0) {
+			float fH = std::clamp(pa.leftPage.height * 0.060f, 17.0f, 24.0f);
+			float fGap = std::max(4.0f, 6.0f * u);
+			float fW = (leftW - fGap) * 0.5f;
+			s_guideCardsFilterAllBtn.set(leftX, lY, fW, fH);
+			s_guideCardsFilterChangedBtn.set(leftX + fW + fGap, lY, fW, fH);
+			int allCount = (int)(guideSet.class1Cards.size() + guideSet.class2Cards.size() + guideSet.class3Cards.size());
+			drawPillTab(s_guideCardsFilterAllBtn, "All (" + std::to_string(allCount) + ")", !(s_guideRebalancedMode && s_guideCardsOnlyChanged), kGuideTabAccents[3]);
+			drawPillTab(s_guideCardsFilterChangedBtn, "Changed (" + std::to_string(totalChangedCards) + ")", (s_guideRebalancedMode && s_guideCardsOnlyChanged), kRebalAccent);
+			lY += fH + std::max(5.0f, 8.0f * u);
+		}
+
+		int half1 = std::max(1, ((int)c1List.size() + 1) / 2);
+		int half2 = std::max(1, ((int)c2List.size() + 1) / 2);
+		int half3 = std::max(1, ((int)c3List.size() + 1) / 2);
+
+		float secHdrH = std::clamp(headerBarH * 0.80f, 16.0f, 24.0f);
+		float availLeftH = std::max(80.0f, leftBottomY - lY - secHdrH - 8.0f);
+		float lineH1 = std::clamp(availLeftH / (float)half1, 11.5f, 22.0f);
+		float scale1 = std::clamp(lineH1 / 23.0f, 0.44f, 0.82f);
+
+		float availRightH = std::max(120.0f, rightBottomY - rightHeaderY - (secHdrH * 2.0f) - 22.0f);
+		float lineH23 = std::clamp(availRightH / (float)(half2 + half3), 11.0f, 21.0f);
+		float scale23 = std::clamp(lineH23 / 23.0f, 0.43f, 0.80f);
 
 		int newHoveredCardIdx = -1;
 
-		auto drawCardListHeader = [&](const std::string & title, ofColor col, float & yPos, float xPos, float nextScale) {
-			drawBookSectionUnderline(uiFont, title, xPos, yPos, kBookSubheaderScale, nextScale, 110.0f, col);
+		auto drawCardListSection = [&](const std::string & title, const std::vector<GuideCardEntry> & entries, int halfCount, float xPos, float width, float & yPos, float lineH, float baseSc, const ofColor & hdrCol, const ofColor & hovCol) {
+			std::string fullTitle = title + " (" + std::to_string(entries.size()) + ")";
+			drawBookSectionHeaderBar(uiFont, fullTitle, xPos, width, yPos, secHdrH, u, uiPref, hdrCol, false);
+
+			if (entries.empty()) {
+				float emptySc = fitBookTextScale(uiFont, "No changed cards in this class.", baseSc, width, lineH * 1.4f);
+				drawPixelTextBaseline(uiFont, "No changed cards in this class.", xPos + 4.0f, yPos + lineH * 0.7f, emptySc, kBookInkMuted);
+				yPos += lineH * 1.5f;
+				return;
+			}
+
+			float colGap = std::max(6.0f, 10.0f * u);
+			float colW = (width - colGap) * 0.5f;
+
+			for (size_t i = 0; i < entries.size(); ++i) {
+				const auto & e = entries[i];
+				int col = (int)i / halfCount;
+				int row = (int)i % halfCount;
+				float cX = xPos + col * (colW + colGap);
+				float cY = yPos + row * lineH;
+
+				ofRectangle itemR(cX - 2.0f, cY - 1.0f, colW + 2.0f, lineH);
+				bool hov = itemR.inside(mx, my);
+				if (hov) newHoveredCardIdx = e.hoverId;
+
+				bool markChanged = (s_guideRebalancedMode && e.diff.changed);
+				if (markChanged || hov) {
+					ofSetColor(hov ? ofColor(kBookGold, 72) : ofColor(kRebalAccent, 36));
+					ofDrawRectRounded(itemR, 2.5f);
+				}
+
+				float textStartX = cX + (hov ? 3.0f : 0.0f);
+				if (markChanged) {
+					drawBookDiamond(textStartX + 3.0f, cY + lineH * 0.44f, std::clamp(lineH * 0.16f, 1.8f, 3.2f), kRebalAccent, kBookInk, 0.6f);
+					textStartX += std::max(7.0f, 8.5f * u);
+				}
+
+				std::string label = e.card->name;
+				float maxTextW = std::max(16.0f, (cX + colW) - textStartX - 2.0f);
+				float sc = fitBookTextScale(uiFont, label, baseSc, maxTextW, lineH * 0.86f);
+				ofColor txtCol = hov ? hovCol : (markChanged ? ofColor(128, 60, 12) : ink);
+				drawPixelTextBaseline(uiFont, label, textStartX, cY + lineH * 0.72f, sc, txtCol);
+			}
+			yPos += (float)halfCount * lineH + std::max(6.0f, 10.0f * u);
 		};
 
 		// --- LEFT PAGE: CLASS 1 ---
-		float class1StartX = pa.leftPage.x + 8.0f;
-		float class1Width = pa.leftPage.width - 16.0f;
-		float curY_Left = contentStartY;
+		drawCardListSection("Class 1", c1List, half1, leftX, leftW, lY, lineH1, scale1, ofColor(165, 90, 40), ofColor(150, 70, 30));
 
-		drawCardListHeader("Class 1", ofColor(165, 90, 40), curY_Left, class1StartX, scale1);
-		float colW_Left = (class1Width - 14.0f) * 0.5f;
-
-		for (size_t i = 0; i < guideSet.class1Cards.size(); ++i) {
-			std::string line = std::to_string(i + 1) + ". " + guideSet.class1Cards[i].name;
-			int col = (int)i / half1;
-			int row = (int)i % half1;
-			float cX = class1StartX + col * (colW_Left + 14.0f);
-			float cY = curY_Left + row * lineH1;
-
-			ofRectangle itemR(cX, cY - lineH1 * 0.7f, colW_Left, lineH1);
-			bool hov = itemR.inside(mx, my);
-			if (hov) {
-				newHoveredCardIdx = (int)i;
-			}
-			drawPixelTextBaseline(uiFont, line, cX + (hov ? 4.0f : 0.0f), cY, scale1, hov ? ofColor(150, 70, 30) : ink);
-		}
-
-		// --- RIGHT PAGE: CLASS 2 (TOP) + CLASS 3 (BOTTOM) ---
-		float rightX = pa.rightPage.x + 12.0f;
-		float rightW = pa.rightPage.width - 24.0f;
-		float curY_Right = rightHeaderY;
-		float colW_Right = (rightW - 14.0f) * 0.5f;
-
-		drawCardListHeader("Class 2", ofColor(115, 120, 130), curY_Right, rightX, scale23);
-		for (size_t i = 0; i < guideSet.class2Cards.size(); ++i) {
-			std::string line = std::to_string(i + 1) + ". " + guideSet.class2Cards[i].name;
-			int col = (int)i / half2;
-			int row = (int)i % half2;
-			float cX = rightX + col * (colW_Right + 14.0f);
-			float cY = curY_Right + row * lineH23;
-
-			ofRectangle itemR(cX, cY - lineH23 * 0.7f, colW_Right, lineH23);
-			bool hov = itemR.inside(mx, my);
-			if (hov) {
-				newHoveredCardIdx = 100 + (int)i;
-			}
-			drawPixelTextBaseline(uiFont, line, cX + (hov ? 4.0f : 0.0f), cY, scale23, hov ? ofColor(90, 95, 105) : ink);
-		}
-
-		curY_Right += (half2 * lineH23) + 14.0f;
-		drawCardListHeader("Class 3", ofColor(180, 140, 30), curY_Right, rightX, scale23);
-		for (size_t i = 0; i < guideSet.class3Cards.size(); ++i) {
-			std::string line = std::to_string(i + 1) + ". " + guideSet.class3Cards[i].name;
-			int col = (int)i / half3;
-			int row = (int)i % half3;
-			float cX = rightX + col * (colW_Right + 14.0f);
-			float cY = curY_Right + row * lineH23;
-
-			ofRectangle itemR(cX, cY - lineH23 * 0.7f, colW_Right, lineH23);
-			bool hov = itemR.inside(mx, my);
-			if (hov) {
-				newHoveredCardIdx = 200 + (int)i;
-			}
-			drawPixelTextBaseline(uiFont, line, cX + (hov ? 4.0f : 0.0f), cY, scale23, hov ? ofColor(160, 120, 25) : ink);
-		}
+		// --- RIGHT PAGE: CLASS 2 + CLASS 3 ---
+		float rY = rightHeaderY;
+		drawCardListSection("Class 2", c2List, half2, rightX, rightW, rY, lineH23, scale23, ofColor(115, 120, 130), ofColor(85, 92, 108));
+		drawCardListSection("Class 3", c3List, half3, rightX, rightW, rY, lineH23, scale23, ofColor(180, 140, 30), ofColor(150, 110, 20));
 
 		s_bookHoveredCardIndex = newHoveredCardIdx;
 
@@ -64401,7 +64803,7 @@ void ofApp::drawEncyclopediaState() {
 			}
 		}
 
-		// Hover Preview: Always appears on the opposite page so card names remain readable
+		// Hover Preview: Appears on opposite page + shows Rebalanced Change Summary box if changed!
 		if (s_bookHoveredCardIndex != -1) {
 			const Card * hoverCard = nullptr;
 			if (s_bookHoveredCardIndex >= 200 && (s_bookHoveredCardIndex - 200) < (int)guideSet.class3Cards.size()) {
@@ -64415,16 +64817,21 @@ void ofApp::drawEncyclopediaState() {
 			if (hoverCard) {
 				bool hoveredOnLeftPage = (s_bookHoveredCardIndex >= 0 && s_bookHoveredCardIndex < 100);
 				const ofRectangle & targetPage = hoveredOnLeftPage ? pa.rightPage : pa.leftPage;
+				GuideCardDiffInfo hoverDiff = computeCardDiff(hoverCard->name);
+				bool showDiffBox = (s_guideRebalancedMode && hoverDiff.changed && !hoverDiff.summaryLines.empty());
 
-				float maxHByScreen = std::clamp((float)ofGetHeight() * 0.62f, 380.0f, 760.0f);
-				float maxWByPage = std::max(220.0f, targetPage.width - 12.0f);
+				float diffBoxH = showDiffBox ? std::clamp(22.0f + (float)hoverDiff.summaryLines.size() * (16.0f * u), 44.0f, 130.0f) : 0.0f;
+				float maxHByScreen = std::clamp((float)ofGetHeight() * 0.56f, 300.0f, 680.0f);
+				if (showDiffBox) maxHByScreen = std::max(240.0f, maxHByScreen - diffBoxH * 0.5f);
+				float maxWByPage = std::max(200.0f, targetPage.width - 14.0f);
 				float bgH = std::min(maxHByScreen, maxWByPage * (160.0f / 115.0f));
 				float bgW = bgH * (115.0f / 160.0f);
 
 				float bgX = hoveredOnLeftPage
 					? std::min((float)ofGetWidth() - bgW - 16.0f, std::round(targetPage.getCenter().x - bgW * 0.5f))
 					: std::max(16.0f, std::round(targetPage.getCenter().x - bgW * 0.5f));
-				float bgY = std::round(((float)ofGetHeight() - bgH) * 0.5f);
+				float totalStackH = bgH + (showDiffBox ? (diffBoxH + 8.0f) : 0.0f);
+				float bgY = std::round(std::clamp(((float)ofGetHeight() - totalStackH) * 0.5f, 12.0f, (float)ofGetHeight() - totalStackH - 12.0f));
 
 				if (s_cardBackgroundImg.isAllocated()) {
 					ofSetColor(255);
@@ -64444,6 +64851,30 @@ void ofApp::drawEncyclopediaState() {
 				g_modifierExperimentalBalancing = s_guideRebalancedMode;
 
 				drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, *hoverCard, cX, cY, cW, cH, nullptr);
+
+				if (showDiffBox) {
+					ofRectangle dBox(bgX, bgY + bgH + 6.0f, bgW, diffBoxH);
+					ofSetColor(32, 24, 18, 236);
+					ofDrawRectRounded(dBox, 6.0f);
+					ofNoFill();
+					ofSetColor(kRebalAccent, 235);
+					ofSetLineWidth(2.0f);
+					ofDrawRectRounded(dBox, 6.0f);
+					ofFill();
+
+					float dy = dBox.y + 8.0f;
+					float dTitleSc = fitBookTextScale(uiFont, "REBALANCED CHANGES", 0.62f * u * uiPref, dBox.width - 16.0f, 16.0f);
+					drawPixelTextBaseline(uiFont, "REBALANCED CHANGES", dBox.x + 10.0f, dy + 11.0f, dTitleSc, ofColor(246, 198, 92));
+					dy += 18.0f;
+
+					float dLineH = std::max(12.0f, (dBox.getBottom() - dy - 4.0f) / std::max(1, (int)hoverDiff.summaryLines.size()));
+					for (const auto & sLine : hoverDiff.summaryLines) {
+						std::string bullet = "- " + sLine;
+						float dSc = fitBookTextScale(uiFont, bullet, 0.56f * u * uiPref, dBox.width - 18.0f, dLineH * 0.90f);
+						drawPixelTextBaseline(uiFont, bullet, dBox.x + 10.0f, dy + dLineH * 0.72f, dSc, ofColor(242, 232, 212));
+						dy += dLineH;
+					}
+				}
 
 				if (s_bookSideNoteCardIdx == s_bookHoveredCardIndex
 					&& (ofGetElapsedTimef() - s_bookSideNoteHoverStart) >= kCardSideNoteHoverDelaySec) {
