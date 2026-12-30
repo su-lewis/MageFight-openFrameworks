@@ -29066,15 +29066,14 @@ void ofApp::drawGame() {
 			}
 		}
 
-		// Draw glow for opponent's hover (only if the tile is in your Line of Sight)
-		if (isMultiplayer && opponentHoverType == HOVER_UNIT && opponentHoverGridX >= 0 && opponentHoverGridX < BOARD_WIDTH && opponentHoverGridY >= 0 && opponentHoverGridY < BOARD_HEIGHT) {
+		// Draw glow for opponent's hover during their turn (only if the tile is in your Line of Sight)
+		if (isMultiplayer && !isMyTurn() && opponentHoverType == HOVER_UNIT && opponentHoverGridX >= 0 && opponentHoverGridX < BOARD_WIDTH && opponentHoverGridY >= 0 && opponentHoverGridY < BOARD_HEIGHT) {
 			bool canDrawOpponentHover = true;
 			if (g_modifierFogOfWar && !g_visibleTiles[opponentHoverGridX][opponentHoverGridY]) {
 				canDrawOpponentHover = false; // Do not reveal opponent's position in fog!
 			}
 			if (canDrawOpponentHover) {
-				ofColor glowColor = isMyTurn() ? ofColor(0, 150, 255, 200) : ofColor(255, 0, 0, 200);
-				drawTileGlow(opponentHoverGridX, opponentHoverGridY, glowColor, 4.0f);
+				drawTileGlow(opponentHoverGridX, opponentHoverGridY, ofColor(255, 0, 0, 200), 4.0f);
 			}
 		}
 
@@ -36118,8 +36117,8 @@ void ofApp::drawGame() {
 						drawAppropriateOutline(ofColor(0, 255, 120, 255));
 					}
 				}
-				// Always show red outline on opponent's live hovered card (including during Renewed Inspiration!)
-				if (currentState != STATE_DRAFTING && isMultiplayer && (opponentHoverType == HOVER_HAND_CARD || static_cast<int>(opponentHoverType) == 4) && opponentHoverCardIndex == index && index != riUsedCardIdx) {
+				// Always show red outline on opponent's live hovered card during their turn (including during Renewed Inspiration!)
+				if (currentState != STATE_DRAFTING && isMultiplayer && !isMyTurn() && (opponentHoverType == HOVER_HAND_CARD || static_cast<int>(opponentHoverType) == 4) && opponentHoverCardIndex == index && index != riUsedCardIdx) {
 					drawAppropriateOutline(ofColor(255, 45, 45, 250));
 				}
 
@@ -42492,6 +42491,10 @@ void ofApp::startNewTurn() {
 	if (activeTurnOwner != localAnchorID) {
 		g_viewedOpponentID = activeTurnOwner;
 	}
+	opponentHoverType = HOVER_NONE;
+	opponentHoverGridX = -1;
+	opponentHoverGridY = -1;
+	opponentHoverCardIndex = -1;
 
 	ofLogNotice("TurnDebug") << "continueNewTurn: currentPlayerIndex=" << currentPlayerIndex << " playerID=" << startingPlayer.playerID << " isHandlingTurnStartEffects=" << isHandlingTurnStartEffects;
 	ofLogNotice("Game") << "--- START TURN: " << (startingPlayer.isMinion ? "Minion " : "Player ") << startingPlayer.playerID;
@@ -61313,6 +61316,10 @@ void ofApp::cleanupGame() {
 	opponentInteraction.targetIndex = -1;
 	opponentInteraction.hoveredChoice = -1;
 	opponentInteraction.cardIndex = -1;
+	opponentHoverType = HOVER_NONE;
+	opponentHoverGridX = -1;
+	opponentHoverGridY = -1;
+	opponentHoverCardIndex = -1;
 	s_opponentRiMask = 0;
 	s_activeCardMenuRects.clear();
 	s_activeCardMenuType = -1;
@@ -66344,8 +66351,8 @@ void ofApp::updateAndSendHover(HoverType type, int gridX, int gridY, int cardInd
 
 		// Send hover packet to opponent if in multiplayer
 		if (isMultiplayer && steamManager.isConnected()) {
-			// Only broadcast if it is our turn and we are not inspecting the opponent's cards
-			if (isMyTurn() || type == HOVER_NONE) {
+			// Only broadcast our hovers during our turn (gameplay or drafting)
+			if (isMyTurn()) {
 				HoverPacket pkt = {};
 				pkt.type = PKT_HOVER;
 				pkt.playerID = myLocalPlayerID;
@@ -67032,7 +67039,26 @@ void ofApp::processNetworkPackets() {
 					steamManager.sendPacket(buffer.data(), buffer.size());
 				}
 
-				if (header->playerID != (uint32_t)g_viewedOpponentID) continue;
+				// Ignore opponent hovers during our turn; show all active opponent hovers during their turn
+				if (isMyTurn()) {
+					opponentHoverType = HOVER_NONE;
+					opponentHoverGridX = -1;
+					opponentHoverGridY = -1;
+					opponentHoverCardIndex = -1;
+					continue;
+				}
+
+				int expectedOppID = g_viewedOpponentID;
+				if (currentState == STATE_DRAFTING) {
+					if (draftPlayerIndex >= 0 && draftPlayerIndex < (int)players.size()) {
+						expectedOppID = players[draftPlayerIndex].isMinion ? players[draftPlayerIndex].ownerID : players[draftPlayerIndex].playerID;
+					}
+				} else if (currentState == STATE_GAMEPLAY) {
+					if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
+						expectedOppID = players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID;
+					}
+				}
+				if (header->playerID != (uint32_t)expectedOppID) continue;
 
 				HoverPacket * pkt = (HoverPacket *)header;
 				int hoverTypeInt = static_cast<int>(pkt->hoverType);
