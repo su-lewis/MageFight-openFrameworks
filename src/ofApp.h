@@ -2645,6 +2645,7 @@ private:
 	float draggingHandFadeSpeed = 8.0f;
 	bool draggingWasActive = false;
 	std::string diceRollResultText = "";
+	int diceRollResultPurpose = -1;
 	float diceRollResultStartTime = 0.0f;
 	float diceRollResultDuration = 2.5f;
 

@@ -8741,18 +8741,22 @@ struct GameHudTextLayout {
 	float maxBannerW = 1600.0f;
 };
 
-static GameHudTextLayout getGameHudTextLayout(bool turnTimerEnabled) {
+static GameHudTextLayout getGameHudTextLayout(bool turnTimerEnabled, bool hasActionHistory) {
 	GameHudTextLayout L;
 	L.w = std::max(320.0f, (float)ofGetWidth());
 	L.h = std::max(240.0f, (float)ofGetHeight());
 	float scale1080 = L.h / 1080.0f;
+	float scale = scale1080 * g_settingsUIScale;
 	L.hudU = std::clamp(std::min(L.w / 1920.0f, scale1080), 0.52f, 1.45f);
 	L.uiPref = std::clamp(g_settingsUIScale, 0.72f, 1.32f);
-	L.topBarBottomY = (turnTimerEnabled ? 16.0f * scale1080 : 6.0f * scale1080) + (82.0f * scale1080);
-	L.diceLabelY = L.topBarBottomY + std::max(18.0f, 26.0f * L.hudU);
-	L.instructionY = L.topBarBottomY + std::max(44.0f, 64.0f * L.hudU);
-	L.decisionBarY = L.instructionY + std::max(28.0f, 38.0f * L.hudU);
-	L.diceResultY = L.instructionY + std::max(34.0f, 48.0f * L.hudU);
+	float timerH = turnTimerEnabled ? (16.0f * scale) : 0.0f;
+	float historyH = hasActionHistory ? (46.0f * scale + 12.0f * scale) : 0.0f;
+	float endTurnBottomY = timerH + historyH + (18.0f * scale) + (66.0f * scale);
+	L.topBarBottomY = endTurnBottomY;
+	L.instructionY = endTurnBottomY + std::max(28.0f, 36.0f * L.hudU);
+	L.diceLabelY = L.instructionY;
+	L.decisionBarY = L.instructionY + std::max(34.0f, 48.0f * L.hudU);
+	L.diceResultY = L.instructionY + std::max(44.0f, 60.0f * L.hudU);
 	L.turnBannerY = L.h * 0.36f;
 	L.maxBannerW = L.w * 0.86f;
 	return L;
@@ -8781,8 +8785,8 @@ static void drawHudFittedTextCentered(const ofTrueTypeFont & font,
 	int outlinePx = 2,
 	const ofColor & outlineColor = ofColor::black,
 	bool withPill = false,
-	const ofColor & pillBg = ofColor(16, 18, 26, 168),
-	const ofColor & pillBorder = ofColor(212, 168, 72, 120)) {
+	const ofColor & pillBg = ofColor(18, 19, 22, 198),
+	const ofColor & pillBorder = ofColor(195, 198, 206, 85)) {
 	if (!g_renderText || text.empty() || !font.isLoaded()) return;
 	float s = fitHudTextScale(font, text, desiredScale, maxW, maxH);
 	ofRectangle b = font.getStringBoundingBox(text, 0, 0);
@@ -18534,7 +18538,7 @@ void ofApp::draw() {
 	glDepthMask(GL_TRUE);
 
 	s_hoveredHistoryIndex = -1;
-	if (currentState == STATE_GAMEPLAY && !g_actionHistory.empty()) {
+	if ((currentState == STATE_GAMEPLAY || (currentState == STATE_DRAFTING && s_draftCardsHidden)) && !g_actionHistory.empty()) {
 		float scale = (ofGetHeight() / 1080.0f) * g_settingsUIScale;
 		float iconSize = 46.0f * scale;
 		float spacing = 8.0f * scale;
@@ -19540,8 +19544,17 @@ void ofApp::draw() {
 				drawCardEncyclopediaUI();
 			}
 
+			// --- TOP HUD BANNERS (Cleared on game over so VICTORY! never overlaps rolls/prompts) ---
+			if (g_isGameOver) {
+				diceRollResultText = "";
+				diceRollResultPurpose = -1;
+				turnBannerText = "";
+			}
+
+			bool hasInstructionBanner = false;
+
 			// --- TOP INSTRUCTION TEXT (Minion Placement) ---
-			if (cardInteractionState == CARD_INTERACTION_STATE_PLACING) {
+			if (!g_isGameOver && cardInteractionState == CARD_INTERACTION_STATE_PLACING) {
 				string msg = "";
 				if (interactingCardType == CARD_CALL_FOR_WOLVES) {
 					if (wolfSummonStage == 2)
@@ -19553,11 +19566,12 @@ void ofApp::draw() {
 				}
 				if (!msg.empty()) {
 					drawInstructionText(msg);
+					hasInstructionBanner = true;
 				}
 			}
 
 			// --- CENTRALIZED TARGETING INSTRUCTION TEXT ---
-			if (cardInteractionState == CARD_INTERACTION_STATE_TARGETING) {
+			if (!g_isGameOver && cardInteractionState == CARD_INTERACTION_STATE_TARGETING) {
 				string msg = "";
 				if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size() && interactingCardIndex >= 0 && interactingCardIndex < (int)players[currentPlayerIndex].hand.size()) {
 					msg = players[currentPlayerIndex].hand[interactingCardIndex].name + ": Choose target";
@@ -19590,10 +19604,13 @@ void ofApp::draw() {
 				else if (interactingCardType == PSEUDO_CARD_MAGIC_HAND_RELOCATE)
 					msg = "Pushed by Giant Magic Hand: Choose an empty tile to move to";
 
-				if (!msg.empty()) drawInstructionText(msg);
+				if (!msg.empty()) {
+					drawInstructionText(msg);
+					hasInstructionBanner = true;
+				}
 
 				if (opponentDecisionTimerActive) {
-					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled, !g_actionHistory.empty());
 					float elapsed = (float)((int)(simulationFrame - opponentDecisionStartFrame));
 					float remaining = std::max(0.0f, (float)opponentDecisionDurationFrames - elapsed);
 					float pct = (opponentDecisionDurationFrames > 0) ? (remaining / (float)opponentDecisionDurationFrames) : 0.0f;
@@ -19616,18 +19633,42 @@ void ofApp::draw() {
 				}
 			}
 
+			if (!g_isGameOver && cardInteractionState != CARD_INTERACTION_STATE_TARGETING && cardInteractionState != CARD_INTERACTION_STATE_PLACING && selectedCardIndex != -1 && currentPlayerIndex >= 0 && !(cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_TELEPORT) && !(cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_AMNESIA)) {
+				Player & currentPlayer = players[currentPlayerIndex];
+				if (selectedCardIndex < (int)currentPlayer.hand.size()) {
+					Card & selectedCard = currentPlayer.hand[selectedCardIndex];
+					string msg = selectedCard.name + ": Choose target";
+					drawInstructionText(msg);
+					hasInstructionBanner = true;
+				}
+			}
+
+			if (!g_isGameOver && cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_RENEWED_INSPIRATION) {
+				hasInstructionBanner = true;
+			}
+
+			// Clear stale AP roll result once a card prompt/instruction takes over the top banner area
+			if (hasInstructionBanner && (diceRollResultPurpose == PURPOSE_AP || diceRollResultPurpose == PURPOSE_BONUS_AP)) {
+				diceRollResultText = "";
+				diceRollResultPurpose = -1;
+			}
+
 			// --- DICE ROLL RESULT TEXT ---
-			if (!diceRollResultText.empty() && (ofGetElapsedTimef() - diceRollResultStartTime) < diceRollResultDuration) {
-				GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
-				float resY = opponentDecisionTimerActive ? (L.decisionBarY + std::max(44.0f, 58.0f * L.hudU)) : L.diceResultY;
-				drawHudFittedTextCentered(titleFont, diceRollResultText, L.w * 0.5f, resY, 0.95f * L.hudU * L.uiPref, L.maxBannerW, std::max(18.0f, 38.0f * L.hudU), ofColor::gold, 2, ofColor::black, true, ofColor(16, 18, 28, 178), ofColor(255, 215, 0, 155));
+			bool hasDiceResultBanner = false;
+			if (!g_isGameOver && !diceRollResultText.empty() && (ofGetElapsedTimef() - diceRollResultStartTime) < diceRollResultDuration) {
+				GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled, !g_actionHistory.empty());
+				float resY = hasInstructionBanner
+					? (opponentDecisionTimerActive ? (L.decisionBarY + std::max(48.0f, 64.0f * L.hudU)) : L.diceResultY)
+					: L.instructionY;
+				drawDiceLabel(diceRollResultText, ofColor(255, 215, 0), resY);
+				hasDiceResultBanner = true;
 			}
 
 			// --- TURN START BANNER ---
-			if (!turnBannerText.empty()) {
+			if (!g_isGameOver && !turnBannerText.empty()) {
 				float bannerElapsed = ofGetElapsedTimef() - turnBannerStartTime;
 				if (bannerElapsed < 1.6f) {
-					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled, !g_actionHistory.empty());
 					float t = bannerElapsed / 1.6f;
 					float alpha = (t < 0.2f) ? (t / 0.2f) : ((t > 0.8f) ? (1.0f - (t - 0.8f) / 0.2f) : 1.0f);
 					float bannerSc = (1.55f + 0.16f * sin(t * PI)) * L.hudU * L.uiPref;
@@ -19638,20 +19679,11 @@ void ofApp::draw() {
 				}
 			}
 
-			if (cardInteractionState != CARD_INTERACTION_STATE_TARGETING && selectedCardIndex != -1 && currentPlayerIndex >= 0 && !(cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_TELEPORT) && !(cardInteractionState == CARD_INTERACTION_STATE_TARGETING && interactingCardType == CARD_AMNESIA)) {
-				Player & currentPlayer = players[currentPlayerIndex];
-				if (selectedCardIndex < (int)currentPlayer.hand.size()) {
-					Card & selectedCard = currentPlayer.hand[selectedCardIndex];
-					string msg = selectedCard.name + ": Choose target";
-					drawInstructionText(msg);
-				}
-			}
-
 			// --- BONUS TURNS COUNTER ---
 			if (currentPlayerIndex != -1 && !players.empty()) {
 				Player & currentPlayer = players[currentPlayerIndex];
 				if (currentPlayer.bonusTurns > 0) {
-					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled, !g_actionHistory.empty());
 					string msg = "Extra Turns: " + ofToString(currentPlayer.bonusTurns);
 					float maxExtraW = std::max(80.0f, (L.w - endTurnButtonRect.getRight()) - 24.0f);
 					float extraSc = fitHudTextScale(titleFont, msg, 0.78f * L.hudU * L.uiPref, maxExtraW, std::max(16.0f, endTurnButtonRect.height * 0.65f));
@@ -19661,8 +19693,8 @@ void ofApp::draw() {
 				}
 			}
 
-			// --- DRAW DICE LABEL (only if at least one die is visible through Fog of War) ---
-			if (!activeDiceRolls.empty() && currentState != STATE_INITIATIVE_ROLL) {
+			// --- DRAW DICE LABEL (only if at least one die is visible through Fog of War, and no dice result banner is already showing) ---
+			if (!g_isGameOver && !hasDiceResultBanner && !activeDiceRolls.empty() && currentState != STATE_INITIATIVE_ROLL) {
 				bool anyDiceVisible = false;
 				int localTeam = getLocalFogViewerID(isMultiplayer, myLocalPlayerID, isVsAI, isAIvsAI, currentPlayerIndex, players);
 				for (const auto & r : activeDiceRolls) {
@@ -19677,14 +19709,17 @@ void ofApp::draw() {
 					}
 				}
 				if (anyDiceVisible) {
-					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
-					drawDiceLabel(currentDiceLabel, ofColor(255, 215, 0), L.diceLabelY);
+					GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled, !g_actionHistory.empty());
+					float diceY = hasInstructionBanner
+						? (opponentDecisionTimerActive ? (L.decisionBarY + std::max(48.0f, 64.0f * L.hudU)) : L.diceResultY)
+						: L.instructionY;
+					drawDiceLabel(currentDiceLabel, ofColor(255, 215, 0), diceY);
 				}
 			}
 
 			// --- RENEWED INSPIRATION UI (Text & Buttons) ---
 			if (cardInteractionState == CARD_INTERACTION_STATE_MENU && interactingCardType == CARD_RENEWED_INSPIRATION) {
-				drawInstructionText("Select cards to discard (Draw 2 each)");
+				if (!g_isGameOver) drawInstructionText("Select cards to discard (Draw 2 each)");
 				float uiScaleLocal = std::min(ofGetWidth() / 1920.0f, getUIScaleFromHeight(ofGetHeight()));
 				ofRectangle handAreaRect = computeHandAreaRect((float)ofGetWidth(), (float)ofGetHeight());
 				float btnW = std::clamp(220.0f * uiScaleLocal, 140.0f, 320.0f);
@@ -19716,7 +19751,7 @@ void ofApp::draw() {
 			}
 
 			// --- DRAW ACTION HISTORY ---
-			if (!g_actionHistory.empty()) {
+			if (!g_actionHistory.empty() && (currentState != STATE_DRAFTING || s_draftCardsHidden)) {
 				float iconSize = 46.0f * scale;
 				float spacing = 8.0f * scale;
 				float totalW = g_actionHistory.size() * iconSize + (g_actionHistory.size() - 1) * spacing;
@@ -24760,6 +24795,7 @@ void ofApp::setupGame() {
 	lastBannerTurnCycle = -1;
 	turnBannerText = "";
 	diceRollResultText = "";
+	diceRollResultPurpose = -1;
 
 	isHandlingTurnStartEffects = false;
 	apResolvedThisTurn = false;
@@ -25759,10 +25795,6 @@ void ofApp::prepareGameVisualState() {
 			}
 
 			if (allGroupFinished && !groupRolls.empty()) {
-				auto formatDiceNotation = [](int numDice, int sides) {
-					if (numDice <= 0 || sides <= 0) return std::string("0");
-					return ofToString(numDice) + "d" + ofToString(sides);
-				};
 				auto getRollLabel = [&](int purpose, int ownerIndex) {
 					std::string ownerName = "";
 					if (ownerIndex >= 0 && ownerIndex < (int)players.size()) {
@@ -25775,61 +25807,63 @@ void ofApp::prepareGameVisualState() {
 					switch (purpose) {
 					case PURPOSE_AP:
 					case PURPOSE_BONUS_AP:
-						return ownerName.empty() ? std::string("AP Roll") : (ownerName + " AP Roll");
+						return ownerName.empty() ? std::string("AP") : (ownerName + " AP");
 					case PURPOSE_DAMAGE:
-						return std::string("Damage Roll");
+						return std::string("Damage");
 					case PURPOSE_RANGE:
-						return std::string("Range Roll");
+						return std::string("Range");
 					case PURPOSE_HEALING:
-						return std::string("Healing Roll");
+						return std::string("Healing");
 					case PURPOSE_HP:
-						return std::string("HP Roll");
+						return std::string("HP");
 					case PURPOSE_SUMMON:
-						return std::string("Summon Roll");
+						return std::string("Summon");
 					case PURPOSE_TIME_VORTEX:
-						return std::string("Time Vortex Turns Roll");
+						return std::string("Time Vortex Turns");
 					case PURPOSE_DEATH_CHECK:
-						return std::string("Death Check Roll");
+						return std::string("Death Check");
 					case PURPOSE_SLEEP_DURATION:
-						return std::string("Sleep Duration Roll");
+						return std::string("Sleep Duration");
 					case PURPOSE_TELEPORT_RANGE:
-						return std::string("Teleport Range Roll");
+						return std::string("Teleport Range");
 					case PURPOSE_EARTHQUAKE_DISTANCE:
-						return std::string("Earthquake Distance Roll");
+						return std::string("Earthquake Distance");
 					case PURPOSE_EARTHQUAKE_DAMAGE:
-						return std::string("Earthquake Damage Roll");
+						return std::string("Earthquake Damage");
 					case PURPOSE_DEBUG:
-						return std::string("Debug Roll");
+						return std::string("Roll");
 					case PURPOSE_COIN_FLIP:
 						return std::string("Coin Flip");
 					case PURPOSE_BARRIER_GAIN:
-						return std::string("Barrier Roll");
+						return std::string("Barrier");
 					case PURPOSE_BLOCKING_BOON_COIN:
 						return std::string("Blocking Boon Coin Flip");
 					case PURPOSE_BLOCKING_BOON_D20:
-						return std::string("Blocking Boon D20 Roll");
+						return std::string("Blocking Boon");
 					case PURPOSE_PSIONIC_WAVE_RANGE:
-						return std::string("Psionic Wave Range Roll");
+						return std::string("Psionic Wave Range");
 					case PURPOSE_PSIONIC_WAVE_AMOUNT:
-						return std::string("Psionic Wave Amount Roll");
+						return std::string("Psionic Wave Amount");
 					default:
 						return std::string("Roll");
 					}
 				};
 				auto buildResultText = [&](const std::string & rollLabel, int numDice, int sides, int rawTotal, int finalTotal, int flatBonus) {
-					std::string diceText = formatDiceNotation(numDice, sides);
-					if (flatBonus > 0) {
-						diceText += " + " + ofToString(flatBonus);
-					} else if (flatBonus < 0) {
-						diceText += " - " + ofToString(-flatBonus);
+					(void)numDice;
+					(void)sides;
+					std::string cleanLabel = rollLabel;
+					const std::string rollSuffix = " Roll";
+					if (cleanLabel.size() > rollSuffix.size() && cleanLabel.compare(cleanLabel.size() - rollSuffix.size(), rollSuffix.size(), rollSuffix) == 0) {
+						cleanLabel.resize(cleanLabel.size() - rollSuffix.size());
 					}
 					int luckApplied = finalTotal - rawTotal;
+					std::string luckText = "";
 					if (luckApplied > 0) {
-						diceText += " + " + ofToString(luckApplied) + " Luck";
+						luckText = " +" + ofToString(luckApplied) + " Luck";
 					} else if (luckApplied < 0) {
-						diceText += " - " + ofToString(-luckApplied) + " Luck";
+						luckText = " -" + ofToString(-luckApplied) + " Luck";
 					}
-					return rollLabel + " (" + diceText + ") = " + ofToString(finalTotal + flatBonus);
+					return cleanLabel + luckText + " = " + ofToString(finalTotal + flatBonus);
 				};
 				std::string resultText = "";
 				int headsCount = 0;
@@ -25891,23 +25925,18 @@ void ofApp::prepareGameVisualState() {
 
 					if (showResultText) {
 						diceRollResultText = resultText;
+						diceRollResultPurpose = (int)checkPurpose;
 						diceRollResultStartTime = ofGetElapsedTimef();
 					}
 				}
 			}
 		}
 
-		// Remove ALL dice (including AP) after they finish spinning + 5.0s linger
-		if (it->isFinishedVisual && it->purpose != PURPOSE_AP && it->purpose != PURPOSE_BONUS_AP) {
-			if (elapsedTime > 0.8f + 5.0f) { // 0.8s spin + 5.0s linger
-				it = activeDiceRolls.erase(it);
-				continue;
-			}
-		} else if (it->isFinishedVisual) {
-			if (elapsedTime > 0.8f + 5.0f) { // 0.8s spin + 5.0s linger
-				it = activeDiceRolls.erase(it);
-				continue;
-			}
+		// Fade and remove settled dice promptly in gameplay so they don't clutter the board floor
+		float lingerDur = (currentState == STATE_INITIATIVE_ROLL) ? 5.0f : 1.7f; // gameplay: 0.9s hold + 0.8s fade
+		if (it->isFinishedVisual && elapsedTime > 0.8f + lingerDur) {
+			it = activeDiceRolls.erase(it);
+			continue;
 		}
 		++it;
 	}
@@ -28130,18 +28159,59 @@ void ofApp::drawGame() {
 
 	auto drawDiceAndCoinsMeshes = [&]() {
 		ofDisableLighting();
-		ofSetColor(255, 255, 255, 255);
 		float mirrorDieX = shouldMirrorCamera() ? -1.0f : 1.0f;
+		float nowDiceT = ofGetElapsedTimef();
+		float spinDur = 0.8f;
+		float holdDur = (currentState == STATE_INITIATIVE_ROLL) ? 4.2f : 0.9f;
+		float fadeDur = 0.8f;
+		float fadeStart = spinDur + holdDur;
+
+		auto getDiceAlpha = [&](const DiceRoll & r) -> float {
+			float elapsed = nowDiceT - r.startTime;
+			if (elapsed <= fadeStart) return 1.0f;
+			float t = std::clamp((elapsed - fadeStart) / fadeDur, 0.0f, 1.0f);
+			return (1.0f - t) * (1.0f - t);
+		};
+
+		auto drawSingleDieMesh = [&](size_t i, DiceRoll & roll, float s, ofMesh & mesh) {
+			float alpha = getDiceAlpha(roll);
+			if (alpha <= 0.005f) return;
+			setDiceTransform(i, roll);
+			ofScale(s * mirrorDieX, s, s);
+			if (alpha >= 0.995f) {
+				safeDisableBlendMode();
+				glDepthMask(GL_TRUE);
+				glDepthFunc(GL_LESS);
+				ofSetColor(255, 255, 255, 255);
+				mesh.draw();
+			} else {
+				// Depth pre-pass + GL_LEQUAL color pass so fading 3D dice don't show interior back faces
+				int a = (int)std::round(alpha * 255.0f);
+				glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+				glDepthMask(GL_TRUE);
+				glDepthFunc(GL_LESS);
+				mesh.draw();
+
+				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+				glDepthMask(GL_FALSE);
+				glDepthFunc(GL_LEQUAL);
+				safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+				ofSetColor(255, 255, 255, a);
+				mesh.draw();
+
+				glDepthFunc(GL_LESS);
+				glDepthMask(GL_TRUE);
+				safeDisableBlendMode();
+			}
+			ofPopMatrix();
+		};
 
 		// 1. D4
 		d4Texture.bind();
 		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 4) {
-				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d4Scale * mirrorDieX, d4Scale, d4Scale);
-				d4Mesh.draw();
-				ofPopMatrix();
+				drawSingleDieMesh(i, activeDiceRolls[i], d4Scale, d4Mesh);
 			}
 		}
 		d4Texture.unbind();
@@ -28151,10 +28221,7 @@ void ofApp::drawGame() {
 		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 2) {
-				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(coinScale * mirrorDieX, coinScale, coinScale);
-				coinMesh.draw();
-				ofPopMatrix();
+				drawSingleDieMesh(i, activeDiceRolls[i], coinScale, coinMesh);
 			}
 		}
 		coinFacesTexture.unbind();
@@ -28164,10 +28231,7 @@ void ofApp::drawGame() {
 		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 6) {
-				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d6Scale * mirrorDieX, d6Scale, d6Scale);
-				d6Mesh.draw();
-				ofPopMatrix();
+				drawSingleDieMesh(i, activeDiceRolls[i], d6Scale, d6Mesh);
 			}
 		}
 		d6Texture.unbind();
@@ -28177,10 +28241,7 @@ void ofApp::drawGame() {
 		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 10) {
-				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d10Scale * mirrorDieX, d10Scale, d10Scale);
-				d10Mesh.draw();
-				ofPopMatrix();
+				drawSingleDieMesh(i, activeDiceRolls[i], d10Scale, d10Mesh);
 			}
 		}
 		d10Texture.unbind();
@@ -28190,10 +28251,7 @@ void ofApp::drawGame() {
 		for (size_t i = 0; i < activeDiceRolls.size(); i++) {
 			if (!isDiceVisible(activeDiceRolls[i].associatedUnit)) continue;
 			if (activeDiceRolls[i].sides == 20) {
-				setDiceTransform(i, activeDiceRolls[i]);
-				ofScale(d20Scale * mirrorDieX, d20Scale, d20Scale);
-				d20Mesh.draw();
-				ofPopMatrix();
+				drawSingleDieMesh(i, activeDiceRolls[i], d20Scale, d20Mesh);
 			}
 		}
 		d20Texture.unbind();
@@ -36160,8 +36218,8 @@ void ofApp::drawGame() {
 		if (interactingCardType == CARD_FORM_OF_TORTOISE || interactingCardType == CARD_BLOCKING_BOON) isOptionalInteraction = true;
 	}
 
-	bool showEndTurn = myTurn && (currentState == STATE_GAMEPLAY) && !isOptionalInteraction;
-	bool showDoneBtn = isCurrentPlayerLocal() && isOptionalInteraction;
+	bool showEndTurn = myTurn && (currentState == STATE_GAMEPLAY || (currentState == STATE_DRAFTING && s_draftCardsHidden)) && !isOptionalInteraction;
+	bool showDoneBtn = isCurrentPlayerLocal() && isOptionalInteraction && (currentState != STATE_DRAFTING || s_draftCardsHidden);
 
 	// 1. Calculate AP and completion FIRST so colors are determined before rendering
 	int displayedAPForCurrent = 0;
@@ -36267,7 +36325,7 @@ void ofApp::drawGame() {
 
 		// Draw text once
 		drawStatText(titleFont, endTurnButtonText, endTurnButtonRect.x, endTurnButtonRect.y, endTurnButtonRect.width, endTurnButtonRect.height, textFill, buttonTextScale);
-	} else if (currentState != STATE_DRAFTING) {
+	} else if (currentState != STATE_DRAFTING || s_draftCardsHidden) {
 		if (logThisDraw) persistCrashReason("drawGame", "6. Before Turn Indicator Banner");
 		// Opponent Turn Indicator Banner (Hidden entirely during drafting)
 		ofSetColor(60, 60, 80, 200);
@@ -42675,6 +42733,7 @@ void ofApp::startNewTurn() {
 	resetCardState();
 	activeCardDisplays.clear();
 	diceRollResultText = "";
+	diceRollResultPurpose = -1;
 
 	for (int i = 0; i < 4; i++) {
 		if (matchStats[i].currentTurnDamage > matchStats[i].maxDamageInOneTurn) {
@@ -43473,7 +43532,7 @@ void ofApp::continueNewTurn() {
 				std::vector<int> rawAP;
 				int apRoll = resolveApRollWithLuck(minionCount, dieSides, rawAP);
 				currentEffectSequence.blackboard[0] = apRoll;
-				std::string apRollLabel = (isMultiplayer ? getPlayerSteamName(currentPlayerIndex) : ("Player " + ofToString(players[currentPlayerIndex].playerID + 1))) + " AP Roll";
+				std::string apRollLabel = (isMultiplayer ? getPlayerSteamName(currentPlayerIndex) : ("Player " + ofToString(players[currentPlayerIndex].playerID + 1))) + " AP";
 				queueVisualDiceRoll(gridToWorld(startingPlayer.x, startingPlayer.y) + glm::vec3(0, 1.0f, 0), minionCount, dieSides, rawAP, apRoll, PURPOSE_AP, currentPlayerIndex, 1.0f, apRollLabel);
 				lastAPRawResults = rawAP;
 			} else {
@@ -43529,8 +43588,8 @@ void ofApp::continueNewTurn() {
 		int apRoll = resolveApRollWithLuck(apN, apS, rawAP) + apF;
 		currentEffectSequence.blackboard[0] += apRoll;
 		std::string apRollLabel = startingPlayer.isMinion
-			? (getPlayerDisplayName(currentPlayerIndex) + " AP Roll")
-			: ((isMultiplayer ? getPlayerSteamName(currentPlayerIndex) : ("Player " + ofToString(players[currentPlayerIndex].playerID + 1))) + " AP Roll");
+			? (getPlayerDisplayName(currentPlayerIndex) + " AP")
+			: ((isMultiplayer ? getPlayerSteamName(currentPlayerIndex) : ("Player " + ofToString(players[currentPlayerIndex].playerID + 1))) + " AP");
 		queueVisualDiceRoll(gridToWorld(startingPlayer.x, startingPlayer.y) + glm::vec3(0, 1.0f, 0), apN, apS, rawAP, apRoll, PURPOSE_AP, currentPlayerIndex, apS == 2 ? 0.8f : 1.0f, apRollLabel, apF);
 		lastAPRawResults = rawAP;
 	}
@@ -43651,7 +43710,7 @@ void ofApp::continueNewTurn() {
 						queueEffect(apply);
 						if (!isProcessingEffect) beginEffectSequence();
 						queueFloatingTextVisual(gridToWorld(a.x, a.y), "Assistant Reroll!", ofColor::gold);
-						std::string bonusApLabel = getPlayerDisplayName(currentPlayerIndex) + " Bonus AP Roll";
+						std::string bonusApLabel = getPlayerDisplayName(currentPlayerIndex) + " Bonus AP";
 						queueVisualDiceRoll(gridToWorld(a.x, a.y) + glm::vec3(0, 1.0f, 0), rerollNum, rerollSides, rawReroll, bonus, PURPOSE_BONUS_AP, currentPlayerIndex, 1.0f, bonusApLabel);
 					}
 				}
@@ -60048,19 +60107,104 @@ void ofApp::drawDispelUI() {
 //--------------------------------------------------------------
 void ofApp::drawInstructionText(const string & message, ofColor color) {
 	if (message.empty()) return;
-	GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+	GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled, !g_actionHistory.empty());
 	float desiredSc = 0.92f * L.hudU * L.uiPref;
 	float maxH = std::max(18.0f, 38.0f * L.hudU);
-	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, L.instructionY, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(18, 19, 22, 198), ofColor(195, 198, 206, 85));
+	ofColor borderCol = (color.r == 255 && color.g == 255 && color.b == 255)
+		? ofColor(195, 198, 206, 85)
+		: ofColor(color.r, color.g, color.b, 95);
+	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, L.instructionY, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(18, 19, 22, 198), borderCol);
 }
 //--------------------------------------------------------------
 void ofApp::drawDiceLabel(const string & message, ofColor color, float yPos) {
 	if (message.empty()) return;
-	GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
-	float ty = (yPos > 0) ? yPos : L.diceLabelY;
-	float desiredSc = 0.86f * L.hudU * L.uiPref;
-	float maxH = std::max(16.0f, 34.0f * L.hudU);
-	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, ty, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(18, 19, 22, 185), ofColor(color.r, color.g, color.b, 95));
+	GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled, !g_actionHistory.empty());
+	float ty = (yPos > 0) ? yPos : L.instructionY;
+	float desiredSc = 0.92f * L.hudU * L.uiPref;
+	float maxH = std::max(18.0f, 38.0f * L.hudU);
+	ofColor borderCol = (color.r == 255 && color.g == 255 && color.b == 255)
+		? ofColor(195, 198, 206, 85)
+		: ofColor(color.r, color.g, color.b, 95);
+
+	// Highlight "+X Luck" in green and "-X Luck" in red when present
+	size_t luckWordPos = message.find(" Luck");
+	if (luckWordPos != std::string::npos) {
+		size_t luckStart = luckWordPos;
+		while (luckStart > 0 && std::isdigit((unsigned char)message[luckStart - 1])) {
+			--luckStart;
+		}
+		if (luckStart > 0 && (message[luckStart - 1] == '+' || message[luckStart - 1] == '-')) {
+			bool isPositiveLuck = (message[luckStart - 1] == '+');
+			--luckStart;
+			size_t luckEnd = luckWordPos + 5;
+			std::string prefix = message.substr(0, luckStart);
+			std::string luckSeg = message.substr(luckStart, luckEnd - luckStart);
+			std::string suffix = message.substr(luckEnd);
+			ofColor luckCol = isPositiveLuck ? ofColor(90, 235, 110, color.a) : ofColor(245, 95, 95, color.a);
+
+			if (!g_renderText || !titleFont.isLoaded()) return;
+			float s = fitHudTextScale(titleFont, message, desiredSc, L.maxBannerW, maxH);
+			ofRectangle bFull = titleFont.getStringBoundingBox(message, 0, 0);
+			float drawnW = bFull.width * s;
+			float drawnH = bFull.height * s;
+			float cx = L.w * 0.5f;
+
+			if (drawnW > 2.0f && drawnH > 2.0f) {
+				float padX = std::clamp(drawnH * 0.62f, 10.0f, 20.0f);
+				float padY = std::clamp(drawnH * 0.28f, 4.0f, 9.0f);
+				ofRectangle pr(cx - drawnW * 0.5f - padX, ty - drawnH * 0.5f - padY, drawnW + padX * 2.0f, drawnH + padY * 2.0f);
+				float cornerR = 3.0f;
+
+				ofSetColor(0, 0, 0, (uint8_t)std::min(115, (int)color.a));
+				ofDrawRectRounded(pr.x, pr.y + 2.0f, pr.width, pr.height, cornerR);
+
+				ofColor bg(18, 19, 22, 198);
+				bg.a = (uint8_t)std::min((int)bg.a, (int)color.a);
+				ofSetColor(bg);
+				ofDrawRectRounded(pr, cornerR);
+
+				if (borderCol.a > 0) {
+					ofNoFill();
+					ofSetLineWidth(1.0f);
+					ofColor br = borderCol;
+					br.a = (uint8_t)std::min((int)br.a, (int)color.a);
+					ofSetColor(br);
+					ofDrawRectRounded(pr, cornerR);
+					ofFill();
+				}
+			}
+
+			// Avoid ofTrueTypeFont::stringWidth double-counting the trailing space in `prefix`
+			float prefixAndLuckAdv = titleFont.stringWidth(prefix + luckSeg);
+			float prefixAdv = prefixAndLuckAdv - titleFont.stringWidth(luckSeg);
+			float bx = std::round(cx - (bFull.x + bFull.width * 0.5f) * s);
+			float by = std::round(ty - (bFull.y + bFull.height * 0.5f) * s);
+
+			auto drawSeg = [&](const std::string & seg, float xOff, const ofColor & fill) {
+				if (seg.empty()) return;
+				TEXT_PASS_BEGIN()
+				ofPushMatrix();
+				ofTranslate(bx + xOff * s, by);
+				ofScale(s, s);
+				ofSetColor(ofColor::black);
+				int offsets[8][2] = { { -1, -1 }, { 0, -1 }, { 1, -1 }, { -1, 0 }, { 1, 0 }, { -1, 1 }, { 0, 1 }, { 1, 1 } };
+				for (auto & off : offsets) {
+					titleFont.drawString(seg, (float)(off[0] * 2), (float)(off[1] * 2));
+				}
+				ofSetColor(fill);
+				titleFont.drawString(seg, 0, 0);
+				ofPopMatrix();
+				TEXT_PASS_END()
+			};
+
+			drawSeg(prefix, 0.0f, color);
+			drawSeg(luckSeg, prefixAdv, luckCol);
+			drawSeg(suffix, prefixAndLuckAdv, color);
+			return;
+		}
+	}
+
+	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, ty, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(18, 19, 22, 198), borderCol);
 }
 void ofApp::drawMenuOverlay() {
 	drawRadialVignette(0.85f * g_menuAlphaMult);
@@ -65637,9 +65781,8 @@ void ofApp::drawInitiativeRoll() {
 				msg = winnerName + " won Initiative! They draft first.";
 			}
 
-			// Draw in standardized instruction band (top center, never overflows)
-			GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
-			drawHudFittedTextCentered(titleFont, msg, L.w * 0.5f, L.diceResultY, 1.05f * L.hudU * L.uiPref, L.maxBannerW, std::max(22.0f, 44.0f * L.hudU), ofColor::gold, 2, ofColor::black, true, ofColor(16, 18, 28, 185), ofColor(255, 215, 0, 155));
+			// Draw in standardized instruction band (right below End Turn button)
+			drawDiceLabel(msg, ofColor(255, 215, 0));
 		}
 	}
 }
@@ -65726,7 +65869,7 @@ void ofApp::drawDraftScreen() {
 		ofDrawRectRounded(boxX, boxY, boxW, boxH, 12.0f);
 		ofSetColor(ofColor::white);
 		std::string msg = (waitingForDraftOptionsStartTime > 0.0f) ? "Waiting for draft options..." : "Preparing draft...";
-		GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
+		GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled, !g_actionHistory.empty());
 		drawHudFittedTextCentered(titleFont, msg, L.w * 0.5f, L.h * 0.5f, 0.96f * L.hudU * L.uiPref, boxW - 28.0f, boxH * 0.58f, ofColor::white, 2, ofColor::black);
 
 		safeDisableBlendMode();
@@ -65795,7 +65938,7 @@ void ofApp::drawDraftScreen() {
 	float scale = 0.8f + 0.28f * easeOutCubic;
 	float alpha = appearT;
 
-	if (alpha > 0.001f && !draftAcceptApplied) {
+	if (alpha > 0.001f && !draftAcceptApplied && !s_draftCardsHidden) {
 		int shadowA = (int)(255.0f * alpha);
 		int fgA = (int)(255.0f * alpha);
 
@@ -65811,9 +65954,20 @@ void ofApp::drawDraftScreen() {
 			}
 		}
 
-		GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
-		float bandTop = L.topBarBottomY + std::max(8.0f, 12.0f * L.hudU);
-		float bandBot = std::max(bandTop + 64.0f, startY - std::max(10.0f, 16.0f * L.hudU));
+		GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled, !g_actionHistory.empty());
+		float scale1080 = L.h / 1080.0f;
+		float timerH = turnTimerEnabled ? (16.0f * scale1080 * g_settingsUIScale) : 0.0f;
+		int activeTurnOwner = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
+			? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID)
+			: -1;
+		int deciderOwner = (opponentDecisionPlayerIndex >= 0 && opponentDecisionPlayerIndex < (int)players.size())
+			? (players[opponentDecisionPlayerIndex].isMinion ? players[opponentDecisionPlayerIndex].ownerID : players[opponentDecisionPlayerIndex].playerID)
+			: -1;
+		bool showDecisionBar = (opponentDecisionTimerActive && activeTurnOwner != -1 && deciderOwner != -1 && activeTurnOwner != deciderOwner);
+
+		float decisionBarReserve = showDecisionBar ? std::max(34.0f, 44.0f * L.hudU) : 0.0f;
+		float bandTop = timerH + std::max(14.0f, 20.0f * L.hudU) + decisionBarReserve;
+		float bandBot = std::max(bandTop + 96.0f * L.hudU, startY - std::max(12.0f, 18.0f * L.hudU));
 		float bandH = bandBot - bandTop;
 		int linesCount = classTierText.empty() ? 2 : 3;
 		float lineSlotH = bandH / (float)linesCount;
@@ -65822,21 +65976,14 @@ void ofApp::drawDraftScreen() {
 		float instrTy = bandTop + lineSlotH * 1.5f;
 		float classTy = bandTop + lineSlotH * 2.5f;
 
-		int activeTurnOwner = (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size())
-			? (players[currentPlayerIndex].isMinion ? players[currentPlayerIndex].ownerID : players[currentPlayerIndex].playerID)
-			: -1;
-		int deciderOwner = (opponentDecisionPlayerIndex >= 0 && opponentDecisionPlayerIndex < (int)players.size())
-			? (players[opponentDecisionPlayerIndex].isMinion ? players[opponentDecisionPlayerIndex].ownerID : players[opponentDecisionPlayerIndex].playerID)
-			: -1;
-
-		if (opponentDecisionTimerActive && activeTurnOwner != -1 && deciderOwner != -1 && activeTurnOwner != deciderOwner) {
+		if (showDecisionBar) {
 			float elapsed = (float)((int)(simulationFrame - opponentDecisionStartFrame));
 			float remaining = std::max(0.0f, (float)opponentDecisionDurationFrames - elapsed);
 			float pct = (opponentDecisionDurationFrames > 0) ? (remaining / (float)opponentDecisionDurationFrames) : 0.0f;
 			float barW = std::clamp(240.0f * uiScale, 150.0f, L.w * 0.40f);
 			float barH = std::clamp(14.0f * uiScale, 9.0f, 18.0f);
 			float barX = L.w * 0.5f - barW * 0.5f;
-			float timerY = std::max(L.topBarBottomY + 2.0f, ty - lineSlotH * 0.5f - barH - 6.0f);
+			float timerY = timerH + std::max(18.0f, 24.0f * L.hudU);
 
 			ofSetColor(20, 20, 30, 220 * g_menuAlphaMult);
 			ofDrawRectRounded(barX - 4.0f, timerY - 4.0f, barW + 8.0f, barH + 8.0f, 6.0f);
@@ -65848,21 +65995,20 @@ void ofApp::drawDraftScreen() {
 
 			int secs = (int)std::ceil(remaining / turnTimerFramesPerSecond);
 			std::string secsText = "Decision " + ofToString(secs) + "s";
-			drawHudFittedTextCentered(uiFont, secsText, L.w * 0.5f, timerY - 12.0f, 0.85f * L.hudU * L.uiPref, barW + 60.0f, 20.0f, ofColor(255, 255, 255, (int)(255 * g_menuAlphaMult)), 2, ofColor(0, 0, 0, shadowA));
+			drawHudFittedTextCentered(uiFont, secsText, L.w * 0.5f, timerY - 11.0f, 0.85f * L.hudU * L.uiPref, barW + 60.0f, 20.0f, ofColor(255, 255, 255, (int)(255 * g_menuAlphaMult)), 2, ofColor(0, 0, 0, shadowA));
 		}
 
-		float apRollScale = 0.95f * L.hudU * L.uiPref;
-		float apRollMaxH = std::max(18.0f, 38.0f * L.hudU);
+		float minLineH = std::max(24.0f, 44.0f * L.hudU);
 		float animFactor = (0.8f + 0.28f * easeOutCubic) / 1.08f;
-		float headerSc = fitHudTextScale(titleFont, header, 1.08f * L.hudU * L.uiPref, L.maxBannerW, std::max(lineSlotH * 0.95f, apRollMaxH)) * animFactor;
-		float instrSc = fitHudTextScale(titleFont, instr, apRollScale, L.maxBannerW, std::max(lineSlotH * 0.95f, apRollMaxH)) * animFactor;
+		float headerSc = fitHudTextScale(titleFont, header, 1.42f * L.hudU * L.uiPref, L.maxBannerW, std::max(lineSlotH * 0.90f, minLineH)) * animFactor;
+		float instrSc = fitHudTextScale(titleFont, instr, 1.18f * L.hudU * L.uiPref, L.maxBannerW, std::max(lineSlotH * 0.86f, minLineH)) * animFactor;
 
-		drawHudFittedTextCentered(titleFont, header, L.w * 0.5f, ty, headerSc, L.maxBannerW, std::max(lineSlotH * 0.95f, apRollMaxH), ofColor(255, 255, 255, fgA), 2, ofColor(0, 0, 0, shadowA));
-		drawHudFittedTextCentered(titleFont, instr, L.w * 0.5f, instrTy, instrSc, L.maxBannerW, std::max(lineSlotH * 0.95f, apRollMaxH), ofColor(232, 236, 248, fgA), 2, ofColor(0, 0, 0, shadowA));
+		drawHudFittedTextCentered(titleFont, header, L.w * 0.5f, ty, headerSc, L.maxBannerW, std::max(lineSlotH * 0.90f, minLineH), ofColor(255, 255, 255, fgA), 2, ofColor(0, 0, 0, shadowA));
+		drawHudFittedTextCentered(titleFont, instr, L.w * 0.5f, instrTy, instrSc, L.maxBannerW, std::max(lineSlotH * 0.86f, minLineH), ofColor(232, 236, 248, fgA), 2, ofColor(0, 0, 0, shadowA));
 
 		if (!classTierText.empty()) {
-			float classSc = fitHudTextScale(titleFont, classTierText, apRollScale, L.maxBannerW, std::max(lineSlotH * 0.92f, apRollMaxH)) * animFactor;
-			drawHudFittedTextCentered(titleFont, classTierText, L.w * 0.5f, classTy, classSc, L.maxBannerW, std::max(lineSlotH * 0.92f, apRollMaxH), ofColor(classTierColor.r, classTierColor.g, classTierColor.b, fgA), 2, ofColor(0, 0, 0, shadowA), true, ofColor(16, 18, 28, (int)(165.0f * alpha)), ofColor(classTierColor.r, classTierColor.g, classTierColor.b, (int)(155.0f * alpha)));
+			float classSc = fitHudTextScale(titleFont, classTierText, 1.02f * L.hudU * L.uiPref, L.maxBannerW, std::max(lineSlotH * 0.78f, minLineH * 0.9f)) * animFactor;
+			drawHudFittedTextCentered(titleFont, classTierText, L.w * 0.5f, classTy, classSc, L.maxBannerW, std::max(lineSlotH * 0.78f, minLineH * 0.9f), ofColor(classTierColor.r, classTierColor.g, classTierColor.b, fgA), 2, ofColor(0, 0, 0, shadowA), true, ofColor(16, 18, 28, (int)(165.0f * alpha)), ofColor(classTierColor.r, classTierColor.g, classTierColor.b, (int)(155.0f * alpha)));
 		}
 
 		// Show remaining drafts per class (top-right above draft cards, adjacent to instruction text)
