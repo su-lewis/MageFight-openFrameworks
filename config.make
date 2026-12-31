@@ -30,6 +30,7 @@ ifeq ($(OS),Windows_NT)
     PROJECT_LDFLAGS += -Lbin -lsteam_api64 -lfmod
     PROJECT_LDFLAGS += -lzmq
     PROJECT_LDFLAGS += -lbcrypt
+    PROJECT_LDFLAGS += -Wl,--subsystem,windows
 
 else
     # ==========================================

@@ -10755,36 +10755,45 @@ int ofApp::applyDamageWithMitigations(Player & target, int baseDamage, DamageTyp
 			target.health -= remaining;
 		}
 
-		// Standardized Combat Colors
+		// Standardized Combat Colors & Type Labels
 		ofColor dmgColor = ofColor(220, 20, 60); // Physical: Crimson Red
+		std::string dmgLabel = " HP";
 		switch (type) {
 		case DAMAGE_PHYSICAL:
 			dmgColor = ofColor(220, 20, 60); // Crimson Red
+			dmgLabel = " Physical";
 			break;
 		case DAMAGE_PIERCING:
 			dmgColor = ofColor(192, 192, 192); // Silver
+			dmgLabel = " Piercing";
 			break;
 		case DAMAGE_MAGIC:
 			dmgColor = ofColor(148, 0, 211); // Void Purple
+			dmgLabel = " Magic";
 			break;
 		case DAMAGE_ELECTRIC:
 			dmgColor = ofColor(30, 80, 220); // Navy Blue
+			dmgLabel = " Electric";
 			break;
 		case DAMAGE_FIRE:
 			dmgColor = ofColor(255, 120, 0); // Flame Orange
+			dmgLabel = " Fire";
 			break;
 		case DAMAGE_HOLY:
 			dmgColor = ofColor(255, 215, 0); // Radiant Gold
+			dmgLabel = " Holy";
 			break;
 		case DAMAGE_POISON:
 			dmgColor = ofColor(50, 205, 50); // Toxic Green
+			dmgLabel = " Poison";
 			break;
 		default:
 			dmgColor = ofColor::white;
+			dmgLabel = " HP";
 			break;
 		}
 
-		queueFloatingTextVisual(gridToWorld(target.x, target.y), "-" + ofToString(remaining) + " HP", dmgColor);
+		queueFloatingTextVisual(gridToWorld(target.x, target.y), "-" + ofToString(remaining) + dmgLabel, dmgColor);
 
 		if (doubledHoly) {
 			queueFloatingTextVisual(gridToWorld(target.x, target.y) + glm::vec3(0, 2.0f, 0), "x2!", ofColor::yellow);
@@ -18382,7 +18391,36 @@ void ofApp::update() {
 
 	// --- HARDWARE CURSOR UPDATE ---
 	static bool wasCursorHidden = false;
-	bool forceHideCursor = false;
+	static bool wasDraftActiveForCursor = false;
+	static bool hideCursorDuringDraft = false;
+	static uint32_t lastDraftGenForCursor = 0;
+	static int lastDraftPlayerForCursor = -1;
+	static int draftHideMouseX = -1;
+	static int draftHideMouseY = -1;
+
+	const bool draftOverlayActive = (currentState == STATE_DRAFTING && !draftOptions.empty() && !s_draftCardsHidden && !draftAcceptApplied);
+	const int curMouseX = ofGetMouseX();
+	const int curMouseY = ofGetMouseY();
+
+	if (draftOverlayActive) {
+		const bool enteredNewDraft = !wasDraftActiveForCursor
+			|| draftGenerationCounter != lastDraftGenForCursor
+			|| draftPlayerIndex != lastDraftPlayerForCursor;
+		if (enteredNewDraft) {
+			hideCursorDuringDraft = true;
+			draftHideMouseX = curMouseX;
+			draftHideMouseY = curMouseY;
+		} else if (hideCursorDuringDraft && (curMouseX != draftHideMouseX || curMouseY != draftHideMouseY)) {
+			hideCursorDuringDraft = false;
+		}
+	} else {
+		hideCursorDuringDraft = false;
+	}
+	wasDraftActiveForCursor = draftOverlayActive;
+	lastDraftGenForCursor = draftGenerationCounter;
+	lastDraftPlayerForCursor = draftPlayerIndex;
+
+	bool forceHideCursor = hideCursorDuringDraft;
 
 	GLFWwindow * window = (GLFWwindow *)ofGetWindowPtr()->getWindowContext();
 	if (window) {
@@ -20578,7 +20616,8 @@ void ofApp::draw() {
 						? (" (" + std::to_string(readyRematchHumans) + "/" + std::to_string(requiredRematchHumans) + ")")
 						: "";
 					if (s_localRematchOffered) {
-						ofSetColor(35, 140, 45, (int)(255.0f * btnA));
+						ofColor rFill = hovRematch ? ofColor(45, 165, 58) : ofColor(35, 140, 45);
+						ofSetColor(rFill.r, rFill.g, rFill.b, (int)(255.0f * btnA));
 						ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
 						ofNoFill();
 						ofSetLineWidth(2.5f * uiScaleL);
@@ -38069,14 +38108,20 @@ void ofApp::mousePressed(int x, int y, int button) {
 					setupGame();
 					return;
 				} else {
-					if (s_localRematchOffered) return;
-					s_localRematchOffered = true;
 					InputCommandPacket cmd = {};
 					cmd.type = PKT_INPUT_COMMAND;
 					cmd.playerID = myLocalPlayerID;
 					cmd.turnNumber = globalTurnCounter;
 					cmd.commandType = CMD_PSEUDO_ACTION;
-					strncpy(cmd.stringData, "OfferRematch", sizeof(cmd.stringData) - 1);
+					if (s_localRematchOffered) {
+						s_localRematchOffered = false;
+						s_rematchOfferedPlayerIDs.erase(myLocalPlayerID);
+						strncpy(cmd.stringData, "CancelRematch", sizeof(cmd.stringData) - 1);
+					} else {
+						s_localRematchOffered = true;
+						s_rematchOfferedPlayerIDs.insert(myLocalPlayerID);
+						strncpy(cmd.stringData, "OfferRematch", sizeof(cmd.stringData) - 1);
+					}
 					cmd.stringData[sizeof(cmd.stringData) - 1] = '\0';
 					sendInputCommand(cmd, true);
 					return;
@@ -43158,9 +43203,7 @@ void ofApp::startNewTurn() {
 			if (flip == 1) { // Tails: 3 damage
 				startingPlayer.fireHeadsCount = 0;
 				playSfxAtTile(s_sfx.statusBurnTick, startingPlayer.x, startingPlayer.y, 0.58f);
-				int applied = applyDamageWithMitigations(players[currentPlayerIndex], 3, DAMAGE_FIRE, -1);
-				if (applied > 0)
-					queueFloatingTextVisual(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "-" + ofToString(applied) + " Fire", ofColor::red);
+				applyDamageWithMitigations(players[currentPlayerIndex], 3, DAMAGE_FIRE, -1);
 			} else { // Heads: 0 damage, 2 in a row extinguishes
 				startingPlayer.fireHeadsCount++;
 				if (startingPlayer.fireHeadsCount >= 2) {
@@ -43183,11 +43226,8 @@ void ofApp::startNewTurn() {
 			std::vector<int> rawFire;
 			int rollResult = resolveDiceRollDetailed(1, 6, rawFire);
 			playSfxAtTile(s_sfx.statusBurnTick, startingPlayer.x, startingPlayer.y, 0.58f);
-			int applied = applyDamageWithMitigations(players[currentPlayerIndex], rollResult, DAMAGE_FIRE, -1);
+			applyDamageWithMitigations(players[currentPlayerIndex], rollResult, DAMAGE_FIRE, -1);
 			queueVisualDiceRoll(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y) + glm::vec3(0, 1.0f, 0), 1, 6, rawFire, rollResult, PURPOSE_DEBUG, currentPlayerIndex, 1.0f, "Fire Damage Roll");
-
-			if (applied > 0)
-				queueFloatingTextVisual(gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y), "-" + ofToString(applied) + " Fire", ofColor::red);
 
 			if (rollResult == 1 || rollResult == 2) {
 				playSfxAtTile(s_sfx.statusExtinguish, startingPlayer.x, startingPlayer.y, 0.55f);
@@ -43214,7 +43254,6 @@ void ofApp::startNewTurn() {
 		int actualDamage = std::max(0, poisonRoll - startingPlayer.poisonReduction);
 		if (actualDamage > 0) {
 			applyDamageWithMitigations(players[currentPlayerIndex], actualDamage, DAMAGE_POISON, -1);
-			queueFloatingTextVisual(gridToWorld(startingPlayer.x, startingPlayer.y), "-" + ofToString(actualDamage) + " Poison", ofColor::green);
 		} else {
 			queueFloatingTextVisual(gridToWorld(startingPlayer.x, startingPlayer.y), "Poison Fading", ofColor::gray);
 		}
@@ -48993,6 +49032,24 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			break;
 		}
 
+		if (actionName == "CancelRematch") {
+			s_rematchOfferedPlayerIDs.erase((int)cmd.playerID);
+			if (cmd.playerID == (uint32_t)myLocalPlayerID) {
+				s_localRematchOffered = false;
+			} else {
+				bool anyRemote = false;
+				for (int pid : s_rematchOfferedPlayerIDs) {
+					if (pid != myLocalPlayerID) {
+						anyRemote = true;
+						break;
+					}
+				}
+				s_remoteRematchOffered = anyRemote;
+			}
+			addGameLog(getPlayerNameByID(cmd.playerID) + " canceled their rematch offer.");
+			break;
+		}
+
 		if (actionName == "OfferRematch") {
 			s_rematchOfferedPlayerIDs.insert((int)cmd.playerID);
 			if (cmd.playerID == (uint32_t)myLocalPlayerID) {
@@ -49974,9 +50031,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 
 				// Apply Push Damage immediately before displacement
 				int applied = applyDamageWithMitigations(players[magicHandPushedUnitIndex], dmg, DAMAGE_PHYSICAL, currentPlayerIndex);
-				if (applied > 0) {
-					queueFloatingTextVisual(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y), "-" + ofToString(applied) + " Phys", ofColor::red);
-				} else {
+				if (applied <= 0) {
 					queueFloatingTextVisual(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y), "Absorbed", ofColor::gray);
 				}
 
@@ -49985,9 +50040,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					int prePsnHP = players[magicHandPushedUnitIndex].health;
 					if (psnAmt > 0) {
 						int psnApplied = applyDamageWithMitigations(players[magicHandPushedUnitIndex], psnAmt, DAMAGE_POISON, currentPlayerIndex);
-						if (psnApplied > 0) {
-							queueFloatingTextVisual(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y), "-" + ofToString(psnApplied) + " Poison", ofColor::green);
-						} else {
+						if (psnApplied <= 0) {
 							queueFloatingTextVisual(gridToWorld(players[magicHandPushedUnitIndex].x, players[magicHandPushedUnitIndex].y), "Absorbed", ofColor::gray);
 						}
 					}
@@ -51153,7 +51206,6 @@ bool ofApp::processEffectOp(EffectOp & op) {
 
 			if (actualDamage > 0) {
 				applyDamageTo(*target, actualDamage, DAMAGE_POISON, -1);
-				queueFloatingTextVisual(gridToWorld(target->x, target->y), "-" + ofToString(actualDamage) + " Poison", ofColor::green);
 			} else {
 				queueFloatingTextVisual(gridToWorld(target->x, target->y), "Poison Fading", ofColor::gray);
 			}
@@ -51535,7 +51587,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 		if (targetIdx >= 0 && targetIdx < (int)players.size()) {
 			Player & target = players[targetIdx];
 			if (appliedAmt > 0) {
-				queueFloatingTextVisual(gridToWorld(target.x, target.y), "-" + ofToString(appliedAmt) + " Fire", ofColor::red);
+				queueFloatingTextVisual(gridToWorld(target.x, target.y), "-" + ofToString(appliedAmt) + " Fire", ofColor(255, 120, 0));
 			}
 
 			// If they rolled a 1 or 2, the fire goes out naturally!
