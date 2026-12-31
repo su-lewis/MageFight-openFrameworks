@@ -3816,29 +3816,19 @@ static void loadLanguage(const std::string & langCode) {
 	}
 }
 
-std::vector<ofUnicode::range> buildLocRanges() {
-	// OPTIMIZATION (Part 1.3): Only perform the heavy dictionary scan for CJK languages.
-	// Latin languages (English, Spanish, French, German) use standard predictable ranges.
-	if (g_currentLanguage != "zh" && g_currentLanguage != "ja" && g_currentLanguage != "ko") {
-		return {
-			ofUnicode::range { 0x0020, 0x007E }, // Basic Latin (ASCII)
-			ofUnicode::range { 0x00A0, 0x00FF }, // Latin-1 Supplement (Spanish/French Accents)
-			ofUnicode::range { 0x2018, 0x2026 }, // General Punctuation (Smart quotes, ellipses)
-			ofUnicode::range { 0x0100, 0x024F }, // Latin Extended
-			ofUnicode::range { 0x0400, 0x04FF } // Cyrillic
-		};
-	}
-
+static std::vector<ofUnicode::range> buildRangesFromStrings(const std::vector<std::string> & texts, bool includeLatin1 = true) {
 	std::set<char32_t> chars;
 	// Always include standard ASCII
 	for (char32_t c = 32; c <= 126; ++c)
 		chars.insert(c);
+	if (includeLatin1) {
+		for (char32_t c = 0x00A0; c <= 0x00FF; ++c)
+			chars.insert(c);
+	}
 
-	// Scan the entire loaded language dictionary for unique Unicode characters
-	for (const auto & kv : g_locDictionary) {
-		std::string text = kv.second;
+	for (const auto & text : texts) {
 		for (size_t i = 0; i < text.size();) {
-			unsigned char c0 = text[i];
+			unsigned char c0 = static_cast<unsigned char>(text[i]);
 			char32_t u = 0;
 			int len = 1;
 			if (c0 < 0x80) {
@@ -3857,7 +3847,7 @@ std::vector<ofUnicode::range> buildLocRanges() {
 
 			int actualLen = 1;
 			for (int j = 1; j < len && i + j < text.size(); ++j) {
-				u = (u << 6) | (text[i + j] & 0x3F);
+				u = (u << 6) | (static_cast<unsigned char>(text[i + j]) & 0x3F);
 				actualLen++;
 			}
 			chars.insert(u);
@@ -3883,14 +3873,52 @@ std::vector<ofUnicode::range> buildLocRanges() {
 	return ranges;
 }
 
+static bool isNonLatinLanguage(const std::string & langCode) {
+	return (langCode == "zh" || langCode == "ja" || langCode == "ko" || langCode == "ru");
+}
+
+std::vector<ofUnicode::range> buildLocRanges() {
+	// OPTIMIZATION (Part 1.3): Only perform the heavy dictionary scan for CJK/Cyrillic languages.
+	// Latin languages use standard predictable ranges covered by m6x11plus.ttf.
+	if (!isNonLatinLanguage(g_currentLanguage)) {
+		return {
+			ofUnicode::range { 0x0020, 0x007E }, // Basic Latin (ASCII)
+			ofUnicode::range { 0x00A0, 0x00FF }, // Latin-1 Supplement (Spanish/French/German/Portuguese/Italian/Dutch accents)
+			ofUnicode::range { 0x2018, 0x2026 }, // General Punctuation (Smart quotes, ellipses)
+			ofUnicode::range { 0x0100, 0x024F }, // Latin Extended (Polish/Turkish)
+			ofUnicode::range { 0x0400, 0x04FF } // Cyrillic
+		};
+	}
+
+	std::vector<std::string> texts;
+	texts.reserve(g_locDictionary.size() + g_availableLanguageNames.size());
+	for (const auto & kv : g_locDictionary) {
+		texts.push_back(kv.second);
+	}
+	for (const auto & name : g_availableLanguageNames) {
+		texts.push_back(name);
+	}
+	// Also include common UI punctuation like bullet '•' and multiplication '×'
+	texts.push_back("\xE2\x80\xA2\xC3\x97\xE2\x80\x93\xE2\x80\x94\xE2\x80\xA6");
+	return buildRangesFromStrings(texts, true);
+}
+
 static ofTrueTypeFont s_cardTitleFont54;
+static ofTrueTypeFont s_langNameFont;
 
 void ofApp::reloadFonts() {
 	// CRITICAL FPS FIX: Clear the caches so the new font scale/language takes effect!
 	clearTextCaches();
 
-	// If Chinese, use the Chinese font. Otherwise use the standard English/Spanish font.
-	std::string fontPath = (g_currentLanguage == "zh") ? "UI/Fonts/zpix.ttf" : ((g_currentLanguage == "ja" || g_currentLanguage == "ko") ? "UI/Fonts/NotoSansCJK-Regular.ttc" : "UI/Fonts/m6x11plus.ttf");
+	const bool nonLatin = isNonLatinLanguage(g_currentLanguage);
+	std::string fontPath = "UI/Fonts/m6x11plus.ttf";
+	if (nonLatin) {
+		if (g_currentLanguage == "zh" && ofFile("UI/Fonts/zpix.ttf").exists()) {
+			fontPath = "UI/Fonts/zpix.ttf";
+		} else {
+			fontPath = "UI/Fonts/NotoSansCJK-Regular.ttc";
+		}
+	}
 
 	if (!ofFile(fontPath).exists()) {
 		ofLogWarning("Fonts") << "Font missing: " << fontPath << ". Falling back.";
@@ -3902,15 +3930,15 @@ void ofApp::reloadFonts() {
 
 	// 1. UI Font
 	ofTrueTypeFontSettings uiSettings(fontPath, 24);
-	uiSettings.antialiased = false;
+	uiSettings.antialiased = nonLatin;
 	uiSettings.ranges.insert(uiSettings.ranges.end(), customRanges.begin(), customRanges.end());
 	uiFont.load(uiSettings);
 	if (uiFont.isLoaded()) {
-		const_cast<ofTexture &>(uiFont.getFontTexture()).setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
+		const_cast<ofTexture &>(uiFont.getFontTexture()).setTextureMinMagFilter(nonLatin ? GL_LINEAR : GL_NEAREST, nonLatin ? GL_LINEAR : GL_NEAREST);
 		const_cast<ofTexture &>(uiFont.getFontTexture()).setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 	}
 
-	bool isPixelLatinFont = (g_currentLanguage != "zh" && g_currentLanguage != "ja" && g_currentLanguage != "ko");
+	bool isPixelLatinFont = !nonLatin;
 
 	// 2. Card Effect Font (exact 2x native 18px multiple of m6x11plus at 72 DPI)
 	ofTrueTypeFontSettings cardEffectSettings(fontPath, isPixelLatinFont ? 36 : 22);
@@ -3925,13 +3953,13 @@ void ofApp::reloadFonts() {
 
 	// 3. Title Font (exact 3x native 18px multiple of m6x11plus at 72 DPI)
 	ofTrueTypeFontSettings titleSettings(fontPath, isPixelLatinFont ? 54 : 40);
-	titleSettings.antialiased = false;
+	titleSettings.antialiased = !isPixelLatinFont;
 	if (isPixelLatinFont) titleSettings.dpi = 72;
 	titleSettings.ranges.insert(titleSettings.ranges.end(), customRanges.begin(), customRanges.end());
 	titleFont.load(titleSettings);
 
 	if (titleFont.isLoaded()) {
-		const_cast<ofTexture &>(titleFont.getFontTexture()).setTextureMinMagFilter(GL_NEAREST, GL_NEAREST);
+		const_cast<ofTexture &>(titleFont.getFontTexture()).setTextureMinMagFilter(nonLatin ? GL_LINEAR : GL_NEAREST, nonLatin ? GL_LINEAR : GL_NEAREST);
 		const_cast<ofTexture &>(titleFont.getFontTexture()).setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 	}
 
@@ -3945,6 +3973,24 @@ void ofApp::reloadFonts() {
 		if (s_cardTitleFont54.isLoaded()) {
 			const_cast<ofTexture &>(s_cardTitleFont54.getFontTexture()).setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
 			const_cast<ofTexture &>(s_cardTitleFont54.getFontTexture()).setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+		}
+	} else {
+		// CRITICAL: Clear Latin-only card font so CJK/Cyrillic cards fall back to titleFont/cardEffectFont!
+		s_cardTitleFont54 = ofTrueTypeFont();
+	}
+
+	// 5. Dedicated lightweight font for rendering ALL native language names in the Options stepper
+	if (!s_langNameFont.isLoaded() && ofFile("UI/Fonts/NotoSansCJK-Regular.ttc").exists()) {
+		std::vector<std::string> langNames = g_availableLanguageNames;
+		langNames.push_back("Language: ");
+		std::vector<ofUnicode::range> langRanges = buildRangesFromStrings(langNames, true);
+		ofTrueTypeFontSettings langSettings("UI/Fonts/NotoSansCJK-Regular.ttc", 24);
+		langSettings.antialiased = true;
+		langSettings.ranges.insert(langSettings.ranges.end(), langRanges.begin(), langRanges.end());
+		s_langNameFont.load(langSettings);
+		if (s_langNameFont.isLoaded()) {
+			const_cast<ofTexture &>(s_langNameFont.getFontTexture()).setTextureMinMagFilter(GL_LINEAR, GL_LINEAR);
+			const_cast<ofTexture &>(s_langNameFont.getFontTexture()).setTextureWrap(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 		}
 	}
 }
@@ -21389,11 +21435,11 @@ void ofApp::draw2DMenuBackground() {
 		};
 
 		BookmarkTabDef tabs[5] = {
-			{ 0, 0, 0.0f * srcRowH, s_bookmarkVersus, "Online" },
-			{ 1, 1, 1.0f * srcRowH, s_bookmarkSolo, "Solo" },
-			{ 2, 2, 2.0f * srcRowH, s_bookmarkRules, "Guide" },
-			{ 3, 4, 4.0f * srcRowH, s_bookmarkSettings, "Options" },
-			{ 4, 5, 5.0f * srcRowH, s_bookmarkQuit, "Menu" }
+			{ 0, 0, 0.0f * srcRowH, s_bookmarkVersus, _L("UI_BM_ONLINE", "Online") },
+			{ 1, 1, 1.0f * srcRowH, s_bookmarkSolo, _L("UI_BM_SOLO", "Solo") },
+			{ 2, 2, 2.0f * srcRowH, s_bookmarkRules, _L("UI_BM_GUIDE", "Guide") },
+			{ 3, 4, 4.0f * srcRowH, s_bookmarkSettings, _L("UI_BM_OPTIONS", "Options") },
+			{ 4, 5, 5.0f * srcRowH, s_bookmarkQuit, _L("UI_BM_MENU", "Menu") }
 		};
 
 		// Hitboxes: Left edge is permanently fixed at getBookmarkAnchorLeftX(row), width matches current frame
@@ -21928,7 +21974,7 @@ void ofApp::drawMainMenu() {
 
 	float plaqueTextMaxW = std::max(20.0f, rankPlaque.width - (crestXOffset + crestR + std::max(6.0f, 8.0f * u)) * 2.0f);
 	std::string rankLine = rank.first;
-	std::string metaLine = "Lv." + std::to_string(localLvl) + "  •  " + std::to_string(displayElo) + " ELO";
+	std::string metaLine = _L("UI_MM_LEVEL_SHORT", "Lv.") + std::to_string(localLvl) + "  •  " + std::to_string(displayElo) + " ELO";
 
 	float rankScale = computeFitScale(rankLine, 1.15f * u * uiPref, plaqueTextMaxW, badgeH * 0.42f);
 	float metaScale = computeFitScale(metaLine, 0.85f * u * uiPref, plaqueTextMaxW, badgeH * 0.30f);
@@ -21952,7 +21998,7 @@ void ofApp::drawMainMenu() {
 	// Header section ("GRIMOIRE") with flanking filigree rule
 	float headerTop = pa.rightPage.y + std::max(10.0f, 16.0f * u);
 	float headerH = std::clamp(pa.rightPage.height * 0.11f, 20.0f, 56.0f);
-	std::string headerTitle = "GRIMOIRE";
+	std::string headerTitle = _L("UI_MM_GRIMOIRE", "GRIMOIRE");
 	float headerScale = computeFitScale(headerTitle, 1.40f * u * uiPref, rightW * 0.82f, headerH * 0.78f);
 	drawFittedTextCentered(headerTitle, rCenterX, headerTop + headerH * 0.38f, headerScale, ink, 0);
 
@@ -21961,7 +22007,7 @@ void ofApp::drawMainMenu() {
 
 	// Subtle footer ornament on right page
 	float rightFooterY = pa.rightPage.getBottom() - std::max(12.0f, 18.0f * u);
-	std::string rightFooterHint = "Select a chapter";
+	std::string rightFooterHint = _L("UI_MM_SELECT_CHAPTER", "Select a chapter");
 	float hintScale = computeFitScale(rightFooterHint, 0.70f * u * uiPref, rightW * 0.85f, std::clamp(pa.rightPage.height * 0.055f, 10.0f, 28.0f));
 	drawFittedTextCentered(rightFooterHint, rCenterX, rightFooterY, hintScale, ofColor(inkMuted, 175));
 
@@ -21998,10 +22044,10 @@ void ofApp::drawMainMenu() {
 	};
 
 	MenuBtnStyle menuBtns[4] = {
-		{ &s_mainMenuMapEditorBtn, "Map Editor", "Forge & manage arenas", ofColor(42, 108, 128), ofColor(218, 232, 226) },
-		{ &s_mainMenuCustomisationBtn, "Customisation", "Skins, cloaks & style", ofColor(112, 58, 138), ofColor(232, 218, 232) },
-		{ &s_mainMenuReplaysBtn, "Replays", "Review past duels", ofColor(156, 106, 36), ofColor(244, 230, 194) },
-		{ &mainMenuQuitButton, "Quit Game", "Close the grimoire", crimson, ofColor(238, 206, 198) }
+		{ &s_mainMenuMapEditorBtn, _L("UI_MM_MAP_EDITOR", "Map Editor"), _L("UI_MM_MAP_EDITOR_SUB", "Forge & manage arenas"), ofColor(42, 108, 128), ofColor(218, 232, 226) },
+		{ &s_mainMenuCustomisationBtn, _L("UI_BTN_CUSTOM", "Customisation"), _L("UI_MM_CUSTOM_SUB", "Skins, cloaks & style"), ofColor(112, 58, 138), ofColor(232, 218, 232) },
+		{ &s_mainMenuReplaysBtn, _L("UI_MM_REPLAYS", "Replays"), _L("UI_MM_REPLAYS_SUB", "Review past duels"), ofColor(156, 106, 36), ofColor(244, 230, 194) },
+		{ &mainMenuQuitButton, _L("UI_BTN_QUIT", "Quit Game"), _L("UI_MM_QUIT_SUB", "Close the grimoire"), crimson, ofColor(238, 206, 198) }
 	};
 
 	// Precompute exact horizontal margins used inside each button so text never touches the gem or hover chevron
@@ -22127,23 +22173,58 @@ void ofApp::drawSettingsMenu() {
 	float rowGap = std::clamp(leftAvail * 0.028f, 3.0f, 9.0f);
 	float btnH = std::clamp((leftAvail - rowGap * (leftRows - 1)) / (float)leftRows, 18.0f, 52.0f);
 
-	drawBookSectionHeaderBar(uiFont, "OPTIONS", leftX, rowW, lY, titleH, u, uiPref, kBookCrimson, true);
+	drawBookSectionHeaderBar(uiFont, _L("UI_SET_TITLE", "OPTIONS"), leftX, rowW, lY, titleH, u, uiPref, kBookCrimson, true);
 	lY += std::max(2.0f, 4.0f * u);
 
 	// --- VIDEO SECTION ---
-	drawBookSectionHeaderBar(uiFont, "VIDEO", leftX, rowW, lY, secH, u, uiPref, ofColor(42, 108, 128), false);
+	drawBookSectionHeaderBar(uiFont, _L("UI_SET_VIDEO", "VIDEO"), leftX, rowW, lY, secH, u, uiPref, ofColor(42, 108, 128), false);
 
 	// 1. Language selector
-	std::string langLabel = "Language: " + g_availableLanguageNames[g_currentLanguageIndex];
-	drawBookStyledStepperRow(uiFont, langLabel, settingsLangLeftButton, settingsLangRightButton, leftX, rowW, lY, btnH, u, uiPref, mx, my);
+	{
+		std::string langPrefix = _L("UI_SETTING_LANG", "Language") + ": ";
+		const std::string & langCode = g_availableLanguageCodes[g_currentLanguageIndex];
+		const std::string & langNativeName = g_availableLanguageNames[g_currentLanguageIndex];
+		bool nameNeedsCJKFont = isNonLatinLanguage(langCode) && !isNonLatinLanguage(g_currentLanguage);
+		if (nameNeedsCJKFont && s_langNameFont.isLoaded()) {
+			drawBookStyledStepperRow(uiFont, "", settingsLangLeftButton, settingsLangRightButton, leftX, rowW, lY, btnH, u, uiPref, mx, my);
+			float arrowW = std::clamp(btnH * 0.95f, 18.0f, 48.0f);
+			float availW = std::max(16.0f, rowW - arrowW * 2.0f - 10.0f);
+			float pSc = fitBookTextScale(uiFont, langPrefix, 1.00f * u * uiPref, availW * 0.55f, btnH * 0.72f);
+			float pW = uiFont.stringWidth(langPrefix) * pSc;
+			float nSc = fitBookTextScale(s_langNameFont, langNativeName, 0.92f * u * uiPref, std::max(12.0f, availW - pW), btnH * 0.72f);
+			float nW = s_langNameFont.stringWidth(langNativeName) * nSc;
+			float totalW = pW + nW;
+			float startX = leftX + (rowW - totalW) * 0.5f;
+			float cy = lY + btnH * 0.5f;
+			drawBookTextFittedLeft(uiFont, langPrefix, startX, cy, pSc, kBookInk);
+			drawBookTextFittedLeft(s_langNameFont, langNativeName, startX + pW, cy, nSc, kBookInk);
+		} else if (isNonLatinLanguage(langCode) && s_langNameFont.isLoaded()) {
+			// Also use s_langNameFont if we're in a non-Latin language so native names always render cleanly
+			drawBookStyledStepperRow(uiFont, "", settingsLangLeftButton, settingsLangRightButton, leftX, rowW, lY, btnH, u, uiPref, mx, my);
+			float arrowW = std::clamp(btnH * 0.95f, 18.0f, 48.0f);
+			float availW = std::max(16.0f, rowW - arrowW * 2.0f - 10.0f);
+			float pSc = fitBookTextScale(uiFont, langPrefix, 0.96f * u * uiPref, availW * 0.58f, btnH * 0.72f);
+			float pW = uiFont.stringWidth(langPrefix) * pSc;
+			float nSc = fitBookTextScale(s_langNameFont, langNativeName, 0.92f * u * uiPref, std::max(12.0f, availW - pW), btnH * 0.72f);
+			float nW = s_langNameFont.stringWidth(langNativeName) * nSc;
+			float totalW = pW + nW;
+			float startX = leftX + (rowW - totalW) * 0.5f;
+			float cy = lY + btnH * 0.5f;
+			drawBookTextFittedLeft(uiFont, langPrefix, startX, cy, pSc, kBookInk);
+			drawBookTextFittedLeft(s_langNameFont, langNativeName, startX + pW, cy, nSc, kBookInk);
+		} else {
+			std::string langLabel = langPrefix + langNativeName;
+			drawBookStyledStepperRow(uiFont, langLabel, settingsLangLeftButton, settingsLangRightButton, leftX, rowW, lY, btnH, u, uiPref, mx, my);
+		}
+	}
 	lY += btnH + rowGap;
 
 	// 2. Display mode (Fullscreen / Borderless / Windowed)
-	std::string winModeStr = (g_windowModeState == 1) ? "Fullscreen" : ((g_windowModeState == 2) ? "Borderless" : "Windowed");
+	std::string winModeStr = (g_windowModeState == 1) ? _L("UI_SET_FULLSCREEN", "Fullscreen") : ((g_windowModeState == 2) ? _L("UI_SET_BORDERLESS", "Borderless") : _L("UI_SET_WINDOWED", "Windowed"));
 	settingsFullscreenButton.set(leftX, lY, rowW, btnH);
 	drawBookCard(settingsFullscreenButton, u, settingsFullscreenButton.inside(mx, my), false, kBookGold);
 	{
-		std::string dispTxt = "Display: " + winModeStr;
+		std::string dispTxt = _L("UI_SET_DISPLAY", "Display") + ": " + winModeStr;
 		float sc = fitBookTextScale(uiFont, dispTxt, 0.88f * u * uiPref, std::max(16.0f, rowW - 12.0f), btnH * 0.68f);
 		drawBookTextFittedCentered(uiFont, dispTxt, settingsFullscreenButton.getCenter().x, settingsFullscreenButton.getCenter().y, sc, kBookInk);
 	}
@@ -22152,7 +22233,7 @@ void ofApp::drawSettingsMenu() {
 	// 3. Framerate Preset selector (when VSync is OFF)
 	if (!settingsUseVSync) {
 		int curFps = s_fpsPresets[std::clamp(s_currentFpsIndex, 0, (int)s_fpsPresets.size() - 1)];
-		std::string fpsTxt = (curFps == 0) ? "Max FPS: Unlimited" : ("Max FPS: " + std::to_string(curFps));
+		std::string fpsTxt = (curFps == 0) ? (_L("UI_SET_MAX_FPS", "Max FPS") + ": " + _L("UI_SET_UNLIMITED", "Unlimited")) : (_L("UI_SET_MAX_FPS", "Max FPS") + ": " + std::to_string(curFps));
 		drawBookStyledStepperRow(uiFont, fpsTxt, settingsFpsLeftBtn, settingsFpsRightBtn, leftX, rowW, lY, btnH, u, uiPref, mx, my);
 		lY += btnH + rowGap;
 	} else {
@@ -22161,11 +22242,11 @@ void ofApp::drawSettingsMenu() {
 	}
 
 	// 4. VSync toggle
-	drawBookStyledToggleRow(uiFont, std::string("VSync: ") + (settingsUseVSync ? "ON" : "OFF"), settingsVSyncBox, leftX, rowW, lY, btnH, u, uiPref, mx, my, settingsUseVSync);
+	drawBookStyledToggleRow(uiFont, std::string("VSync: ") + (settingsUseVSync ? _L("UI_SET_ON", "ON") : _L("UI_SET_OFF", "OFF")), settingsVSyncBox, leftX, rowW, lY, btnH, u, uiPref, mx, my, settingsUseVSync);
 	lY += btnH + std::max(6.0f, 10.0f * u);
 
 	// --- AUDIO SECTION ---
-	drawBookSectionHeaderBar(uiFont, "AUDIO", leftX, rowW, lY, secH, u, uiPref, ofColor(156, 106, 36), false);
+	drawBookSectionHeaderBar(uiFont, _L("UI_SET_AUDIO", "AUDIO"), leftX, rowW, lY, secH, u, uiPref, ofColor(156, 106, 36), false);
 
 	auto drawBookAudioStepper = [&](ofRectangle & leftB, ofRectangle & rightB, const std::string & label, float val) {
 		std::string txt = label + ": " + std::to_string((int)std::round(val * 100.0f)) + "%";
@@ -22173,9 +22254,9 @@ void ofApp::drawSettingsMenu() {
 		lY += btnH + rowGap;
 	};
 
-	drawBookAudioStepper(settingsAudioMasterLeftBtn, settingsAudioMasterRightBtn, "Master", settingsMasterVolume);
-	drawBookAudioStepper(settingsAudioVolumeLeftBtn, settingsAudioVolumeRightBtn, "Music", settingsMenuVolume);
-	drawBookAudioStepper(settingsAudioSfxLeftBtn, settingsAudioSfxRightBtn, "Effects", settingsSfxVolume);
+	drawBookAudioStepper(settingsAudioMasterLeftBtn, settingsAudioMasterRightBtn, _L("UI_SET_MASTER", "Master"), settingsMasterVolume);
+	drawBookAudioStepper(settingsAudioVolumeLeftBtn, settingsAudioVolumeRightBtn, _L("UI_SET_MUSIC", "Music"), settingsMenuVolume);
+	drawBookAudioStepper(settingsAudioSfxLeftBtn, settingsAudioSfxRightBtn, _L("UI_SET_EFFECTS", "Effects"), settingsSfxVolume);
 
 	// =========================================================================
 	// RIGHT PAGE: GAMEPLAY & CONTROLS
@@ -22185,22 +22266,22 @@ void ofApp::drawSettingsMenu() {
 	float rY = pa.rightPage.y + topPad;
 
 	// --- GAMEPLAY SECTION ---
-	drawBookSectionHeaderBar(uiFont, "GAMEPLAY", rightX, rightW, rY, secH, u, uiPref, ofColor(112, 58, 138), false);
+	drawBookSectionHeaderBar(uiFont, _L("UI_SET_GAMEPLAY", "GAMEPLAY"), rightX, rightW, rY, secH, u, uiPref, ofColor(112, 58, 138), false);
 
-	const char * hpModes[] = { "In-World HP: Always", "In-World HP: Hover", "In-World HP: Off" };
+	std::string hpModes[3] = { _L("UI_SET_HP_ALWAYS", "In-World HP: Always"), _L("UI_SET_HP_HOVER", "In-World HP: Hover"), _L("UI_SET_HP_OFF", "In-World HP: Off") };
 	drawBookStyledStepperRow(uiFont, hpModes[std::clamp(settingsInWorldHPMode, 0, 2)], settingsInWorldHPLeftBtn, settingsInWorldHPRightBtn, rightX, rightW, rY, btnH, u, uiPref, mx, my);
 	rY += btnH + rowGap;
 
-	std::string scaleTxt = "UI Scale: " + std::to_string((int)std::round(settingsUIScale * 100.0f)) + "%";
+	std::string scaleTxt = _L("UI_SET_UI_SCALE", "UI Scale") + ": " + std::to_string((int)std::round(settingsUIScale * 100.0f)) + "%";
 	drawBookStyledStepperRow(uiFont, scaleTxt, settingsUIScaleLeftBtn, settingsUIScaleRightBtn, rightX, rightW, rY, btnH, u, uiPref, mx, my);
 	rY += btnH + rowGap;
 
-	std::string moveModeTxt = s_settingsOneTileMove ? "Movement: 1-Tile" : "Movement: Path";
+	std::string moveModeTxt = s_settingsOneTileMove ? _L("UI_SET_MOVE_1TILE", "Movement: 1-Tile") : _L("UI_SET_MOVE_PATH", "Movement: Path");
 	drawBookStyledStepperRow(uiFont, moveModeTxt, s_settingsMoveModeLeftBtn, s_settingsMoveModeRightBtn, rightX, rightW, rY, btnH, u, uiPref, mx, my);
 	rY += btnH + std::max(6.0f, 10.0f * u);
 
 	// --- CONTROLS REFERENCE TABLE ---
-	drawBookSectionHeaderBar(uiFont, "CONTROLS", rightX, rightW, rY, secH, u, uiPref, kBookCrimson, false);
+	drawBookSectionHeaderBar(uiFont, _L("UI_SET_CONTROLS", "CONTROLS"), rightX, rightW, rY, secH, u, uiPref, kBookCrimson, false);
 
 	std::vector<std::pair<std::string, std::string>> keys = {
 		{ "Left Click", "Play cards / Move unit" },
@@ -22850,7 +22931,7 @@ void ofApp::drawSingleplayerMenu() {
 
 	// 3. Map Selector & Modifiers
 	float secH = std::clamp(pa.rightPage.height * 0.070f, 18.0f, 34.0f);
-	drawBookSectionHeaderBar(uiFont, "MAP & MODIFIERS", rightX, rightW, rY, secH, u, uiPref, kBookGold, false);
+	drawBookSectionHeaderBar(uiFont, _L("UI_SP_MAP_MODS", "MAP & MODIFIERS"), rightX, rightW, rY, secH, u, uiPref, kBookGold, false);
 
 	float modAvail = std::max(60.0f, actionBtnY - 6.0f - rY);
 	float modGap = std::clamp(modAvail * 0.045f, 3.0f, 7.0f);
@@ -22858,12 +22939,12 @@ void ofApp::drawSingleplayerMenu() {
 
 	// Map: < Default >
 	s_soloMapBtn.set(rightX, rY, rightW, modBtnH);
-	std::string mapLabel = "Map: " + s_availableMaps[std::clamp(s_soloMapIndex, 0, (int)s_availableMaps.size() - 1)];
+	std::string mapLabel = _L("UI_SP_MAP", "Map") + ": " + s_availableMaps[std::clamp(s_soloMapIndex, 0, (int)s_availableMaps.size() - 1)];
 	drawBookStyledStepperRow(uiFont, mapLabel, s_soloMapLeftBtn, s_soloMapRightBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my);
 	rY += (modBtnH + modGap);
 
 	float halfModW = (rightW - 6.0f) * 0.5f;
-	drawBookStyledToggleRow(uiFont, s_soloModFoW ? "Fog: ON" : "Fog: OFF", s_soloModFoWBtn, rightX, halfModW, rY, modBtnH, u, uiPref, mx, my, s_soloModFoW);
+	drawBookStyledToggleRow(uiFont, _L("UI_SP_FOG", "Fog") + ": " + (s_soloModFoW ? _L("UI_SET_ON", "ON") : _L("UI_SET_OFF", "OFF")), s_soloModFoWBtn, rightX, halfModW, rY, modBtnH, u, uiPref, mx, my, s_soloModFoW);
 
 	s_soloModCustomHpBtn.set(rightX + halfModW + 6.0f, rY, halfModW, modBtnH);
 	std::string hpStr = s_soloModCustomHp ? (std::to_string(s_soloCustomStartingMaxHP) + " HP") : "HP: 15";
@@ -22877,14 +22958,14 @@ void ofApp::drawSingleplayerMenu() {
 	rY += (modBtnH + modGap);
 
 	s_soloModExpBalBtn.set(rightX, rY, rightW, modBtnH);
-	drawBookStyledStepperRow(uiFont, s_soloModExpBal ? "Rules: Rebalanced" : "Rules: Classic", s_soloModRulesLeftBtn, s_soloModRulesRightBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my);
+	drawBookStyledStepperRow(uiFont, s_soloModExpBal ? _L("UI_SP_RULES_REBAL", "Rules: Rebalanced") : _L("UI_SP_RULES_CLASSIC", "Rules: Classic"), s_soloModRulesLeftBtn, s_soloModRulesRightBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my);
 	rY += (modBtnH + modGap);
 
-	drawBookStyledToggleRow(uiFont, s_soloModSuddenDeath ? "Sudden Death (T40): ON" : "Sudden Death (T40): OFF", s_soloModSuddenDeathBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my, s_soloModSuddenDeath);
+	drawBookStyledToggleRow(uiFont, _L("UI_SP_SUDDEN_DEATH", "Sudden Death (T40)") + ": " + (s_soloModSuddenDeath ? _L("UI_SET_ON", "ON") : _L("UI_SET_OFF", "OFF")), s_soloModSuddenDeathBtn, rightX, rightW, rY, modBtnH, u, uiPref, mx, my, s_soloModSuddenDeath);
 
 	// 4. Bottom Action Button: Start Game
 	s_soloStartBtn.set(rightX, actionBtnY, rightW, actionBtnH);
-	drawBookActionButton(uiFont, "Start Game", s_soloStartBtn, u, uiPref, mx, my, ofColor(42, 128, 52), true, 1.12f);
+	drawBookActionButton(uiFont, _L("UI_LOBBY_START", "Start Game"), s_soloStartBtn, u, uiPref, mx, my, ofColor(42, 128, 52), true, 1.12f);
 }
 
 static int s_customWizardModelIdx = 0;
@@ -22912,7 +22993,7 @@ void ofApp::drawCustomisationState() {
 	float leftW = pa.leftPage.width - 16.0f;
 	float lY = pa.leftPage.y + 24.0f * bs;
 
-	drawBookSectionUnderline(uiFont, "CUSTOMISATION", leftX, lY, hdrSc, bodySc, leftW * 0.65f, ink);
+	drawBookSectionUnderline(uiFont, _L("UI_BTN_CUSTOM", "CUSTOMISATION"), leftX, lY, hdrSc, bodySc, leftW * 0.65f, ink);
 	lY += 2.0f;
 
 	int curLvl = getEffectiveLocalLevel(steamManager);
@@ -23426,7 +23507,7 @@ void ofApp::drawMultiplayerMenu() {
 	float titleH = std::clamp(pa.leftPage.height * 0.105f, 20.0f, 54.0f);
 	float secH = std::clamp(pa.leftPage.height * 0.072f, 16.0f, 36.0f);
 
-	drawBookSectionHeaderBar(uiFont, "ONLINE VERSUS", leftX, leftW, lY, titleH, u, uiPref, ofColor(42, 108, 128), true);
+	drawBookSectionHeaderBar(uiFont, _L("UI_ONLINE_TITLE", "ONLINE VERSUS"), leftX, leftW, lY, titleH, u, uiPref, ofColor(42, 108, 128), true);
 
 	// Heraldic Profile Card with Avatar, Player Name, Rank & ELO
 	int curElo = steamManager.getLocalElo();
@@ -62546,7 +62627,15 @@ void ofApp::loadSettings() {
 
 		g_currentLanguageIndex = json.value("languageIndex", 0);
 		if (g_currentLanguageIndex < 0 || g_currentLanguageIndex >= (int)g_availableLanguageCodes.size()) g_currentLanguageIndex = 0;
-		loadLanguage(g_availableLanguageCodes[g_currentLanguageIndex]);
+		{
+			std::string prevLang = g_currentLanguage;
+			loadLanguage(g_availableLanguageCodes[g_currentLanguageIndex]);
+			if (!headless && g_currentLanguage != prevLang) {
+				reloadFonts();
+				g_cardsNeedTranslationRebuild = true;
+				g_languageChangedTime = ofGetElapsedTimef();
+			}
+		}
 
 		if (json.contains("keyBindings") && json["keyBindings"].is_array()) {
 			settingsKeyBindings.clear();
@@ -63864,7 +63953,7 @@ void ofApp::drawEncyclopediaState() {
 
 	float toggleH = std::clamp(pa.leftPage.height * 0.068f, 20.0f, 40.0f);
 	s_guideModeRowRect.set(navAreaX, navAreaY, navAreaW, toggleH);
-	std::string modeLabel = s_guideRebalancedMode ? "Mode: Rebalanced" : "Mode: Classic";
+	std::string modeLabel = s_guideRebalancedMode ? _L("UI_GUIDE_MODE_REBAL", "Mode: Rebalanced") : _L("UI_GUIDE_MODE_CLASSIC", "Mode: Classic");
 	drawBookStyledStepperRow(uiFont, modeLabel, s_guideModeLeftBtn, s_guideModeRightBtn, navAreaX, navAreaW, navAreaY, toggleH, u, uiPref, mx, my);
 	if (s_guideRebalancedMode) {
 		// Subtle warm gold trim to reinforce Rebalanced mode is active
@@ -66204,39 +66293,39 @@ void ofApp::drawPauseMenu() {
 	drawBookSectionUnderline(uiFont, _L("UI_PAUSE_TITLE", "PAUSED"), leftX, lY, hdrSc, bodySc, leftW * 0.60f, ink);
 	lY += 4.0f * bs;
 
-	std::string modeStr = isReplayMode ? "Mode: Replay" : (isMultiplayer ? "Mode: Online Duel" : (isVsAI ? "Mode: Versus Bot" : "Mode: Local Versus"));
+	std::string modeStr = isReplayMode ? _L("UI_PAUSE_MODE_REPLAY", "Mode: Replay") : (isMultiplayer ? _L("UI_PAUSE_MODE_ONLINE", "Mode: Online Duel") : (isVsAI ? _L("UI_PAUSE_MODE_BOT", "Mode: Versus Bot") : _L("UI_PAUSE_MODE_LOCAL", "Mode: Local Versus")));
 	drawPixelTextBaseline(uiFont, modeStr, leftX + 4.0f, lY, bodySc, ink);
 	lY += 26.0f * bs;
 
-	std::string turnStr = "Turn Cycle: " + std::to_string(globalTurnCounter);
+	std::string turnStr = _L("UI_PAUSE_TURN_CYCLE", "Turn Cycle") + ": " + std::to_string(globalTurnCounter);
 	drawPixelTextBaseline(uiFont, turnStr, leftX + 4.0f, lY, bodySc, ink);
 	lY += 26.0f * bs;
 
 	if (currentPlayerIndex >= 0 && currentPlayerIndex < (int)players.size()) {
-		std::string actStr = "Active: " + getPlayerDisplayName(currentPlayerIndex);
+		std::string actStr = _L("UI_PAUSE_ACTIVE", "Active") + ": " + getPlayerDisplayName(currentPlayerIndex);
 		drawPixelTextBaseline(uiFont, actStr, leftX + 4.0f, lY, bodySc, ofColor(120, 40, 20));
 		lY += 26.0f * bs;
 	}
 
-	std::string seedStr = "Seed: " + std::to_string(currentMapSeed);
+	std::string seedStr = _L("UI_PAUSE_SEED", "Seed") + ": " + std::to_string(currentMapSeed);
 	drawPixelTextBaseline(uiFont, seedStr, leftX + 4.0f, lY, bodySc, ofColor(90, 85, 80));
 	lY += 34.0f * bs;
 
-	drawBookSectionUnderline(uiFont, "ACTIVE RULES", leftX, lY, subSc, bodySc, leftW * 0.60f, ink);
+	drawBookSectionUnderline(uiFont, _L("UI_PAUSE_ACTIVE_RULES", "ACTIVE RULES"), leftX, lY, subSc, bodySc, leftW * 0.60f, ink);
 	lY -= 6.0f;
 
 	std::vector<std::string> modLines;
-	if (g_modifierFogOfWar) modLines.push_back("- Fog: ON");
+	if (g_modifierFogOfWar) modLines.push_back("- " + _L("UI_SP_FOG", "Fog") + ": " + _L("UI_SET_ON", "ON"));
 	if (g_modifierCustomMaxHP) modLines.push_back("- Starting HP: " + std::to_string(g_customStartingMaxHP));
-	if (g_modifierExperimentalBalancing) modLines.push_back("- Rebalanced Mode: ON");
-	if (modLines.empty()) modLines.push_back("- Standard Rules");
+	if (g_modifierExperimentalBalancing) modLines.push_back("- " + _L("UI_SP_RULES_REBAL", "Rebalanced Mode: ON"));
+	if (modLines.empty()) modLines.push_back(_L("UI_PAUSE_STANDARD_RULES", "- Standard Rules"));
 
 	for (const auto & ml : modLines) {
 		drawPixelTextBaseline(uiFont, ml, leftX + 4.0f, lY, bodySc, ink);
 		lY += 24.0f * bs;
 	}
 
-	drawPixelTextCentered(uiFont, "Press ESC to Resume", pa.leftPage.getCenter().x, pa.leftPage.getBottom() - 10.0f * bs, 0.85f * bs, ofColor(105, 100, 95));
+	drawPixelTextCentered(uiFont, _L("UI_PAUSE_ESC_RESUME", "Press ESC to Resume"), pa.leftPage.getCenter().x, pa.leftPage.getBottom() - 10.0f * bs, 0.85f * bs, ofColor(105, 100, 95));
 
 	// =========================================================================
 	// RIGHT PAGE: PAUSE ACTIONS (Resume, Offer Draw, Forfeit/Restart, Quit)
@@ -66245,7 +66334,7 @@ void ofApp::drawPauseMenu() {
 	float rightW = pa.rightPage.width - 24.0f;
 	float rY = pa.rightPage.y + 24.0f * bs;
 
-	drawBookSectionUnderline(uiFont, "MATCH MENU", rightX, rY, hdrSc, bodySc, rightW * 0.65f, ink);
+	drawBookSectionUnderline(uiFont, _L("UI_PAUSE_MATCH_MENU", "MATCH MENU"), rightX, rY, hdrSc, bodySc, rightW * 0.65f, ink);
 	rY -= 4.0f;
 
 	bool showDrawRow = (isMultiplayer && !g_isSpectator);
@@ -66280,16 +66369,16 @@ void ofApp::drawPauseMenu() {
 	// 2. Offer Draw (Online Multiplayer only)
 	if (showDrawRow) {
 		if (g_isGameOver) {
-			drawBookBtn(g_pauseMenuDrawButton, curY, rightX, rightW, "Offer Draw", "pm_draw_off", ofColor(90, 85, 80, 20), ofColor(90, 85, 80, 20), ink, false);
+			drawBookBtn(g_pauseMenuDrawButton, curY, rightX, rightW, _L("UI_PAUSE_OFFER_DRAW", "Offer Draw"), "pm_draw_off", ofColor(90, 85, 80, 20), ofColor(90, 85, 80, 20), ink, false);
 		} else if (g_drawOfferPlayerID == -1) {
-			drawBookBtn(g_pauseMenuDrawButton, curY, rightX, rightW, "Offer Draw", "pm_draw");
+			drawBookBtn(g_pauseMenuDrawButton, curY, rightX, rightW, _L("UI_PAUSE_OFFER_DRAW", "Offer Draw"), "pm_draw");
 		} else if (g_drawOfferPlayerID == myLocalPlayerID) {
-			drawBookBtn(g_pauseMenuDrawButton, curY, rightX, rightW, "Cancel Draw Offer", "pm_draw_cancel", ofColor(160, 110, 30, 35), ofColor(160, 110, 30, 60));
+			drawBookBtn(g_pauseMenuDrawButton, curY, rightX, rightW, _L("UI_PAUSE_CANCEL_DRAW", "Cancel Draw Offer"), "pm_draw_cancel", ofColor(160, 110, 30, 35), ofColor(160, 110, 30, 60));
 		} else {
 			g_pauseMenuDrawButton.set(0, 0, 0, 0);
 			float halfW = (rightW - 10.0f) * 0.5f;
-			drawBookBtn(g_pauseMenuDrawYesButton, curY, rightX, halfW, "Accept Draw", "pm_draw_yes", ofColor(30, 120, 40, 35), ofColor(30, 120, 40, 60));
-			drawBookBtn(g_pauseMenuDrawNoButton, curY, rightX + halfW + 10.0f, halfW, "Decline", "pm_draw_no", ofColor(150, 40, 40, 30), ofColor(150, 40, 40, 55), ofColor(140, 30, 30));
+			drawBookBtn(g_pauseMenuDrawYesButton, curY, rightX, halfW, _L("UI_PAUSE_ACCEPT_DRAW", "Accept Draw"), "pm_draw_yes", ofColor(30, 120, 40, 35), ofColor(30, 120, 40, 60));
+			drawBookBtn(g_pauseMenuDrawNoButton, curY, rightX + halfW + 10.0f, halfW, _L("UI_PAUSE_DECLINE", "Decline"), "pm_draw_no", ofColor(150, 40, 40, 30), ofColor(150, 40, 40, 55), ofColor(140, 30, 30));
 		}
 		curY += btnH + btnGap;
 	} else {
@@ -66301,9 +66390,9 @@ void ofApp::drawPauseMenu() {
 	// 3. Forfeit (or Restart Match in Solo)
 	if (showForfeitRow) {
 		if (isMultiplayer) {
-			drawBookBtn(s_pauseForfeitBtn, curY, rightX, rightW, "Forfeit", "pm_forfeit", ofColor(150, 40, 40, 22), ofColor(150, 40, 40, 50), ofColor(145, 30, 30));
+			drawBookBtn(s_pauseForfeitBtn, curY, rightX, rightW, _L("UI_PAUSE_FORFEIT", "Forfeit"), "pm_forfeit", ofColor(150, 40, 40, 22), ofColor(150, 40, 40, 50), ofColor(145, 30, 30));
 		} else {
-			drawBookBtn(s_pauseForfeitBtn, curY, rightX, rightW, "Restart Match", "pm_restart");
+			drawBookBtn(s_pauseForfeitBtn, curY, rightX, rightW, _L("UI_PAUSE_RESTART", "Restart Match"), "pm_restart");
 		}
 		curY += btnH + btnGap;
 	} else {
@@ -66311,7 +66400,7 @@ void ofApp::drawPauseMenu() {
 	}
 
 	// 4. Quit to Menu
-	std::string quitLabel = isMultiplayer ? "Disconnect & Quit" : _L("UI_PAUSE_QUIT", "Quit to Menu");
+	std::string quitLabel = isMultiplayer ? _L("UI_PAUSE_DISCONNECT_QUIT", "Disconnect & Quit") : _L("UI_PAUSE_QUIT", "Quit to Menu");
 	drawBookBtn(pauseMenuQuitButton, curY, rightX, rightW, quitLabel, "pm_quit", ofColor(150, 40, 40, 22), ofColor(150, 40, 40, 50), ofColor(145, 30, 30));
 
 	pauseMenuSettingsButton.set(0, 0, 0, 0); // Settings is now accessed via the Options bookmark
