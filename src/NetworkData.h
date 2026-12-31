@@ -33,7 +33,10 @@ enum PacketType {
 	PKT_DRAFT_STATE,
 	PKT_DRAFT_OPTIONS,
 
-	PKT_ACK
+	PKT_ACK,
+
+	PKT_SEED_COMMIT,
+	PKT_SEED_REVEAL
 };
 
 // --- Define the Header as a Macro to eliminate C++ Inheritance padding issues ---
@@ -298,6 +301,18 @@ struct AckPacket {
 	PACKET_HEADER
 	uint32_t ackSeq;
 	uint8_t ackType;
+};
+
+struct SeedCommitPacket {
+	PACKET_HEADER
+	uint32_t roundId;
+	uint8_t commitHash[32];
+};
+
+struct SeedRevealPacket {
+	PACKET_HEADER
+	uint32_t roundId;
+	uint8_t secret[32];
 };
 
 #pragma pack(pop)

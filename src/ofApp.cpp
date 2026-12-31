@@ -2,14 +2,15 @@
 #include "GLFW/glfw3.h"
 #include "LockstepUtils.h"
 #include "ProceduralSfx.h"
+#include "SeedCommitReveal.h"
 #include "SteamManager.h"
 #include "ofAppGLFWWindow.h"
 #include <future>
 #ifndef _WIN32
-#include <arpa/inet.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <unistd.h>
+	#include <arpa/inet.h>
+	#include <netinet/tcp.h>
+	#include <sys/socket.h>
+	#include <unistd.h>
 #endif
 
 struct GpuEvalReq {
@@ -172,7 +173,7 @@ struct GpuServerClient {
 		disconnect();
 	}
 #else
-	void disconnect() {}
+	void disconnect() { }
 	bool connectServer() { return false; }
 	bool hasSlot(uint8_t) { return false; }
 	bool evalBatch(uint8_t, int, const std::vector<GpuEvalReq> &, std::vector<GpuEvalResp> & outResps) {
@@ -4790,10 +4791,61 @@ struct LobbyPlayer {
 static std::unordered_map<uint32_t, uint64_t> s_seedToSteamID;
 static uint64_t g_lobbyPlayerSteamIDs[4] = { 0, 0, 0, 0 };
 static uint32_t g_lobbyPlayerSeeds[4] = { 0, 0, 0, 0 };
-
 std::vector<LobbyPlayer> g_lobbyPlayers;
 bool g_inLobby = false;
 static std::set<uint32_t> s_knownSpectatorSeeds;
+
+struct SeedCommitRevealState {
+	bool active = false;
+	bool sentReveal = false;
+	bool isRematch = false;
+	uint32_t roundId = 0;
+	float startTime = 0.0f;
+	std::set<int> expectedPlayerIDs;
+	std::array<uint8_t, 32> localSecret {};
+	std::map<int, std::array<uint8_t, 32>> commits;
+	std::map<int, std::array<uint8_t, 32>> reveals;
+};
+static SeedCommitRevealState s_seedCR;
+static uint32_t s_localCommitRevealRoundCounter = 0;
+static uint32_t s_lastVerifiedCommitRevealRound = 0;
+static uint32_t s_lastVerifiedCommitRevealSeed = 0;
+
+static bool beginHostSeedCommitReveal(int myLocalPlayerID, bool isRematch, SteamManager & steamMgr) {
+	std::set<int> expected;
+	for (const auto & lp : g_lobbyPlayers) {
+		if (!lp.isBot) expected.insert((int)lp.playerID);
+	}
+	expected.insert(myLocalPlayerID);
+	if (expected.size() < 2) {
+		return false; // No remote humans: caller starts immediately
+	}
+
+	s_seedCR = SeedCommitRevealState();
+	s_seedCR.active = true;
+	s_seedCR.isRematch = isRematch;
+	s_seedCR.roundId = ++s_localCommitRevealRoundCounter;
+	if (s_seedCR.roundId == 0) s_seedCR.roundId = ++s_localCommitRevealRoundCounter;
+	s_seedCR.startTime = ofGetElapsedTimef();
+	s_seedCR.expectedPlayerIDs = expected;
+
+	SeedCommitReveal::generateSeedSecret(s_seedCR.localSecret.data());
+	std::array<uint8_t, 32> myHash {};
+	SeedCommitReveal::computeSeedCommit(s_seedCR.localSecret.data(), myHash.data());
+	s_seedCR.commits[myLocalPlayerID] = myHash;
+
+	SeedCommitPacket pkt = {};
+	pkt.type = PKT_SEED_COMMIT;
+	pkt.playerID = (uint32_t)myLocalPlayerID;
+	pkt.seq = 1002;
+	pkt.roundId = s_seedCR.roundId;
+	std::memcpy(pkt.commitHash, myHash.data(), 32);
+	steamMgr.sendPacket(&pkt, sizeof(pkt));
+
+	ofLogNotice("SeedCR") << "Host started commit-reveal round=" << s_seedCR.roundId
+						  << " players=" << expected.size() << " rematch=" << isRematch;
+	return true;
+}
 
 static int getLeftSideHudOwnerID(int localID, const std::deque<Player> & players) {
 	if (localID != 255) return localID;
@@ -5510,36 +5562,36 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		"Counter Ghost wall-phasing with Holy damage and watch out for deck disruption.",
 		"Campaign_04", 56, 15, 15, 0, 0, false,
 		{ 15, 65, 8, 8, 48, 48, 27, 26, 14, 69, 56 },
-		"Fog of War is enabled!",
+		"Fog of War is enabled.",
 		15, 0, 0, true, false, {}, {}));
 
 	levels.push_back(makeLevelJson(5, 1, "Act I Boss: The Transhumanist", "Canon Phoenix", "Paladin",
-		"ACT I BOSS: Deal damage before Canon Phoenix scales past 30 Max HP with Constitution Boon!",
+		"Deal damage before Canon Phoenix scales past 30 Max HP with Constitution Boon.",
 		"Campaign_05", 63, 15, 15, 0, 0, false,
 		{ 43, 43, 58, 58, 29, 42, 21, 68, 66, 64, 63 },
 		"Canon Phoenix starts with +10 max Health.",
 		25, 0, 0, false, false, {}, {}));
 
-	// Act II: The Arcane Crucible (6..10)
+	// Act II (6..10)
 	levels.push_back(makeLevelJson(6, 2, "The Hunting Grounds", "Packmaster Wulfric", "Shaman",
-		"Use radius attacks to clear the packs from replicating.",
+		"Use radius attacks to clear the packs before they replicate.",
 		"Campaign_06", 61, 15, 16, 0, 0, false,
 		{ 49, 49, 30, 30, 65, 7, 6, 62, 67, 59, 61 },
 		"Packmaster Wulfric starts with 2 Wolves and 4 Kobolds on the board.",
 		16, 0, 0, false, false, {}, { { 2, -1, -1, 1, 4, 0 }, { 2, -1, -1, 1, 4, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 }, { 1, -1, -1, 1, 1, 0 } }));
 
-	levels.push_back(makeLevelJson(7, 2, "Undercroft", "Runewright Vance", "Apprentice",
-		"Don't let Runewright Vance play his powerful elemental cards and adapt his Golem.",
+	levels.push_back(makeLevelJson(7, 2, "Undercroft", "Vance", "Apprentice",
+		"Stop Vance from playing his elemental cards and adapting his Golem.",
 		"Campaign_07", 23, 15, 18, 0, 0, false,
 		{ 13, 13, 12, 20, 25, 47, 18, 4, 21, 23 },
-		"Runewright Vance starts with an electric and fire Golem on the board.",
+		"Vance starts with an electric and fire Golem on the board.",
 		18, 0, 0, false, false, {}, { { 8, -1, -1, 1, 4, 3 }, { 8, -1, -1, 1, 6, 2 } }));
 
-	levels.push_back(makeLevelJson(8, 2, "Whisper Crypt", "Galvanist Rowan", "Wizard",
-		"Watch his powerful AP gaining electric cards.",
+	levels.push_back(makeLevelJson(8, 2, "Whisper Crypt", "Rowan", "Wizard",
+		"Watch out for his AP-gaining electric cards.",
 		"Campaign_08", 24, 15, 18, 0, 0, false,
 		{ 12, 12, 41, 41, 19, 11, 17, 52, 54, 14, 24 },
-		"Galvanist Rowan starts with 3 Magic Wall Units.",
+		"Rowan starts with 3 Magic Wall Units.",
 		18, 0, 0, false, false, {}, { { 11, -1, -1, 1, 7, 0 }, { 11, -1, -1, 1, 7, 0 }, { 11, -1, -1, 1, 7, 0 } }));
 
 	levels.push_back(makeLevelJson(9, 2, "Volcanic Pit", "Warlock Oswin", "Krampus",
@@ -5550,7 +5602,7 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 		18, 0, 0, false, false, {}, { { 3, -1, -1, 1, 7, 0 } }));
 
 	levels.push_back(makeLevelJson(10, 2, "Act II Boss: The Geomancer", "Sorcerer Terra", "Golem",
-		"ACT II BOSS: Magic Bolt targets through walls and Earthquake damages everyone!",
+		"Magic Bolt targets through walls, and Earthquake damages everyone.",
 		"Campaign_10", 34, 15, 20, 0, 0, false,
 		{ 55, 55, 13, 50, 54, 10, 21, 21, 47, 57, 34 },
 		"Terra starts with 3 Assistants on the board.",
@@ -5558,38 +5610,38 @@ static void ensureDefaultCampaignJson(const std::string & fullPath) {
 
 	// Act III: The Archmage Gauntlet (11..15)
 	levels.push_back(makeLevelJson(11, 3, "Lich Lord's Crypt", "Thane Godric", "Necromancer",
-		"Clear Skeleton waves with radius attacks and Holy spells before Dark Shield generates massive AP.",
+		"Clear Skeleton waves with radius attacks and Holy spells before Dark Shield ramps up his AP.",
 		"Campaign_11", 31, 15, 20, 0, 0, false,
 		{ 22, 22, 44, 44, 48, 26, 26, 67, 68, 35, 58, 31 },
 		"Thane Godric starts with 5 Skeletons on the board.",
 		20, 0, 0, false, false, {}, { { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 }, { 9, -1, -1, 1, 4, 0 } }));
 
-	levels.push_back(makeLevelJson(12, 3, "Pendulum", "Wells, Chronos-Wright", "Elder",
-		"Stop Wells, Chronos-Wright from using their powerful time manipulation spell.",
+	levels.push_back(makeLevelJson(12, 3, "Pendulum", "Wells", "Elder",
+		"Stop Wells from pulling off his time manipulation spell.",
 		"Campaign_12", 32, 15, 20, 0, 1, false,
 		{ 16, 16, 15, 17, 17, 52, 51, 64, 42, 21, 5, 32 },
-		"Wells, Chronos-Wright starts with 3x Hasten in his deck.",
+		"Wells starts with 3x Hasten in his deck.",
 		20, 0, 1, false, false, { 16, 16, 16, 15, 17, 17, 52, 51, 64, 42, 21, 5, 32 }, {}));
 
 	levels.push_back(makeLevelJson(13, 3, "Vault of Unspoken Names", "Lady Evelynn, Seer", "Faerie",
 		"Keep up your defences and protect your deck from being stolen.",
 		"Campaign_13", 53, 15, 20, 0, 0, false,
 		{ 9, 9, 8, 8, 10, 19, 19, 18, 5, 5, 59, 53 },
-		"Fog of War is enabled! Lady Evelynn starts with 3 Sprints in her deck.",
+		"Fog of War is enabled. Lady Evelynn starts with 3 Sprints in her deck.",
 		20, 0, 0, true, false, { 9, 9, 8, 8, 10, 19, 19, 18, 5, 59, 65, 65, 65, 53 }, {}));
 
-	levels.push_back(makeLevelJson(14, 3, "Pillars of Tartarus", "Malakor, Void-summoner", "Tormentor",
-		"Eliminate his Faerie first to prevent resurrection, then burst Malakor or slay his Demon for a Class 3!",
+	levels.push_back(makeLevelJson(14, 3, "Pillars of Tartarus", "Malakor", "Tormentor",
+		"Take out the Faeries first to stop resurrection, then burst Malakor or slay his Demon for a Class 3.",
 		"Campaign_14", 38, 15, 22, 0, 0, false,
 		{ 22, 22, 8, 19, 26, 26, 70, 70, 58, 66, 69, 38 },
 		"Malakor starts with 2 Faeries on the board and a Kobold King.",
 		22, 0, 0, false, false, {}, { { 7, -1, -1, 1, 5, 0 }, { 7, -1, -1, 1, 5, 0 }, { 5, -1, -1, 1, 2, 0 } }));
 
-	levels.push_back(makeLevelJson(15, 3, "Final Boss: The Final Culler", "Uther, The Bone-Harvester", "Death",
-		"FINAL EXAM: Remove his Assistant and pressure early before Luck + Death (1d20) executes you!",
+	levels.push_back(makeLevelJson(15, 3, "Final Boss: The Culler", "Uther", "Death",
+		"Remove his Assistant and pressure early before Luck + Death (1d20) executes you.",
 		"Campaign_15", 37, 15, 25, 1, 1, false,
 		{ 62, 62, 64, 64, 26, 26, 14, 66, 67, 69, 6, 37 },
-		"Fog of War is enabled! Uther, The Bone-Harvester starts with 30 Max HP, +2 Luck, and in Ghost form.",
+		"Fog of War is enabled. Uther starts with 30 Max HP, +2 Luck, and Ghost Form.",
 		30, 2, 1, true, true, {}, {}));
 
 	root["levels"] = levels;
@@ -6195,8 +6247,8 @@ static const std::vector<AchievementDef> kAchievementDefs = {
 	{ "ACH_FIRST_WIN", "First Victory", "Win a match." },
 	{ "ACH_FIRST_ONLINE_WIN", "Apprentice Duelist", "Win an Online match." },
 	{ "ACH_PLAY_DEV", "Play the Creator", "Play against the developer in an Online match." },
-	{ "ACH_CUSTOM_MAP_PLAYED", "Custom Realm", "Finish a match on a custom map." },
-	{ "ACH_REBALANCED_MODE_PLAYED", "The Game has Changed", "Finish a match in Rebalanced mode." },
+	{ "ACH_CUSTOM_MAP_PLAYED", "Custom Map", "Finish a match on a custom map." },
+	{ "ACH_REBALANCED_MODE_PLAYED", "The Game Has Changed", "Finish a match in Rebalanced mode." },
 
 	// Campaign & Challenges
 	{ "ACH_CAMPAIGN_ACT1", "Act I Cleared", "Defeat the Act I Boss in Campaign." },
@@ -6209,11 +6261,11 @@ static const std::vector<AchievementDef> kAchievementDefs = {
 	{ "ACH_EXHAUSTION_WIN", "Mind Break", "Win a match by exhausting an enemy wizard's deck and discard pile." },
 	{ "ACH_DEATH_EXECUTE", "Grim Reaper", "Execute an enemy unit with Death." },
 	{ "ACH_FAERIE_REVIVE", "Second Wind", "Have a Faerie resurrect your wizard or an ally." },
-	{ "ACH_SHIELD_BASH_KILL", "Aegis Finisher", "Defeat an enemy wizard with Shield Bash." },
+	{ "ACH_SHIELD_BASH_KILL", "Shield Slam", "Defeat an enemy wizard with Shield Bash." },
 
 	// Summons & Transformations
-	{ "ACH_SUMMON_DEMON", "Void Summoner", "Summon a Demon unit onto the board." },
-	{ "ACH_GOLEM_EVOLVE", "Elemental Forged", "Summon an evolved Golem (Electric, Fire, or Rock)." },
+	{ "ACH_SUMMON_DEMON", "Demon Summoner", "Summon a Demon unit onto the board." },
+	{ "ACH_GOLEM_EVOLVE", "Adaptive Golem", "Summon an evolved Golem (Electric, Fire, or Rock)." },
 	{ "ACH_ALL_MINIONS", "Master Summoner", "Summon every minion type." },
 	{ "ACH_TRANSFORM_WALL", "Living Fortress", "Transform a wall into a Wall Unit or Magic Wall Unit." },
 	{ "ACH_FORM_GHOST", "Phantasm", "Transform into a Ghost." },
@@ -6222,7 +6274,7 @@ static const std::vector<AchievementDef> kAchievementDefs = {
 	// Extra Card & Stat Highlights
 	{ "ACH_LUCK_PLUS_5", "This Old Lep", "Reach +5 Luck in a single match." },
 	{ "ACH_BIG_HIT_15", "Earth & Lore", "Deal 15+ damage with Rock Crush or Wisdom Boon." },
-	{ "ACH_CLASS3_DECK_STRIP", "Arcane Sabotage", "Steal an opponent's Class 3 card with Mind Theft, or destroy one with Amnesia, Psionic Wave, or Magic Blast." },
+	{ "ACH_CLASS3_DECK_STRIP", "Deck Thief", "Steal an opponent's Class 3 card with Mind Theft, or destroy one with Amnesia, Psionic Wave, or Magic Blast." },
 	{ "ACH_FLURRY_HAND_CHAIN", "Rapid Combo", "Play Flurry of Fists and trigger a Hand-related card that was also played." },
 	{ "ACH_TIME_VORTEX", "Chronomancer", "Cast Time Vortex." },
 	{ "ACH_WALL_CRUSH_EXEC", "Crushed to Nothing", "Use Giant Magic Hand to execute a unit with no space to move." }
@@ -8681,8 +8733,8 @@ static std::vector<ofRectangle> computeDraftStyleMenuRects(int count, float base
 struct GameHudTextLayout {
 	float w = 1920.0f;
 	float h = 1080.0f;
-	float hudU = 1.0f;      // Resolution unit
-	float uiPref = 1.0f;    // User UI scale preference (clamped)
+	float hudU = 1.0f; // Resolution unit
+	float uiPref = 1.0f; // User UI scale preference (clamped)
 	float topBarBottomY = 102.0f;
 	float diceLabelY = 132.0f;
 	float instructionY = 172.0f;
@@ -8741,20 +8793,27 @@ static void drawHudFittedTextCentered(const ofTrueTypeFont & font,
 	float drawnH = b.height * s;
 
 	if (withPill && drawnW > 2.0f && drawnH > 2.0f) {
-		float padX = std::clamp(drawnH * 0.72f, 10.0f, 22.0f);
-		float padY = std::clamp(drawnH * 0.34f, 5.0f, 11.0f);
+		float padX = std::clamp(drawnH * 0.62f, 10.0f, 20.0f);
+		float padY = std::clamp(drawnH * 0.28f, 4.0f, 9.0f);
 		ofRectangle pr(cx - drawnW * 0.5f - padX, cy - drawnH * 0.5f - padY, drawnW + padX * 2.0f, drawnH + padY * 2.0f);
+		float cornerR = 3.0f;
+
+		// Subtle grounding shadow so the banner sits cleanly over the 3D board
+		ofSetColor(0, 0, 0, (uint8_t)std::min(115, (int)fillColor.a));
+		ofDrawRectRounded(pr.x, pr.y + 2.0f, pr.width, pr.height, cornerR);
+
 		ofColor bg = pillBg;
 		bg.a = (uint8_t)std::min((int)bg.a, (int)fillColor.a);
 		ofSetColor(bg);
-		ofDrawRectRounded(pr, std::min(10.0f, pr.height * 0.42f));
+		ofDrawRectRounded(pr, cornerR);
+
 		if (pillBorder.a > 0) {
 			ofNoFill();
-			ofSetLineWidth(1.4f);
+			ofSetLineWidth(1.0f);
 			ofColor br = pillBorder;
 			br.a = (uint8_t)std::min((int)br.a, (int)fillColor.a);
 			ofSetColor(br);
-			ofDrawRectRounded(pr, std::min(10.0f, pr.height * 0.42f));
+			ofDrawRectRounded(pr, cornerR);
 			ofFill();
 		}
 	}
@@ -16733,7 +16792,7 @@ void ofApp::updateStateMachine() {
 					ofLogNotice("Network") << opponentName << " reconnected - message added to chat";
 				}
 				if (waitingForReconnect) {
-					if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 						if (reconnectTurnTimerPausedByDisconnect) {
 							turnTimerPaused = false;
 							turnStartFrame = (int)simulationFrame - (turnDurationFrames - reconnectTurnTimerPausedRemainingFrames);
@@ -16754,7 +16813,7 @@ void ofApp::updateStateMachine() {
 					}
 				}
 			}
-			if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 				// Legit reconnect recovery: pass true
 				sendSnapshotToClient(true);
 			}
@@ -17447,8 +17506,8 @@ void ofApp::update() {
 
 			std::string winnerName = g_isDraw ? "Draw (Tie)" : getPlayerNameByID(g_winnerID);
 
-			std::string msg = "⚔️ **ONLINE DUEL FINISHED** ⚔️\n";
-			msg += "🏆 **Winner:** " + winnerName + "\n\n**Standings & Rating Adjustments:**\n";
+			std::string msg = "**Online Duel Finished**\n";
+			msg += "Winner: " + winnerName + "\n\n**Standings**\n";
 
 			for (size_t i = 0; i < displayOrder.size(); i++) {
 				int pID = displayOrder[i];
@@ -17463,14 +17522,14 @@ void ofApp::update() {
 				}
 
 				if (isBot) {
-					msg += "#" + std::to_string(i + 1) + " - **" + pName + "** [AI Bot]\n";
+					msg += "#" + std::to_string(i + 1) + " - **" + pName + "** [Bot]\n";
 				} else if (!hasHumanOpponents) {
 					msg += "#" + std::to_string(i + 1) + " - **" + pName + "** (Unranked vs Bot)\n";
 				} else {
 					auto [change, oldElo] = calculatePlayerEloChange(pID, displayOrder);
 					int newRating = std::max(300, oldElo + change);
 					std::string sign = (change >= 0) ? "+" : "";
-					msg += "#" + std::to_string(i + 1) + " - **" + pName + "** (" + sign + std::to_string(change) + ") ➔ **" + std::to_string(newRating) + "** Rating\n";
+					msg += "#" + std::to_string(i + 1) + " - **" + pName + "** (" + sign + std::to_string(change) + ") -> **" + std::to_string(newRating) + "**\n";
 				}
 			}
 
@@ -18120,6 +18179,43 @@ void ofApp::update() {
 	// ============================================================
 	// 1. STEAM CONNECTION TRIGGER (SYNCED)
 	// ============================================================
+	// Commit-reveal seed exchange timeout safeguard (runs for both lobby start and rematch)
+	if (s_seedCR.active) {
+		float elapsedCR = ofGetElapsedTimef() - s_seedCR.startTime;
+		if (steamManager.isHost() && elapsedCR > 5.0f) {
+			ofLogWarning("SeedCR") << "Commit-reveal round=" << s_seedCR.roundId << " timed out after " << elapsedCR << "s; falling back to local seed.";
+			bool wasRematch = s_seedCR.isRematch;
+			s_seedCR.active = false;
+			uint32_t fallbackSeed = 0u;
+			SeedCommitReveal::generateSeedSecret(s_seedCR.localSecret.data());
+			std::memcpy(&fallbackSeed, s_seedCR.localSecret.data(), sizeof(fallbackSeed));
+			if (fallbackSeed == 0u) fallbackSeed = 1u;
+
+			currentMapSeed = fallbackSeed;
+			InputCommandPacket startCmd = {};
+			startCmd.type = PKT_INPUT_COMMAND;
+			startCmd.playerID = myLocalPlayerID;
+			startCmd.turnNumber = globalTurnCounter;
+			startCmd.commandType = CMD_PSEUDO_ACTION;
+			startCmd.params[0] = (int)fallbackSeed;
+			strncpy(startCmd.stringData, "StartMatch", sizeof(startCmd.stringData) - 1);
+			startCmd.stringData[sizeof(startCmd.stringData) - 1] = '\0';
+			if (wasRematch) {
+				sendInputCommand(startCmd, true);
+			} else {
+				startCmd.seq = ++watchdogClientActionCounter;
+				startCmd.commandId = nextCommandId++;
+				if (!g_isSimulatedMultiplayer && steamManager.isHost()) {
+					steamManager.sendPacket(&startCmd, sizeof(startCmd));
+				}
+				queueInputCommand(startCmd);
+			}
+		} else if (!steamManager.isHost() && elapsedCR > 8.0f) {
+			ofLogWarning("SeedCR") << "Client commit-reveal round=" << s_seedCR.roundId << " timed out; clearing state.";
+			s_seedCR.active = false;
+		}
+	}
+
 	bool canCheckConnection = !isMultiplayer && (currentState == STATE_MAIN_MENU || currentState == STATE_MULTIPLAYER_MENU || currentState == STATE_SETTINGS || currentState == STATE_ENCYCLOPEDIA || currentState == STATE_CUSTOMISATION || currentState == STATE_SAVE_BROWSER);
 	if (canCheckConnection && (steamManager.hasOpponent() || (g_isSpectator && steamManager.isConnected()) || (steamManager.isConnected() && steamManager.isMatchStarted()))) {
 		if (steamManager.isHost()) {
@@ -20218,7 +20314,7 @@ void ofApp::draw() {
 					if (!s_bestHitSource.empty()) sub += " • " + s_bestHitSource;
 					moments.push_back({ "BIGGEST HIT", std::to_string(s_bestHitDamage) + " DMG", sub, ofColor(255, 95, 85) });
 				} else {
-					moments.push_back({ "BIGGEST HIT", "—", "No damage dealt", ofColor(140, 145, 160) });
+					moments.push_back({ "BIGGEST HIT", "--", "No damage dealt", ofColor(140, 145, 160) });
 				}
 
 				// 2. Biggest Turn
@@ -20234,7 +20330,7 @@ void ofApp::draw() {
 				if (bestTurnVal > 0 && bestTurnPID >= 0) {
 					moments.push_back({ "BIGGEST TURN", std::to_string(bestTurnVal) + " DMG", getPlayerNameByID(bestTurnPID), ofColor(255, 175, 65) });
 				} else {
-					moments.push_back({ "BIGGEST TURN", "—", "No damage turns", ofColor(140, 145, 160) });
+					moments.push_back({ "BIGGEST TURN", "--", "No damage turns", ofColor(140, 145, 160) });
 				}
 
 				// 3. Heavy Hitter (Total Damage)
@@ -20248,21 +20344,21 @@ void ofApp::draw() {
 				if (topDmgVal > 0 && topDmgPID >= 0) {
 					moments.push_back({ "HEAVY HITTER", std::to_string(topDmgVal) + " TOTAL", getPlayerNameByID(topDmgPID), ofColor(235, 115, 255) });
 				} else {
-					moments.push_back({ "HEAVY HITTER", "—", "Peaceful duel", ofColor(140, 145, 160) });
+					moments.push_back({ "HEAVY HITTER", "--", "Peaceful duel", ofColor(140, 145, 160) });
 				}
 
 				// 4. Most Turns in a Row
 				if (s_bestTurnStreakCount > 0 && s_bestTurnStreakOwnerID >= 0) {
 					moments.push_back({ "TURN STREAK", std::to_string(s_bestTurnStreakCount) + (s_bestTurnStreakCount == 1 ? " TURN" : " IN A ROW"), getPlayerNameByID(s_bestTurnStreakOwnerID), ofColor(255, 220, 85) });
 				} else {
-					moments.push_back({ "TURN STREAK", "—", "Back and forth", ofColor(140, 145, 160) });
+					moments.push_back({ "TURN STREAK", "--", "Back and forth", ofColor(140, 145, 160) });
 				}
 
 				// 5. Card Flurry (Most Cards in One Turn)
 				if (s_bestCardsInOneTurn > 0 && s_bestCardsInOneTurnOwnerID >= 0) {
 					moments.push_back({ "CARD FLURRY", std::to_string(s_bestCardsInOneTurn) + (s_bestCardsInOneTurn == 1 ? " CARD" : " IN 1 TURN"), getPlayerNameByID(s_bestCardsInOneTurnOwnerID), ofColor(90, 215, 255) });
 				} else {
-					moments.push_back({ "CARD FLURRY", "—", "No cards played", ofColor(140, 145, 160) });
+					moments.push_back({ "CARD FLURRY", "--", "No cards played", ofColor(140, 145, 160) });
 				}
 
 				// Compute totals for remaining 3 slots
@@ -20289,14 +20385,14 @@ void ofApp::draw() {
 				if (topSumVal > 0 && topSumPID >= 0) {
 					moments.push_back({ "PACK LEADER", std::to_string(topSumVal) + (topSumVal == 1 ? " SUMMON" : " SUMMONS"), getPlayerNameByID(topSumPID), ofColor(145, 185, 255) });
 				} else {
-					moments.push_back({ "PACK LEADER", "—", "Solo fighters", ofColor(140, 145, 160) });
+					moments.push_back({ "PACK LEADER", "--", "Solo fighters", ofColor(140, 145, 160) });
 				}
 
 				// 7. Top Mender (Total Healing)
 				if (topHealVal > 0 && topHealPID >= 0) {
 					moments.push_back({ "TOP MENDER", std::to_string(topHealVal) + " HEALED", getPlayerNameByID(topHealPID), ofColor(95, 235, 130) });
 				} else {
-					moments.push_back({ "TOP MENDER", "—", "No healing done", ofColor(140, 145, 160) });
+					moments.push_back({ "TOP MENDER", "--", "No healing done", ofColor(140, 145, 160) });
 				}
 
 				// 8. Close Call / Survivor (Lowest HP survived) or Card Slinger fallback
@@ -20390,7 +20486,7 @@ void ofApp::draw() {
 
 					std::string xpLeft = "Level " + std::to_string(curLvl);
 					std::string xpRight = std::to_string(curXP) + " / " + std::to_string(nextReq) + " XP  (+" + std::to_string(lastMatchXPResult.xpEarned) + " XP)";
-					if (lastMatchXPResult.leveledUp) xpLeft = "★ LEVEL UP!  " + xpLeft;
+					if (lastMatchXPResult.leveledUp) xpLeft = "LEVEL UP!  " + xpLeft;
 
 					drawPixelTextBaseline(uiFont, xpLeft, xpBarX, xpBarY - 8.0f * uiScaleL, 0.85f * uiScaleL, ofColor(255, 225, 115, (int)(255.0f * xpA)), 1, ofColor(0, 0, 0, (int)(220.0f * xpA)));
 					float xpRightW = uiFont.getStringBoundingBox(xpRight, 0, 0).width * 0.82f * uiScaleL;
@@ -22140,10 +22236,10 @@ void ofApp::drawMainMenu() {
 	};
 
 	MenuBtnStyle menuBtns[4] = {
-		{ &s_mainMenuMapEditorBtn, _L("UI_MM_MAP_EDITOR", "Map Editor"), _L("UI_MM_MAP_EDITOR_SUB", "Forge & manage arenas"), ofColor(42, 108, 128), ofColor(218, 232, 226) },
-		{ &s_mainMenuCustomisationBtn, _L("UI_BTN_CUSTOM", "Customisation"), _L("UI_MM_CUSTOM_SUB", "Skins, cloaks & style"), ofColor(112, 58, 138), ofColor(232, 218, 232) },
-		{ &s_mainMenuReplaysBtn, _L("UI_MM_REPLAYS", "Replays"), _L("UI_MM_REPLAYS_SUB", "Review past duels"), ofColor(156, 106, 36), ofColor(244, 230, 194) },
-		{ &mainMenuQuitButton, _L("UI_BTN_QUIT", "Quit Game"), _L("UI_MM_QUIT_SUB", "Close the grimoire"), crimson, ofColor(238, 206, 198) }
+		{ &s_mainMenuMapEditorBtn, _L("UI_MM_MAP_EDITOR", "Map Editor"), _L("UI_MM_MAP_EDITOR_SUB", "Create & edit maps"), ofColor(42, 108, 128), ofColor(218, 232, 226) },
+		{ &s_mainMenuCustomisationBtn, _L("UI_BTN_CUSTOM", "Customisation"), _L("UI_MM_CUSTOM_SUB", "Skins & cards"), ofColor(112, 58, 138), ofColor(232, 218, 232) },
+		{ &s_mainMenuReplaysBtn, _L("UI_MM_REPLAYS", "Replays"), _L("UI_MM_REPLAYS_SUB", "Watch saved matches"), ofColor(156, 106, 36), ofColor(244, 230, 194) },
+		{ &mainMenuQuitButton, _L("UI_BTN_QUIT", "Quit Game"), _L("UI_MM_QUIT_SUB", "Exit to desktop"), crimson, ofColor(238, 206, 198) }
 	};
 
 	// Precompute exact horizontal margins used inside each button so text never touches the gem or hover chevron
@@ -28879,34 +28975,125 @@ void ofApp::drawGame() {
 
 			// --- DRAW TEAM INDICATOR RING + ACTIVE PULSING HALO ---
 			{
+				static ofVboMesh s_teamShadowMesh;
 				static ofVboMesh s_teamRingMesh;
+				static ofVboMesh s_teamCoreMesh;
+				static ofVboMesh s_activeInnerWashMesh;
 				static ofVboMesh s_activeHaloMesh;
+				static ofVboMesh s_activeArcTicksMesh;
 				static bool s_ringMeshesBuilt = false;
+
+				auto addAnnulusBand = [](ofVboMesh & mesh, int segs, float rIn, float rOut, const ofFloatColor & cIn, const ofFloatColor & cOut) {
+					for (int i = 0; i < segs; ++i) {
+						float a0 = TWO_PI * (float)i / (float)segs;
+						float a1 = TWO_PI * (float)(i + 1) / (float)segs;
+						glm::vec3 p00(std::cos(a0) * rIn,  std::sin(a0) * rIn,  0.0f);
+						glm::vec3 p01(std::cos(a0) * rOut, std::sin(a0) * rOut, 0.0f);
+						glm::vec3 p10(std::cos(a1) * rIn,  std::sin(a1) * rIn,  0.0f);
+						glm::vec3 p11(std::cos(a1) * rOut, std::sin(a1) * rOut, 0.0f);
+
+						mesh.addVertex(p00); mesh.addColor(cIn);
+						mesh.addVertex(p01); mesh.addColor(cOut);
+						mesh.addVertex(p11); mesh.addColor(cOut);
+
+						mesh.addVertex(p00); mesh.addColor(cIn);
+						mesh.addVertex(p11); mesh.addColor(cOut);
+						mesh.addVertex(p10); mesh.addColor(cIn);
+					}
+				};
+
 				if (!s_ringMeshesBuilt) {
 					s_ringMeshesBuilt = true;
-					s_teamRingMesh.setMode(OF_PRIMITIVE_TRIANGLE_STRIP);
-					s_activeHaloMesh.setMode(OF_PRIMITIVE_TRIANGLE_STRIP);
+					s_teamShadowMesh.setMode(OF_PRIMITIVE_TRIANGLES);
+					s_teamRingMesh.setMode(OF_PRIMITIVE_TRIANGLES);
+					s_teamCoreMesh.setMode(OF_PRIMITIVE_TRIANGLES);
+					s_activeInnerWashMesh.setMode(OF_PRIMITIVE_TRIANGLES);
+					s_activeHaloMesh.setMode(OF_PRIMITIVE_TRIANGLES);
+					s_activeArcTicksMesh.setMode(OF_PRIMITIVE_TRIANGLES);
 
-					const float ringRad = TILE_SIZE * 0.33f;
-					const float ringThick = TILE_SIZE * 0.032f;
-					const float haloIn = ringRad;
-					const float haloOut = TILE_SIZE * 0.47f;
+					const int segs = 64;
+					const float ringRad = TILE_SIZE * 0.34f;
+					const float ringHalf = TILE_SIZE * 0.025f;
+					const float feather = TILE_SIZE * 0.011f;
 
-					for (int i = 0; i <= 32; ++i) {
-						float a = TWO_PI * (float)i / 32.0f;
-						float cx = std::cos(a);
-						float cy = std::sin(a);
-						s_teamRingMesh.addVertex(glm::vec3(cx * (ringRad - ringThick), cy * (ringRad - ringThick), 0.0f));
-						s_teamRingMesh.addVertex(glm::vec3(cx * (ringRad + ringThick), cy * (ringRad + ringThick), 0.0f));
+					// 1. Dark grounding shadow band so colored rings stay crisp on bright stone tiles
+					const float shIn = ringRad - ringHalf - feather * 2.2f;
+					const float shOut = ringRad + ringHalf + feather * 2.4f;
+					addAnnulusBand(s_teamShadowMesh, segs, shIn, ringRad - ringHalf, ofFloatColor(0, 0, 0, 0.0f), ofFloatColor(0, 0, 0, 0.55f));
+					addAnnulusBand(s_teamShadowMesh, segs, ringRad - ringHalf, ringRad + ringHalf, ofFloatColor(0, 0, 0, 0.62f), ofFloatColor(0, 0, 0, 0.62f));
+					addAnnulusBand(s_teamShadowMesh, segs, ringRad + ringHalf, shOut, ofFloatColor(0, 0, 0, 0.55f), ofFloatColor(0, 0, 0, 0.0f));
 
-						s_activeHaloMesh.addVertex(glm::vec3(cx * haloIn, cy * haloIn, 0.0f));
-						s_activeHaloMesh.addColor(ofColor(255, 255, 255, 160));
-						s_activeHaloMesh.addVertex(glm::vec3(cx * haloOut, cy * haloOut, 0.0f));
-						s_activeHaloMesh.addColor(ofColor(255, 255, 255, 0));
+					// 2. Anti-aliased feathered team-colored ring (soft outer & inner edges)
+					addAnnulusBand(s_teamRingMesh, segs, ringRad - ringHalf - feather, ringRad - ringHalf, ofFloatColor(1, 1, 1, 0.0f), ofFloatColor(1, 1, 1, 1.0f));
+					addAnnulusBand(s_teamRingMesh, segs, ringRad - ringHalf, ringRad + ringHalf, ofFloatColor(1, 1, 1, 1.0f), ofFloatColor(1, 1, 1, 1.0f));
+					addAnnulusBand(s_teamRingMesh, segs, ringRad + ringHalf, ringRad + ringHalf + feather, ofFloatColor(1, 1, 1, 1.0f), ofFloatColor(1, 1, 1, 0.0f));
+
+					// 3. Subtle specular inner core filament for inlaid depth
+					const float coreHalf = TILE_SIZE * 0.007f;
+					const float coreFeather = TILE_SIZE * 0.006f;
+					addAnnulusBand(s_teamCoreMesh, segs, ringRad - coreHalf - coreFeather, ringRad - coreHalf, ofFloatColor(1, 1, 1, 0.0f), ofFloatColor(1, 1, 1, 1.0f));
+					addAnnulusBand(s_teamCoreMesh, segs, ringRad - coreHalf, ringRad + coreHalf, ofFloatColor(1, 1, 1, 1.0f), ofFloatColor(1, 1, 1, 1.0f));
+					addAnnulusBand(s_teamCoreMesh, segs, ringRad + coreHalf, ringRad + coreHalf + coreFeather, ofFloatColor(1, 1, 1, 1.0f), ofFloatColor(1, 1, 1, 0.0f));
+
+					// 4. Inner floor wash beneath the active unit's feet
+					addAnnulusBand(s_activeInnerWashMesh, segs, TILE_SIZE * 0.04f, ringRad - ringHalf * 0.5f, ofFloatColor(1, 1, 1, 0.02f), ofFloatColor(1, 1, 1, 0.24f));
+
+					// 5. Smooth multi-stop quadratic falloff bloom halo (no harsh linear crease)
+					const float haloStops[5] = {
+						ringRad - ringHalf * 0.4f,
+						ringRad + TILE_SIZE * 0.045f,
+						ringRad + TILE_SIZE * 0.105f,
+						ringRad + TILE_SIZE * 0.165f,
+						TILE_SIZE * 0.545f
+					};
+					const float haloAlphas[5] = { 0.52f, 0.34f, 0.15f, 0.05f, 0.0f };
+					for (int b = 0; b < 4; ++b) {
+						addAnnulusBand(s_activeHaloMesh, segs, haloStops[b], haloStops[b + 1],
+							ofFloatColor(1, 1, 1, haloAlphas[b]), ofFloatColor(1, 1, 1, haloAlphas[b + 1]));
+					}
+
+					// 6. Four subtle orbiting arc ticks outside the ring for active turn clarity
+					const float tickRIn = ringRad + ringHalf + TILE_SIZE * 0.036f;
+					const float tickROut = tickRIn + TILE_SIZE * 0.020f;
+					const int arcSegs = 8;
+					const float arcSpan = DEG_TO_RAD * 26.0f;
+					for (int q = 0; q < 4; ++q) {
+						float baseAngle = q * (PI * 0.5f);
+						for (int i = 0; i < arcSegs; ++i) {
+							float t0 = (float)i / (float)arcSegs;
+							float t1 = (float)(i + 1) / (float)arcSegs;
+							float a0 = baseAngle + (t0 - 0.5f) * arcSpan;
+							float a1 = baseAngle + (t1 - 0.5f) * arcSpan;
+							float al0 = std::sin(t0 * PI);
+							float al1 = std::sin(t1 * PI);
+							float halfW0 = (tickROut - tickRIn) * 0.5f * (0.35f + 0.65f * al0);
+							float halfW1 = (tickROut - tickRIn) * 0.5f * (0.35f + 0.65f * al1);
+							float midR = (tickRIn + tickROut) * 0.5f;
+
+							glm::vec3 p00(std::cos(a0) * (midR - halfW0), std::sin(a0) * (midR - halfW0), 0.0f);
+							glm::vec3 p01(std::cos(a0) * (midR + halfW0), std::sin(a0) * (midR + halfW0), 0.0f);
+							glm::vec3 p10(std::cos(a1) * (midR - halfW1), std::sin(a1) * (midR - halfW1), 0.0f);
+							glm::vec3 p11(std::cos(a1) * (midR + halfW1), std::sin(a1) * (midR + halfW1), 0.0f);
+
+							ofFloatColor c0(1, 1, 1, al0);
+							ofFloatColor c1(1, 1, 1, al1);
+							s_activeArcTicksMesh.addVertex(p00); s_activeArcTicksMesh.addColor(c0);
+							s_activeArcTicksMesh.addVertex(p01); s_activeArcTicksMesh.addColor(c0);
+							s_activeArcTicksMesh.addVertex(p11); s_activeArcTicksMesh.addColor(c1);
+
+							s_activeArcTicksMesh.addVertex(p00); s_activeArcTicksMesh.addColor(c0);
+							s_activeArcTicksMesh.addVertex(p11); s_activeArcTicksMesh.addColor(c1);
+							s_activeArcTicksMesh.addVertex(p10); s_activeArcTicksMesh.addColor(c1);
+						}
 					}
 				}
 
 				bool isActiveTurnUnit = (opaquePlayerIdx == currentPlayerIndex);
+				ofColor brightTint(
+					(uint8_t)std::min(255, (int)std::round(unitTint.r * 0.45f + 255.0f * 0.55f)),
+					(uint8_t)std::min(255, (int)std::round(unitTint.g * 0.45f + 255.0f * 0.55f)),
+					(uint8_t)std::min(255, (int)std::round(unitTint.b * 0.45f + 255.0f * 0.55f)));
+
 				ofPushStyle();
 				ofDisableLighting();
 				glBindTexture(GL_TEXTURE_2D, 0);
@@ -28918,17 +29105,49 @@ void ofApp::drawGame() {
 				ofTranslate(pos.x, 0.045f, pos.z);
 				ofRotateXDeg(90);
 
+				float nowT = ofGetElapsedTimef();
+				float breath = 0.5f + 0.5f * std::sin(nowT * 3.4f);
+
+				// Dark grounding shadow ring underneath for high contrast on any tile
+				ofSetColor(255, 255, 255, isActiveTurnUnit ? 235 : 175);
+				s_teamShadowMesh.draw();
+
+				// Active turn: inner floor wash + luminous additive bloom + slow orbiting arcs
 				if (isActiveTurnUnit) {
-					float pulse = 1.0f + 0.06f * (0.5f + 0.5f * std::sin(ofGetElapsedTimef() * 4.5f));
+					ofSetColor(unitTint.r, unitTint.g, unitTint.b, (uint8_t)(165 + 70 * breath));
+					s_activeInnerWashMesh.draw();
+
+					safeEnableBlendMode(OF_BLENDMODE_ADD);
+					float haloScale = 0.985f + 0.055f * breath;
 					ofPushMatrix();
-					ofScale(pulse, pulse, 1.0f);
-					ofSetColor(unitTint.r, unitTint.g, unitTint.b, 210);
+					ofScale(haloScale, haloScale, 1.0f);
+					ofSetColor(unitTint.r, unitTint.g, unitTint.b, (uint8_t)(155 + 85 * breath));
 					s_activeHaloMesh.draw();
 					ofPopMatrix();
+
+					ofPushMatrix();
+					ofRotateZDeg(nowT * 20.0f);
+					ofSetColor(brightTint.r, brightTint.g, brightTint.b, (uint8_t)(165 + 75 * breath));
+					s_activeArcTicksMesh.draw();
+					ofPopMatrix();
+
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
 				}
 
-				ofSetColor(unitTint.r, unitTint.g, unitTint.b, isActiveTurnUnit ? 255 : 195);
+				// Smooth anti-aliased team ring
+				ofSetColor(unitTint.r, unitTint.g, unitTint.b, isActiveTurnUnit ? 248 : 205);
 				s_teamRingMesh.draw();
+
+				// Bright inlaid core filament (subtle when idle, glowing when active)
+				if (isActiveTurnUnit) {
+					safeEnableBlendMode(OF_BLENDMODE_ADD);
+					ofSetColor(brightTint.r, brightTint.g, brightTint.b, (uint8_t)(145 + 65 * breath));
+					s_teamCoreMesh.draw();
+					safeEnableBlendMode(OF_BLENDMODE_ALPHA);
+				} else {
+					ofSetColor(brightTint.r, brightTint.g, brightTint.b, 72);
+					s_teamCoreMesh.draw();
+				}
 
 				ofPopMatrix();
 				glDepthMask(GL_TRUE);
@@ -37360,7 +37579,7 @@ void ofApp::mouseMoved(int x, int y) {
 			if (unitIndexAtMouse == -1 && board[tooltipGX][tooltipGY].hasWall && board[tooltipGX][tooltipGY].isMagicWall) {
 				isShowingTooltip = true;
 				tooltipPos = glm::vec2(x, y - 20);
-				tooltipText = "Magic Wall — Magic ×2; Physical ÷2 (dealt & received)";
+				tooltipText = "Magic Wall: 2x Magic, 1/2 Physical (dealt & taken)";
 			}
 		}
 
@@ -38644,7 +38863,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 								return;
 							} else if ((int)lp.playerID == myLocalPlayerID) {
 								lp.isReady = !lp.isReady;
-								if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 									broadcastLobbyState(steamManager);
 								} else {
 									ClientReadyPacket cr = {};
@@ -38683,7 +38902,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 
 						sanitizeLobbyPlayersForMatchStart();
 						// Prune any remote human players whose P2P connection dropped before Start was clicked
-						if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 							bool prunedBeforeStart = false;
 							for (auto it = g_lobbyPlayers.begin(); it != g_lobbyPlayers.end();) {
 								if (!it->isBot && (int)it->playerID != myLocalPlayerID) {
@@ -38729,6 +38948,11 @@ void ofApp::mousePressed(int x, int y, int button) {
 							queuedCommandKeys.clear();
 							executedCommandKeys.clear();
 							skippedOptimisticCommands.clear();
+
+							bool useCommitReveal = (!g_isSimulatedMultiplayer && hasRemoteHuman && steamManager.isHost());
+							if (useCommitReveal && beginHostSeedCommitReveal(myLocalPlayerID, false, steamManager)) {
+								return;
+							}
 
 							static uint32_t s_onlineSeedCounter = 0;
 							uint64_t tMicros = (uint64_t)ofGetSystemTimeMicros();
@@ -48539,6 +48763,16 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 
 				// Set the deterministic seed provided by the Host
 				currentMapSeed = cmd.params[0];
+				if (!steamManager.isHost() && s_lastVerifiedCommitRevealRound != 0) {
+					if ((uint32_t)cmd.params[0] == s_lastVerifiedCommitRevealSeed) {
+						ofLogNotice("SeedCR") << "Verified StartMatch seed matches commit-reveal round=" << s_lastVerifiedCommitRevealRound
+											  << " seed=" << currentMapSeed;
+					} else {
+						ofLogError("Security") << "StartMatch seed MISMATCH vs commit-reveal round=" << s_lastVerifiedCommitRevealRound
+											   << " got=" << (uint32_t)cmd.params[0] << " expected=" << s_lastVerifiedCommitRevealSeed;
+					}
+					s_lastVerifiedCommitRevealRound = 0;
+				}
 				ofLogNotice("Network") << "Seeding gameplayRNG with seed=" << currentMapSeed;
 				gameplayRNG.seed(currentMapSeed);
 				seedVisualRng(visualRNG, currentMapSeed);
@@ -48727,7 +48961,11 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 				s_remoteRematchOffered = false;
 				s_rematchOfferedPlayerIDs.clear();
 				if (isHost()) {
+					if (beginHostSeedCommitReveal(myLocalPlayerID, true, steamManager)) {
+						break;
+					}
 					uint32_t nextSeed = (uint32_t)ofGetSystemTimeMillis() ^ (uint32_t)(ofRandom(0, 1) * 0xFFFFFFFF);
+					if (nextSeed == 0u) nextSeed = 1u;
 					InputCommandPacket startCmd = {};
 					startCmd.type = PKT_INPUT_COMMAND;
 					startCmd.playerID = myLocalPlayerID;
@@ -50555,7 +50793,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 						applyBonusStatus.data.status.duration = 0;
 						queueEffect(applyBonusStatus);
 
-						queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y) + glm::vec3(0, 0.8f, 0), "Synergy!", visualColor);
+						queueFloatingTextVisual(gridToWorld(impactTile.x, impactTile.y) + glm::vec3(0, 0.8f, 0), "Bonus Effect!", visualColor);
 					}
 				}
 			}
@@ -58593,7 +58831,7 @@ void ofApp::applySnapshotString(const std::string & data, bool fromNetworkSnapsh
 				}
 			}
 
-			if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 				myLocalPlayerID = (matchedRosterSlot >= 0) ? matchedRosterSlot : 0;
 				g_isSpectator = false;
 			} else if (matchedRosterSlot >= 0) {
@@ -59816,7 +60054,7 @@ void ofApp::drawInstructionText(const string & message, ofColor color) {
 	GameHudTextLayout L = getGameHudTextLayout(turnTimerEnabled);
 	float desiredSc = 0.92f * L.hudU * L.uiPref;
 	float maxH = std::max(18.0f, 38.0f * L.hudU);
-	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, L.instructionY, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(16, 18, 28, 182), ofColor(212, 168, 72, 150));
+	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, L.instructionY, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(18, 19, 22, 198), ofColor(195, 198, 206, 85));
 }
 //--------------------------------------------------------------
 void ofApp::drawDiceLabel(const string & message, ofColor color, float yPos) {
@@ -59825,7 +60063,7 @@ void ofApp::drawDiceLabel(const string & message, ofColor color, float yPos) {
 	float ty = (yPos > 0) ? yPos : L.diceLabelY;
 	float desiredSc = 0.86f * L.hudU * L.uiPref;
 	float maxH = std::max(16.0f, 34.0f * L.hudU);
-	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, ty, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(16, 18, 28, 162), ofColor(color.r, color.g, color.b, 145));
+	drawHudFittedTextCentered(titleFont, message, L.w * 0.5f, ty, desiredSc, L.maxBannerW, maxH, color, 2, ofColor::black, true, ofColor(18, 19, 22, 185), ofColor(color.r, color.g, color.b, 95));
 }
 void ofApp::drawMenuOverlay() {
 	drawRadialVignette(0.85f * g_menuAlphaMult);
@@ -64018,8 +64256,10 @@ void ofApp::drawEncyclopediaState() {
 	};
 
 	// Reset per-frame clickable sub-nav rects so inactive tabs never capture clicks
-	for (int pi = 0; pi < s_bookEffectsTotalPages; ++pi) s_bookEffectsTabRects[pi].set(0, 0, 0, 0);
-	for (int pi = 0; pi < s_bookMinionTotalPages; ++pi) s_bookMinionPagePillRects[pi].set(0, 0, 0, 0);
+	for (int pi = 0; pi < s_bookEffectsTotalPages; ++pi)
+		s_bookEffectsTabRects[pi].set(0, 0, 0, 0);
+	for (int pi = 0; pi < s_bookMinionTotalPages; ++pi)
+		s_bookMinionPagePillRects[pi].set(0, 0, 0, 0);
 	s_guideCardsFilterAllBtn.set(0, 0, 0, 0);
 	s_guideCardsFilterChangedBtn.set(0, 0, 0, 0);
 	s_bookEffectsTurnLeftCorner.set(0, 0, 0, 0);
@@ -64563,7 +64803,7 @@ void ofApp::drawEncyclopediaState() {
 			std::vector<GuideEntryDef> leftKeywords = {
 				{ "Cleave", "Sweeping melee hit across a 3-tile orthogonal arc.", nullptr, nullptr, 0, false },
 				{ "Linear Pierce", "Hits 2 tiles in a line; 2nd unit takes half damage.", nullptr, nullptr, 0, false },
-				{ "Hand-related", "Counts toward and triggers Hand-based synergies.", nullptr, nullptr, 0, false },
+				{ "Hand-related", "Counts toward Hand-related card effects.", nullptr, nullptr, 0, false },
 				{ "Choose One", "Pick one of the listed effects when cast.", nullptr, nullptr, 0, false },
 				{ "Radius", "Affects all units within the rolled distance.", nullptr, nullptr, 0, false },
 				{ "Execute", "Instantly kills target regardless of Health.", nullptr, nullptr, 0, false }
@@ -66733,7 +66973,8 @@ void ofApp::processNetworkPackets() {
 		if ((!isMultiplayer && !g_inLobby) || currentState == STATE_DESYNC) {
 			bool allowPreMatch = (header->type == PKT_HANDSHAKE || header->type == PKT_CLIENT_READY || header->type == PKT_LOBBY_UPDATE
 				|| header->type == PKT_SNAPSHOT_BEGIN || header->type == PKT_SNAPSHOT_CHUNK || header->type == PKT_SNAPSHOT_END
-				|| header->type == PKT_SNAPSHOT_REQUEST || header->type == PKT_CHAT_MESSAGE);
+				|| header->type == PKT_SNAPSHOT_REQUEST || header->type == PKT_CHAT_MESSAGE
+				|| header->type == PKT_SEED_COMMIT || header->type == PKT_SEED_REVEAL);
 			if (!allowPreMatch) {
 				continue;
 			}
@@ -66746,6 +66987,153 @@ void ofApp::processNetworkPackets() {
 					: flag(f) { *flag = true; }
 				~PacketProcessingGuard() { *flag = false; }
 			} packetGuard(&processingNetworkPacket);
+
+			if (header->type == PKT_SEED_COMMIT && buffer.size() >= sizeof(SeedCommitPacket)) {
+				const SeedCommitPacket * pkt = (const SeedCommitPacket *)header;
+				if (pkt->seq != 1002) continue;
+				int senderID = (int)pkt->playerID;
+				if (senderID < 0 || senderID >= 4) continue;
+
+				if (!steamManager.isHost()) {
+					// Client: start/sync commit-reveal round initiated by host
+					if (!s_seedCR.active || pkt->roundId > s_seedCR.roundId) {
+						s_seedCR = SeedCommitRevealState();
+						s_seedCR.active = true;
+						s_seedCR.roundId = pkt->roundId;
+						s_seedCR.startTime = ofGetElapsedTimef();
+						for (const auto & lp : g_lobbyPlayers) {
+							if (!lp.isBot) s_seedCR.expectedPlayerIDs.insert((int)lp.playerID);
+						}
+						s_seedCR.expectedPlayerIDs.insert(0);
+						s_seedCR.expectedPlayerIDs.insert(myLocalPlayerID);
+
+						SeedCommitReveal::generateSeedSecret(s_seedCR.localSecret.data());
+						std::array<uint8_t, 32> myHash {};
+						SeedCommitReveal::computeSeedCommit(s_seedCR.localSecret.data(), myHash.data());
+						s_seedCR.commits[myLocalPlayerID] = myHash;
+
+						SeedCommitPacket reply = {};
+						reply.type = PKT_SEED_COMMIT;
+						reply.playerID = (uint32_t)myLocalPlayerID;
+						reply.seq = 1002;
+						reply.roundId = s_seedCR.roundId;
+						std::memcpy(reply.commitHash, myHash.data(), 32);
+						steamManager.sendPacket(&reply, sizeof(reply));
+
+						ofLogNotice("SeedCR") << "Client committed for round=" << s_seedCR.roundId;
+					}
+				}
+
+				if (s_seedCR.active && pkt->roundId == s_seedCR.roundId && s_seedCR.expectedPlayerIDs.count(senderID)) {
+					// Commitment is immutable once received for a player in this round
+					if (s_seedCR.commits.count(senderID) == 0) {
+						std::array<uint8_t, 32> h {};
+						std::memcpy(h.data(), pkt->commitHash, 32);
+						s_seedCR.commits[senderID] = h;
+
+						if (steamManager.isHost()) {
+							// Relay each player's commit to all peers so everyone has the full commit set before revealing
+							SeedCommitPacket relay = *pkt;
+							steamManager.sendPacket(&relay, sizeof(relay));
+						}
+					}
+
+					// Once ALL expected human players have committed, reveal our raw secret
+					bool allCommitted = true;
+					for (int pid : s_seedCR.expectedPlayerIDs) {
+						if (s_seedCR.commits.count(pid) == 0) {
+							allCommitted = false;
+							break;
+						}
+					}
+					if (allCommitted && !s_seedCR.sentReveal) {
+						s_seedCR.sentReveal = true;
+						s_seedCR.reveals[myLocalPlayerID] = s_seedCR.localSecret;
+
+						SeedRevealPacket rev = {};
+						rev.type = PKT_SEED_REVEAL;
+						rev.playerID = (uint32_t)myLocalPlayerID;
+						rev.seq = 1002;
+						rev.roundId = s_seedCR.roundId;
+						std::memcpy(rev.secret, s_seedCR.localSecret.data(), 32);
+						steamManager.sendPacket(&rev, sizeof(rev));
+
+						ofLogNotice("SeedCR") << "Sent secret reveal for round=" << s_seedCR.roundId;
+					}
+				}
+				continue;
+			}
+
+			if (header->type == PKT_SEED_REVEAL && buffer.size() >= sizeof(SeedRevealPacket)) {
+				const SeedRevealPacket * pkt = (const SeedRevealPacket *)header;
+				if (pkt->seq != 1002) continue;
+				int senderID = (int)pkt->playerID;
+				if (!s_seedCR.active || pkt->roundId != s_seedCR.roundId) continue;
+				if (senderID < 0 || senderID >= 4 || !s_seedCR.expectedPlayerIDs.count(senderID)) continue;
+
+				auto itCommit = s_seedCR.commits.find(senderID);
+				if (itCommit == s_seedCR.commits.end()) {
+					ofLogError("Security") << "Rejected PKT_SEED_REVEAL from player " << senderID << " with no prior commit!";
+					continue;
+				}
+				if (!SeedCommitReveal::verifySeedReveal(pkt->secret, itCommit->second.data())) {
+					ofLogError("Security") << "Rejected PKT_SEED_REVEAL from player " << senderID << ": SHA-256 hash mismatch!";
+					continue;
+				}
+
+				if (s_seedCR.reveals.count(senderID) == 0) {
+					std::array<uint8_t, 32> sec {};
+					std::memcpy(sec.data(), pkt->secret, 32);
+					s_seedCR.reveals[senderID] = sec;
+
+					if (steamManager.isHost()) {
+						// Relay verified reveal to all peers so clients also verify everyone's secret
+						SeedRevealPacket relay = *pkt;
+						steamManager.sendPacket(&relay, sizeof(relay));
+					}
+				}
+
+				bool allRevealed = true;
+				for (int pid : s_seedCR.expectedPlayerIDs) {
+					if (s_seedCR.reveals.count(pid) == 0) {
+						allRevealed = false;
+						break;
+					}
+				}
+				if (allRevealed) {
+					uint32_t derivedSeed = SeedCommitReveal::deriveMatchSeed(s_seedCR.roundId, s_seedCR.reveals);
+					uint32_t finishedRound = s_seedCR.roundId;
+					bool wasRematch = s_seedCR.isRematch;
+					s_lastVerifiedCommitRevealRound = finishedRound;
+					s_lastVerifiedCommitRevealSeed = derivedSeed;
+					s_seedCR.active = false;
+
+					ofLogNotice("SeedCR") << "Commit-reveal round=" << finishedRound << " complete! Derived shared seed=" << derivedSeed;
+
+					if (steamManager.isHost()) {
+						currentMapSeed = derivedSeed;
+						InputCommandPacket startCmd = {};
+						startCmd.type = PKT_INPUT_COMMAND;
+						startCmd.playerID = myLocalPlayerID;
+						startCmd.turnNumber = globalTurnCounter;
+						startCmd.commandType = CMD_PSEUDO_ACTION;
+						startCmd.params[0] = (int)derivedSeed;
+						strncpy(startCmd.stringData, "StartMatch", sizeof(startCmd.stringData) - 1);
+						startCmd.stringData[sizeof(startCmd.stringData) - 1] = '\0';
+						if (wasRematch) {
+							sendInputCommand(startCmd, true);
+						} else {
+							startCmd.seq = ++watchdogClientActionCounter;
+							startCmd.commandId = nextCommandId++;
+							if (!g_isSimulatedMultiplayer && steamManager.isHost()) {
+								steamManager.sendPacket(&startCmd, sizeof(startCmd));
+							}
+							queueInputCommand(startCmd);
+						}
+					}
+				}
+				continue;
+			}
 
 			if (header->type == PKT_INPUT_COMMAND && buffer.size() >= sizeof(InputCommandPacket)) {
 				InputCommandPacket * ip = (InputCommandPacket *)buffer.data();
@@ -66824,7 +67212,7 @@ void ofApp::processNetworkPackets() {
 				}
 
 				// 1. HOST RECEIVES HANDSHAKE
-				if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 					if (pkt->playerID == 255 || (pkt->playerID >= 0 && pkt->playerID <= 3)) {
 						int assignedID = -1;
 						bool newlyJoinedLobby = false;
@@ -67064,7 +67452,7 @@ void ofApp::processNetworkPackets() {
 			// --- CLIENT READY TOGGLE IN LOBBY ---
 			if (header->type == PKT_CLIENT_READY && buffer.size() >= sizeof(ClientReadyPacket)) {
 				ClientReadyPacket * cr = (ClientReadyPacket *)header;
-				if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 					uint32_t senderID = cr->playerID;
 					for (auto & lp : g_lobbyPlayers) {
 						if (lp.playerID == senderID) {
@@ -67307,7 +67695,7 @@ void ofApp::processNetworkPackets() {
 						if (pkt->playerID == 1) player1SteamName = newName;
 
 						// Host must immediately broadcast the lobby state so all players receive the new name
-						if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 							broadcastLobbyState(steamManager);
 						}
 					}
@@ -67416,7 +67804,7 @@ void ofApp::processNetworkPackets() {
 				InputCommandPacket * cmd = (InputCommandPacket *)header;
 				cmd->stringData[sizeof(cmd->stringData) - 1] = '\0';
 
-				if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 					if (cmd->playerID != (uint32_t)myLocalPlayerID) {
 						// Host stamps official ID and FORWARDS the action to EVERYONE (Star Topology)
 						cmd->commandId = nextCommandId++;
@@ -67609,7 +67997,7 @@ void ofApp::processNetworkPackets() {
 				std::string myName = steamManager.getLocalPlayerName().empty() ? "Host" : steamManager.getLocalPlayerName();
 				std::string oppName = steamManager.getOpponentName().empty() ? "Client" : steamManager.getOpponentName();
 
-				std::string msg = "🚨 **DESYNC DETECTED - INITIATING ROLLBACK** 🚨\n";
+				std::string msg = "**Desync Detected (rolling back)**\n";
 				msg += "**Players:** " + myName + " vs " + oppName + "\n";
 				msg += "**Turn:** " + std::to_string(globalTurnCounter) + "\n";
 				msg += "**Checksums:** Local [" + std::to_string(localSum) + "] | Remote [" + std::to_string(mismatchRemoteSum) + "]\n\n";
@@ -67623,7 +68011,7 @@ void ofApp::processNetworkPackets() {
 				textPos = gridToWorld(players[currentPlayerIndex].x, players[currentPlayerIndex].y) + glm::vec3(0, 1.5f, 0);
 			}
 
-			if (steamManager.isHost()) {
+		if (steamManager.isHost()) {
 				ofLogNotice("Net") << "Host: Sending authoritative snapshot to force client rollback.";
 				sendSnapshotToClient(true);
 				queueFloatingTextVisual(textPos, "Resyncing Client...", ofColor::yellow);
