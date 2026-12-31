@@ -1551,18 +1551,15 @@ static void loadMinionBackgroundImg() {
 				int sampleX = imgW * 25 / 113;
 				int sampleY = imgH * 25 / 77;
 				ofColor squareFill = pix.getColor(sampleX, sampleY);
-				int minX = imgW, maxX = 0, minY = imgH, maxY = 0;
-				for (int y = 4; y < imgH * 55 / 77; ++y) {
-					for (int x = 4; x < imgW * 55 / 113; ++x) {
-						ofColor c = pix.getColor(x, y);
-						if (std::abs(c.r - squareFill.r) < 14 && std::abs(c.g - squareFill.g) < 14 && std::abs(c.b - squareFill.b) < 14) {
-							minX = std::min(minX, x);
-							maxX = std::max(maxX, x);
-							minY = std::min(minY, y);
-							maxY = std::max(maxY, y);
-						}
-					}
-				}
+				auto matchesFill = [&](int px, int py) {
+					ofColor c = pix.getColor(px, py);
+					return std::abs(c.r - squareFill.r) < 6 && std::abs(c.g - squareFill.g) < 6 && std::abs(c.b - squareFill.b) < 6;
+				};
+				int minX = sampleX, maxX = sampleX, minY = sampleY, maxY = sampleY;
+				while (minX > 0 && matchesFill(minX - 1, sampleY)) --minX;
+				while (maxX < imgW - 1 && matchesFill(maxX + 1, sampleY)) ++maxX;
+				while (minY > 0 && matchesFill(sampleX, minY - 1)) --minY;
+				while (maxY < imgH - 1 && matchesFill(sampleX, maxY + 1)) ++maxY;
 				if (maxX > minX && maxY > minY) {
 					s_minionSquareNative.set((float)minX, (float)minY, (float)(maxX - minX + 1), (float)(maxY - minY + 1));
 					ofLogNotice("BookUI") << "Detected Minion square rect in native pixels: ("
@@ -65052,10 +65049,15 @@ void ofApp::drawEncyclopediaState() {
 					glScissor((int)(boxX * sfX), (int)((ofGetHeight() - (boxY + boxH)) * sfY), (int)(boxW * sfX), (int)(boxH * sfY));
 				}
 
-				ofPushMatrix();
-				ofTranslate(boxX + boxW * 0.5f, boxY + boxH * 0.84f);
+				ofxAssimpModelLoader * mdl = m.model;
+				const CachedModelRenderData & mc = getOrBuildModelRenderCache(mdl, mdl == &golemModel);
+				glm::vec3 mExt = mc.hasVerts ? (mc.meshMax - mc.meshMin) : glm::vec3(1.0f);
+				float mMaxD = std::max(0.001f, std::max(mExt.x, std::max(mExt.y, mExt.z)));
+				float mScale = (std::min(boxW, boxH) * 0.78f) / mMaxD;
+				glm::vec3 mCenter = mc.hasVerts ? ((mc.meshMin + mc.meshMax) * 0.5f) : glm::vec3(0.0f);
 
-				float mScale = (boxW / 512.0f) * 44.0f * getModelVisualScale(m.model);
+				ofPushMatrix();
+				ofTranslate(boxX + boxW * 0.5f, boxY + boxH * 0.5f);
 				ofScale(mScale, mScale, mScale);
 				ofRotateZDeg(180);
 				ofRotateXDeg(15);
@@ -65065,9 +65067,9 @@ void ofApp::drawEncyclopediaState() {
 				glDisable(GL_CULL_FACE);
 				glEnable(GL_NORMALIZE);
 
-				ofxAssimpModelLoader * mdl = m.model;
 				ofPushMatrix();
 				ofMultMatrix(mdl->getModelMatrix());
+				ofTranslate(-mCenter.x, -mCenter.y, -mCenter.z);
 				for (unsigned int meshIdx = 0; meshIdx < mdl->getMeshCount(); ++meshIdx) {
 					ofPushMatrix();
 					ofMultMatrix(mdl->getMeshHelper(meshIdx).matrix);
@@ -65122,7 +65124,7 @@ void ofApp::drawEncyclopediaState() {
 				ofSetColor(255);
 			}
 
-			float textRightX = tileX + ((s_minionSquareNative.x + s_minionSquareNative.width + 5.0f) * tileScale);
+			float textRightX = tileX + ((s_minionSquareNative.x + s_minionSquareNative.width + 7.0f) * tileScale);
 			float textRightW = std::max(20.0f, tileW - (textRightX - tileX) - (4.0f * tileScale));
 			float ty = tileY + (12.0f * tileScale);
 
