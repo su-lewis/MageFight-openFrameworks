@@ -1356,6 +1356,7 @@ public:
 	int s_hoveredHistoryIndex = -1;
 	float g_menuAlphaMult = 1.0f;
 	uint32_t s_opponentRiMask = 0;
+	uint64_t s_opponentAmnesiaMask = 0;
 	int g_windowModeState = 1;
 	ofxAssimpModelLoader staffModel;
 	aiNode * cachedPlayerHandNode = nullptr;

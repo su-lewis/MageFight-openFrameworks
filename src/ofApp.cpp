@@ -20432,6 +20432,23 @@ void ofApp::draw() {
 					ofColor oCol(0, 0, 0, (int)(220.0f * btnA));
 
 					bool hovRematch = gameOverRematchBtn.inside(ofGetMouseX(), ofGetMouseY());
+					int requiredRematchHumans = 0;
+					int readyRematchHumans = 0;
+					std::vector<LobbyPlayer> readyRematchPlayers;
+					if (isMultiplayer) {
+						for (const auto & lp : g_lobbyPlayers) {
+							if (!lp.isBot) {
+								requiredRematchHumans++;
+								if (s_rematchOfferedPlayerIDs.count((int)lp.playerID) > 0) {
+									readyRematchHumans++;
+									readyRematchPlayers.push_back(lp);
+								}
+							}
+						}
+					}
+					std::string rematchCounterSuffix = (isMultiplayer && requiredRematchHumans > 0)
+						? (" (" + std::to_string(readyRematchHumans) + "/" + std::to_string(requiredRematchHumans) + ")")
+						: "";
 					if (s_localRematchOffered) {
 						ofSetColor(35, 140, 45, (int)(255.0f * btnA));
 						ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
@@ -20440,7 +20457,9 @@ void ofApp::draw() {
 						ofSetColor(120, 255, 140, (int)(255.0f * btnA));
 						ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
 						ofFill();
-						drawPixelTextCentered(uiFont, "Rematch?", gameOverRematchBtn.getCenter().x, gameOverRematchBtn.getCenter().y, 1.05f * uiScaleL, wCol, 2, oCol);
+						std::string lbl = "Rematch?" + rematchCounterSuffix;
+						float lblSc = fitHudTextScale(uiFont, lbl, 1.0f * uiScaleL, gameOverRematchBtn.width - 14.0f * uiScaleL, gameOverRematchBtn.height * 0.65f);
+						drawPixelTextCentered(uiFont, lbl, gameOverRematchBtn.getCenter().x, gameOverRematchBtn.getCenter().y, lblSc, wCol, 2, oCol);
 					} else if (s_remoteRematchOffered) {
 						ofColor rFill = hovRematch ? ofColor(40, 160, 55) : ofColor(30, 115, 40);
 						ofSetColor(rFill.r, rFill.g, rFill.b, (int)(255.0f * btnA));
@@ -20450,7 +20469,11 @@ void ofApp::draw() {
 						ofSetColor(255, 230, 80, (int)(255.0f * btnA));
 						ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
 						ofFill();
-						drawPixelTextCentered(uiFont, "Accept Rematch!", gameOverRematchBtn.getCenter().x, gameOverRematchBtn.getCenter().y, 0.95f * uiScaleL, wCol, 2, oCol);
+						std::string lbl = (isMultiplayer && requiredRematchHumans > 2)
+							? ("Accept" + rematchCounterSuffix)
+							: ("Accept Rematch!" + (isMultiplayer && requiredRematchHumans > 0 ? rematchCounterSuffix : ""));
+						float lblSc = fitHudTextScale(uiFont, lbl, 0.95f * uiScaleL, gameOverRematchBtn.width - 14.0f * uiScaleL, gameOverRematchBtn.height * 0.65f);
+						drawPixelTextCentered(uiFont, lbl, gameOverRematchBtn.getCenter().x, gameOverRematchBtn.getCenter().y, lblSc, wCol, 2, oCol);
 					} else {
 						ofColor rFill = hovRematch ? ofColor(70, 70, 90) : ofColor(40, 40, 50);
 						ofSetColor(rFill.r, rFill.g, rFill.b, (int)(255.0f * btnA));
@@ -20461,6 +20484,79 @@ void ofApp::draw() {
 						ofDrawRectRounded(gameOverRematchBtn, 10.0f * uiScaleL);
 						ofFill();
 						drawPixelTextCentered(uiFont, "Rematch", gameOverRematchBtn.getCenter().x, gameOverRematchBtn.getCenter().y, 1.0f * uiScaleL, wCol);
+					}
+
+					// Display players who have clicked Rematch (avatar + Steam name) below the Rematch button
+					if (isMultiplayer && !readyRematchPlayers.empty()) {
+						float chipH = 30.0f * uiScaleL;
+						float chipGap = 5.0f * uiScaleL;
+						float chipY = gameOverRematchBtn.getBottom() + 8.0f * uiScaleL;
+						float maxChipsBottom = (float)ofGetHeight() - 8.0f;
+						uint64_t localSid = steamManager.getLocalSteamID().ConvertToUint64();
+						for (const auto & rlp : readyRematchPlayers) {
+							if (chipY + chipH > maxChipsBottom) break;
+							ofRectangle chipRect(gameOverRematchBtn.x, chipY, gameOverRematchBtn.width, chipH);
+							ofSetColor(24, 38, 28, (int)(225.0f * btnA));
+							ofDrawRectRounded(chipRect, 6.0f * uiScaleL);
+							ofNoFill();
+							ofSetLineWidth(1.5f * uiScaleL);
+							ofSetColor(80, 210, 105, (int)(220.0f * btnA));
+							ofDrawRectRounded(chipRect, 6.0f * uiScaleL);
+							ofFill();
+
+							float avSize = chipH - 8.0f * uiScaleL;
+							float avX = chipRect.x + 5.0f * uiScaleL;
+							float avY = chipRect.y + (chipH - avSize) * 0.5f;
+							bool drewAv = false;
+							uint64_t rSid = rlp.steamID;
+							if (rSid == 0 && (int)rlp.playerID >= 0 && (int)rlp.playerID < 4) {
+								rSid = g_lobbyPlayerSteamIDs[rlp.playerID];
+							}
+							if (rSid != 0 && rSid == localSid && localAvatarReady && localAvatarImage.isAllocated()) {
+								ofSetColor(255, 255, 255, (int)(255.0f * btnA));
+								localAvatarImage.draw(avX, avY, avSize, avSize);
+								drewAv = true;
+							} else if (rSid != 0) {
+								auto itAv = s_historyAvatarCache.find(rSid);
+								if (itAv != s_historyAvatarCache.end() && itAv->second.isAllocated()) {
+									ofSetColor(255, 255, 255, (int)(255.0f * btnA));
+									itAv->second.draw(avX, avY, avSize, avSize);
+									drewAv = true;
+								} else if (steamManager.isConnected()) {
+									ofImage newAv;
+									CSteamID sID;
+									sID.SetFromUint64(rSid);
+									if (steamManager.getAvatarImage(sID, newAv, 64)) {
+										s_historyAvatarCache[rSid] = newAv;
+										ofSetColor(255, 255, 255, (int)(255.0f * btnA));
+										newAv.draw(avX, avY, avSize, avSize);
+										drewAv = true;
+									}
+								}
+							}
+							if (!drewAv) {
+								ofSetColor(50, 60, 52, (int)(255.0f * btnA));
+								ofDrawRectRounded(avX, avY, avSize, avSize, 3.0f * uiScaleL);
+								std::string init = rlp.name.empty() ? "?" : rlp.name.substr(0, 1);
+								float initSc = fitHudTextScale(uiFont, init, 0.72f * uiScaleL, avSize * 0.8f, avSize * 0.8f);
+								drawPixelTextCentered(uiFont, init, avX + avSize * 0.5f, avY + avSize * 0.5f, initSc, wCol);
+							}
+
+							float dotR = 4.0f * uiScaleL;
+							float dotX = chipRect.getRight() - 9.0f * uiScaleL;
+							float dotY = chipRect.getCenter().y;
+							ofSetColor(65, 235, 100, (int)(255.0f * btnA));
+							ofDrawCircle(dotX, dotY, dotR);
+
+							std::string displayNm = rlp.name.empty() ? ("Player " + std::to_string(rlp.playerID + 1)) : rlp.name;
+							float nameX = avX + avSize + 7.0f * uiScaleL;
+							float nameMaxW = std::max(20.0f, dotX - dotR - 6.0f * uiScaleL - nameX);
+							float nmSc = fitHudTextScale(uiFont, displayNm, 0.78f * uiScaleL, nameMaxW, chipH * 0.65f);
+							float nmW = uiFont.getStringBoundingBox(displayNm, 0, 0).width * nmSc;
+							drawPixelTextCentered(uiFont, displayNm, nameX + nmW * 0.5f, chipRect.getCenter().y, nmSc, ofColor(235, 255, 238, (int)(255.0f * btnA)), 1, oCol);
+
+							chipY += chipH + chipGap;
+						}
 					}
 
 					bool hovLobby = gameOverReturnLobbyBtn.inside(ofGetMouseX(), ofGetMouseY());
@@ -23596,21 +23692,48 @@ void ofApp::drawMultiplayerMenu() {
 	} else {
 		float maxListY = pa.leftPage.getBottom() - botPad;
 		float rowH = std::clamp(pa.leftPage.height * 0.075f, 20.0f, 44.0f);
+		CSteamID currentJoinedLobbyID = steamManager.getLobbyID();
 		for (size_t i = 0; i < lobbies.size(); ++i) {
 			if (lY + rowH > maxListY) break;
 			ofRectangle lRect(leftX, lY, leftW, rowH);
 			mpLobbyButtons.push_back(lRect);
+			bool isThisLobby = g_inLobby && currentJoinedLobbyID.IsValid() && (lobbies[i].lobbyID == currentJoinedLobbyID);
 			bool hov = !g_inLobby && lRect.inside(mx, my);
-			drawBookCard(lRect, u, hov, false, ofColor(42, 108, 128));
+			if (isThisLobby) {
+				drawBookCard(lRect, u, false, true, ofColor(235, 190, 45), ofColor(250, 238, 198, 235));
+				ofPushStyle();
+				ofNoFill();
+				ofSetLineWidth(std::max(2.0f, 2.5f * u));
+				ofSetColor(235, 190, 45);
+				ofDrawRectRounded(lRect, 4.0f * u);
+				safePopStyle();
+			} else {
+				drawBookCard(lRect, u, hov, false, ofColor(42, 108, 128));
+			}
 
-			int shownCount = std::min(4, std::max(0, lobbies[i].activePlayers));
-			std::string actionLabel = lobbies[i].matchStarted ? "In Game" : (shownCount >= 4 ? "Watch" : "Join");
+			int shownCount = isThisLobby
+				? (g_lobbyPlayers.empty() ? std::min(4, std::max(0, lobbies[i].activePlayers)) : std::min(4, std::max(1, (int)g_lobbyPlayers.size())))
+				: std::min(4, std::max(0, lobbies[i].activePlayers));
+			std::string actionLabel = isThisLobby ? "In Lobby" : (lobbies[i].matchStarted ? "In Game" : (shownCount >= 4 ? "Watch" : "Join"));
 			std::string countStr = std::to_string(shownCount) + "/4  " + actionLabel;
-			float cntReserve = std::max(44.0f, leftW * 0.34f);
-			float nameSc = fitBookTextScale(uiFont, lobbies[i].name, 0.84f * u * uiPref, std::max(20.0f, leftW - cntReserve - 16.0f), rowH * 0.68f);
+			float dotOffset = 0.0f;
+			if (isThisLobby) {
+				float dotR = std::clamp(rowH * 0.16f, 3.0f, 5.5f);
+				float dotX = leftX + 10.0f;
+				float dotY = lRect.getCenter().y;
+				ofPushStyle();
+				ofSetColor(20, 72, 32, 200);
+				ofDrawCircle(dotX, dotY, dotR + 1.0f);
+				ofSetColor(42, 204, 78);
+				ofDrawCircle(dotX, dotY, dotR);
+				safePopStyle();
+				dotOffset = dotR * 2.0f + 6.0f;
+			}
+			float cntReserve = std::max(54.0f, leftW * (isThisLobby ? 0.42f : 0.34f));
+			float nameSc = fitBookTextScale(uiFont, lobbies[i].name, 0.84f * u * uiPref, std::max(20.0f, leftW - cntReserve - 16.0f - dotOffset), rowH * 0.68f);
 			float cntSc = fitBookTextScale(uiFont, countStr, 0.80f * u * uiPref, cntReserve - 4.0f, rowH * 0.68f);
-			drawBookTextFittedLeft(uiFont, lobbies[i].name, leftX + 8.0f, lRect.getCenter().y, nameSc, kBookInk);
-			drawBookTextFittedRight(uiFont, countStr, leftX + leftW - 8.0f, lRect.getCenter().y, cntSc, hov ? ofColor(28, 118, 42) : kBookInkMuted);
+			drawBookTextFittedLeft(uiFont, lobbies[i].name, leftX + 8.0f + dotOffset, lRect.getCenter().y, nameSc, kBookInk);
+			drawBookTextFittedRight(uiFont, countStr, leftX + leftW - 8.0f, lRect.getCenter().y, cntSc, isThisLobby ? ofColor(28, 128, 48) : (hov ? ofColor(28, 118, 42) : kBookInkMuted));
 			lY += (rowH + std::max(3.0f, 5.0f * u));
 		}
 	}
@@ -24394,6 +24517,7 @@ void ofApp::setupGame() {
 	s_nextKoboldVariant = 0;
 	g_lastDamagerMap.clear(); // Purge damage/kill credits from previous matches
 	s_opponentRiMask = 0; // Clear card selection mask for Renewed Inspiration
+	s_opponentAmnesiaMask = 0; // Clear card selection mask for Amnesia
 
 	// Reset Amnesia-specific target tracking
 	amnesiaTargetPlayerIndex = -1;
@@ -37671,6 +37795,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 					setupGame();
 					return;
 				} else {
+					if (s_localRematchOffered) return;
 					s_localRematchOffered = true;
 					InputCommandPacket cmd = {};
 					cmd.type = PKT_INPUT_COMMAND;
@@ -38728,7 +38853,7 @@ void ofApp::mousePressed(int x, int y, int button) {
 						g_lobbyPlayerSteamIDs[0] = lp.steamID;
 						g_lobbyPlayerSeeds[0] = lp.seed;
 						player0SteamName = lp.name;
-					} else if (steamManager.isConnected()) {
+					} else if (steamManager.isConnected() && !g_inLobby) {
 						auto lobbies = steamManager.getLobbyList();
 						for (size_t i = 0; i < mpLobbyButtons.size() && i < lobbies.size(); ++i) {
 							if (mpLobbyButtons[i].inside(x, y)) {
@@ -43469,6 +43594,7 @@ void ofApp::resetCardInteraction(bool syncNetwork) {
 	opponentInteraction.hoveredChoice = -1;
 	opponentInteraction.cardIndex = -1;
 	s_opponentRiMask = 0;
+	s_opponentAmnesiaMask = 0;
 
 	clearHighlights();
 	calculateTargetHighlights();
@@ -44930,9 +45056,11 @@ void ofApp::drawActiveCardInteractionUI() {
 					float drawY = curCenter.y - curH * 0.5f;
 
 					if (flyT >= 0.99f) {
-						bool isSel = (std::find(amnesiaSelectedIndices.begin(), amnesiaSelectedIndices.end(), (int)i) != amnesiaSelectedIndices.end());
+						bool isSel = isLocalDecider
+							? (std::find(amnesiaSelectedIndices.begin(), amnesiaSelectedIndices.end(), (int)i) != amnesiaSelectedIndices.end())
+							: (i < 64 && (s_opponentAmnesiaMask & (1ULL << i)) != 0);
 						if (isSel) {
-							drawCardGlowAura(drawX, drawY, curW, curH, ofColor(255, 215, 0, 255));
+							drawCardGlowAura(drawX, drawY, curW, curH, isLocalDecider ? ofColor(255, 215, 0, 255) : ofColor(255, 195, 65, 240));
 						} else if (isLocalDecider && cRect.inside(ofGetMouseX(), ofGetMouseY())) {
 							drawCardGlowAura(drawX, drawY, curW, curH, ofColor(255, 255, 255, 240));
 						}
@@ -45044,9 +45172,11 @@ void ofApp::drawActiveCardInteractionUI() {
 					const ofRectangle & cRect = amnesiaCardRects[i];
 					if (cRect.width <= 0.0f) continue;
 
-					bool isSel = (std::find(amnesiaSelectedIndices.begin(), amnesiaSelectedIndices.end(), (int)i) != amnesiaSelectedIndices.end());
+					bool isSel = isLocalDecider
+						? (std::find(amnesiaSelectedIndices.begin(), amnesiaSelectedIndices.end(), (int)i) != amnesiaSelectedIndices.end())
+						: (i < 64 && (s_opponentAmnesiaMask & (1ULL << i)) != 0);
 					if (isSel) {
-						drawCardGlowAura(cRect.x, cRect.y, cRect.width, cRect.height, ofColor(255, 215, 0, 255));
+						drawCardGlowAura(cRect.x, cRect.y, cRect.width, cRect.height, isLocalDecider ? ofColor(255, 215, 0, 255) : ofColor(255, 195, 65, 240));
 					}
 					ofSetColor(255, 255, 255, (int)(255.0f * g_menuAlphaMult));
 					drawCardFaceDynamic(cardSpriteSheet, cardEffectFont, titleFont, amnesiaDeckCopy[i], cRect.x, cRect.y, cRect.width, cRect.height, nullptr);
@@ -45772,7 +45902,7 @@ void ofApp::processCommandQueue() {
 			}
 			if (cmdType == CMD_PSEUDO_ACTION) {
 				std::string actionName = cmd.stringData;
-				if (actionName != "Forfeit" && actionName != "Desync" && actionName != "ToggleUnlimitedAP" && actionName != "ToggleUnlimitedTime" && actionName != "StartMatch" && actionName != "SyncRI") {
+				if (actionName != "Forfeit" && actionName != "Desync" && actionName != "ToggleUnlimitedAP" && actionName != "ToggleUnlimitedTime" && actionName != "StartMatch" && actionName != "SyncRI" && actionName != "SyncAmnesia") {
 					break; // PAUSE THE QUEUE
 				}
 			}
@@ -47230,6 +47360,7 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 
 					amnesiaDeckCopy.clear();
 					amnesiaSelectedIndices.clear();
+					s_opponentAmnesiaMask = 0;
 					amnesiaCardRects.clear();
 					amnesiaOfferedDeckIndices.clear();
 					amnesiaTargetPlayerIndex = -1;
@@ -48434,6 +48565,16 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 				for (int si = 0; si < 4; ++si) {
 					lastReceivedSeqByPlayer[si] = 0;
 				}
+				// Clear previous match lockstep dedup & optimistic command caches so restarted client seq IDs are not dropped
+				queuedCommandKeys.clear();
+				executedCommandKeys.clear();
+				skippedOptimisticCommands.clear();
+				provisionalSnapshots.clear();
+				provisionalCommands.clear();
+				lastSentActionValid = false;
+				s_localRematchOffered = false;
+				s_remoteRematchOffered = false;
+				s_rematchOfferedPlayerIDs.clear();
 
 				// Call setupGame() which will read the lobby players and roll initiative
 				setupGame();
@@ -48475,6 +48616,16 @@ void ofApp::executeInputCommand(const InputCommandPacket & cmd) {
 			// Apply the mask received from the opponent
 			if (cmd.playerID != (uint32_t)myLocalPlayerID) {
 				s_opponentRiMask = cmd.params[0];
+			}
+			break;
+		}
+
+		if (actionName == "SyncAmnesia") {
+			// Apply the 64-bit Amnesia selection mask received from the opponent
+			if (cmd.playerID != (uint32_t)myLocalPlayerID) {
+				uint32_t maskLow = (uint32_t)cmd.params[0];
+				uint32_t maskHigh = (uint32_t)cmd.params[1];
+				s_opponentAmnesiaMask = (uint64_t(maskHigh) << 32) | uint64_t(maskLow);
 			}
 			break;
 		}
@@ -50820,6 +50971,7 @@ bool ofApp::processEffectOp(EffectOp & op) {
 					}
 				}
 				amnesiaSelectedIndices.clear();
+				s_opponentAmnesiaMask = 0;
 
 				opComplete = true;
 				break;
@@ -53206,6 +53358,28 @@ void ofApp::processCardStateInput(int mouseX, int mouseY, int button) {
 						amnesiaSelectedIndices.push_back((int)i);
 					} else if (amnesiaSelectedIndices.size() < (size_t)numCardsToRemove)
 						amnesiaSelectedIndices.push_back((int)i);
+
+					// --- SYNC AMNESIA HIGHLIGHTS TO OPPONENT ---
+					if (isMultiplayer) {
+						InputCommandPacket syncCmd = {};
+						syncCmd.type = PKT_INPUT_COMMAND;
+						syncCmd.playerID = myLocalPlayerID;
+						syncCmd.commandId = 0;
+						syncCmd.turnNumber = globalTurnCounter;
+						syncCmd.commandType = CMD_PSEUDO_ACTION;
+						strncpy(syncCmd.stringData, "SyncAmnesia", sizeof(syncCmd.stringData) - 1);
+						uint32_t maskLow = 0;
+						uint32_t maskHigh = 0;
+						for (int idx : amnesiaSelectedIndices) {
+							if (idx >= 0 && idx < 32)
+								maskLow |= (1U << idx);
+							else if (idx >= 32 && idx < 64)
+								maskHigh |= (1U << (idx - 32));
+						}
+						syncCmd.params[0] = (int)maskLow;
+						syncCmd.params[1] = (int)maskHigh;
+						sendInputCommand(syncCmd, true);
+					}
 					return;
 				}
 			}
@@ -61444,6 +61618,7 @@ void ofApp::cleanupGame() {
 	opponentHoverGridY = -1;
 	opponentHoverCardIndex = -1;
 	s_opponentRiMask = 0;
+	s_opponentAmnesiaMask = 0;
 	s_activeCardMenuRects.clear();
 	s_activeCardMenuType = -1;
 	s_wasOpponentMenuOpen = false;
@@ -67222,6 +67397,7 @@ void ofApp::processNetworkPackets() {
 					opponentInteraction.hoveredChoice = -1;
 					opponentInteraction.cardIndex = -1;
 					s_opponentRiMask = 0;
+					s_opponentAmnesiaMask = 0;
 				} else {
 					if (!opponentInteraction.open || opponentInteraction.type != mp->menuType) {
 						s_oppMenuOpenStartTime = ofGetElapsedTimef();
