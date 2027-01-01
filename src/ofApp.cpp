@@ -440,12 +440,18 @@ struct BookAnimation {
 enum BookMenuState {
 	BOOK_CLOSED, // New: Book resting closed
 	BOOK_OPENING, // Playing opening animation
+	BOOK_INTRO_FLICK, // Rapidly flicking through pages to the Menu tab on game open
 	BOOK_IDLE_OPEN, // Fully open, bookmarks active
 	BOOK_TURNING_RIGHT,
 	BOOK_TURNING_LEFT,
 };
 
 static BookMenuState s_bookState = BOOK_CLOSED;
+static bool s_bookIntroFlickDone = false;
+static float s_bookIntroFlickElapsed = 0.0f;
+static float s_bookIntroFlickPagePos = 0.0f;
+static int s_bookIntroLastSfxTurn = -1;
+static const float s_bookIntroFlickDuration = 0.85f;
 static BookAnimation s_animOpen;
 static BookAnimation s_animTurnRight;
 static BookAnimation s_animTurnLeft;
@@ -17012,7 +17018,43 @@ void ofApp::update() {
 		} else if (s_bookState == BOOK_OPENING) {
 			s_animOpen.update(dt);
 			if (s_animOpen.isFinished) {
+				if (!s_bookIntroFlickDone && !s_bookInPauseMode && currentState == STATE_MAIN_MENU) {
+					s_bookIntroFlickElapsed = 0.0f;
+					s_bookIntroFlickPagePos = 0.0f;
+					s_bookIntroLastSfxTurn = 0;
+					s_animTurnLeft.currentFrame = 0;
+					s_bookState = BOOK_INTRO_FLICK;
+					playSfx(s_sfx.bookPageTurn, 0.34f, 1.18f, 1.24f);
+				} else {
+					s_bookState = BOOK_IDLE_OPEN;
+				}
+			}
+		} else if (s_bookState == BOOK_INTRO_FLICK) {
+			s_bookIntroFlickElapsed += dt;
+			float u = std::clamp(s_bookIntroFlickElapsed / s_bookIntroFlickDuration, 0.0f, 1.0f);
+			// Brisk thumb-flick start that smoothly decelerates onto the Menu page
+			float eased = 1.0f - std::pow(1.0f - u, 1.85f);
+			s_bookIntroFlickPagePos = eased * 4.0f;
+
+			int turnIdx = std::min(3, (int)s_bookIntroFlickPagePos);
+			if (turnIdx > s_bookIntroLastSfxTurn) {
+				s_bookIntroLastSfxTurn = turnIdx;
+				float pitchBase = 1.16f + 0.05f * (float)turnIdx;
+				playSfx(s_sfx.bookPageTurn, 0.30f, pitchBase, pitchBase + 0.06f);
+			}
+
+			// Trim flat lead/tail frames (0-1, 13-14) on intermediate turns so pages flow continuously
+			float localT = std::clamp(s_bookIntroFlickPagePos - (float)turnIdx, 0.0f, 1.0f);
+			float startFrame = (turnIdx == 0) ? 0.0f : 2.0f;
+			float endFrame = (turnIdx == 3) ? (float)(s_animTurnLeft.totalFrames - 1) : 12.0f;
+			int frame = (int)std::round(startFrame + localT * (endFrame - startFrame));
+			s_animTurnLeft.currentFrame = std::clamp(frame, 0, s_animTurnLeft.totalFrames - 1);
+
+			if (u >= 1.0f) {
 				s_bookState = BOOK_IDLE_OPEN;
+				s_bookIntroFlickDone = true;
+				for (int i = 0; i < 4; ++i) s_bookmarkAnimFrame[i] = 3.0f;
+				s_bookmarkAnimFrame[4] = 7.0f;
 			}
 		} else if (s_bookState == BOOK_TURNING_RIGHT) {
 			s_animTurnRight.update(dt);
@@ -21121,7 +21163,7 @@ static int getBookmarkIndexForState(GameState state) {
 }
 
 void ofApp::navigateToMenu(int screenIndex, GameState newState) {
-	if (s_bookState == BOOK_TURNING_RIGHT || s_bookState == BOOK_TURNING_LEFT) return;
+	if (s_bookState == BOOK_TURNING_RIGHT || s_bookState == BOOK_TURNING_LEFT || s_bookState == BOOK_INTRO_FLICK) return;
 
 	if (newState == STATE_SINGLEPLAYER_MENU || newState == STATE_MULTIPLAYER_MENU) {
 		refreshSavedArenasFromDisk();
@@ -21660,7 +21702,7 @@ void ofApp::draw2DMenuBackground() {
 		s_animOpen.draw(bookX, bookY, targetW, targetH);
 	} else if (s_bookState == BOOK_TURNING_RIGHT) {
 		s_animTurnRight.draw(bookX, bookY, targetW, targetH);
-	} else if (s_bookState == BOOK_TURNING_LEFT) {
+	} else if (s_bookState == BOOK_TURNING_LEFT || s_bookState == BOOK_INTRO_FLICK) {
 		s_animTurnLeft.draw(bookX, bookY, targetW, targetH);
 	} else {
 		s_animOpen.currentFrame = s_animOpen.totalFrames - 1;
@@ -21743,16 +21785,29 @@ void ofApp::draw2DMenuBackground() {
 
 		// The active menu's bookmark stays fully extended at frame 7.0 and shows its text
 		int activeBookmark = getBookmarkIndexForState(isWaitingForMenuTransition ? pendingMenuState : currentState);
+		int openActiveBookmark = (!s_bookIntroFlickDone && !s_bookInPauseMode && currentState == STATE_MAIN_MENU) ? 0 : activeBookmark;
 
 		for (int i = startTabIdx; i < 5; ++i) {
 			bool shouldExtend = (i == activeBookmark) || tabHovered[i];
 			if (s_bookState == BOOK_OPENING) {
 				float openProgress = std::clamp((float)(s_animOpen.currentFrame - 3) / 8.0f, 0.0f, 1.0f);
-				if (i == activeBookmark) {
+				if (i == openActiveBookmark) {
 					s_bookmarkAnimFrame[i] = 3.0f + openProgress * 4.0f;
 				} else {
 					s_bookmarkAnimFrame[i] = openProgress * 3.0f;
 				}
+			} else if (s_bookState == BOOK_INTRO_FLICK) {
+				// Smooth overlapping bookmark ripple driven by continuous page position (0.0 -> 4.0)
+				const float waveHalfWidth = 0.90f;
+				float t = 0.0f;
+				if (i < 4) {
+					float dist = std::abs(s_bookIntroFlickPagePos - (float)i);
+					t = std::clamp(1.0f - dist / waveHalfWidth, 0.0f, 1.0f);
+				} else {
+					t = std::clamp((s_bookIntroFlickPagePos - (4.0f - waveHalfWidth)) / waveHalfWidth, 0.0f, 1.0f);
+				}
+				float smooth = t * t * (3.0f - 2.0f * t);
+				s_bookmarkAnimFrame[i] = 3.0f + smooth * 4.0f;
 			} else if (s_bookState == BOOK_IDLE_OPEN || s_bookState == BOOK_TURNING_LEFT || s_bookState == BOOK_TURNING_RIGHT) {
 				if (shouldExtend) {
 					s_bookmarkAnimFrame[i] = std::min(7.0f, s_bookmarkAnimFrame[i] + hoverSpeed * dt);
@@ -21842,7 +21897,7 @@ void ofApp::draw2DMenuBackground() {
 			s_bookmarksImg.drawSubsection(tabDrawX, tabDrawY, tabDrawW, rowH, (float)slice.x, tabs[i].srcY, (float)slice.w, srcRowH);
 
 			// Dead-centered text inside the actual opaque body of each extended ribbon
-			if (s_bookmarkAnimFrame[i] >= 6.2f && (s_bookState == BOOK_IDLE_OPEN || s_bookState == BOOK_TURNING_LEFT || s_bookState == BOOK_TURNING_RIGHT)) {
+			if (s_bookmarkAnimFrame[i] >= 6.2f && (s_bookState == BOOK_IDLE_OPEN || s_bookState == BOOK_TURNING_LEFT || s_bookState == BOOK_TURNING_RIGHT || s_bookState == BOOK_INTRO_FLICK)) {
 				float tabCenterX = tabDrawX + (tabDrawW * s_bookmarkSolidCxFrac[rowIdx]);
 				float tabCenterY = tabDrawY + (rowH * s_bookmarkSolidCyFrac[rowIdx]);
 				int outlinePx = (uniformTextScale >= 0.70f) ? 2 : 1;
